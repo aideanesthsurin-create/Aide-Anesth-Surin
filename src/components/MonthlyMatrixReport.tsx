@@ -7,6 +7,7 @@ import {
   DEPARTMENT_GROUP_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
+  LEAVE_TYPE_SHORT_CODES,
   type DepartmentGroup,
   type HolidayItem,
   type LeaveRequest,
@@ -37,41 +38,17 @@ const THAI_MONTHS = [
 
 const THAI_WEEKDAYS = ['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'];
 
-const LEAVE_SHORT_CODES: Record<
-  LeaveType,
-  { code: string; cellClass: string; label: string }
-> = {
-  annual: {
-    code: 'พ',
-    cellClass: 'bg-violet-100 text-violet-950 font-bold',
-    label: 'พ = ลาพักผ่อน',
-  },
-  sick: {
-    code: 'ป',
-    cellClass: 'bg-rose-100 text-rose-950 font-bold',
-    label: 'ป = ลาป่วย',
-  },
-  personal: {
-    code: 'ก',
-    cellClass: 'bg-amber-100 text-amber-950 font-bold',
-    label: 'ก = ลากิจ',
-  },
-  maternity: {
-    code: 'ค',
-    cellClass: 'bg-purple-100 text-purple-950 font-bold',
-    label: 'ค = ลาคลอด',
-  },
-  training: {
-    code: 'อ',
-    cellClass: 'bg-sky-100 text-sky-950 font-bold',
-    label: 'อ = อบรม/ศึกษา',
-  },
-  ordination: {
-    code: 'บ',
-    cellClass: 'bg-orange-100 text-orange-950 font-bold',
-    label: 'บ = อุปสมบท',
-  },
-};
+const MATRIX_TYPE_ORDER: LeaveType[] = [
+  'off_day',
+  'annual',
+  'personal',
+  'single_morning',
+  'night_shift',
+  'sick',
+  'maternity',
+  'training',
+  'ordination',
+];
 
 export function MonthlyMatrixReport({
   allUsers,
@@ -136,9 +113,12 @@ export function MonthlyMatrixReport({
       );
 
       const typeCountsMonth: Record<LeaveType, number> = {
+        off_day: 0,
         annual: 0,
-        sick: 0,
         personal: 0,
+        single_morning: 0,
+        night_shift: 0,
+        sick: 0,
         maternity: 0,
         training: 0,
         ordination: 0,
@@ -154,7 +134,8 @@ export function MonthlyMatrixReport({
             (matched.dayPortion === 'morning' ||
               matched.dayPortion === 'afternoon' ||
               matched.totalDays === 0.5);
-          typeCountsMonth[matched.leaveType] += isHalf ? 0.5 : 1;
+          typeCountsMonth[matched.leaveType] =
+            (typeCountsMonth[matched.leaveType] || 0) + (isHalf ? 0.5 : 1);
         }
         return matched || null;
       });
@@ -197,12 +178,15 @@ export function MonthlyMatrixReport({
       'ตำแหน่ง',
       'สายงาน',
       ...monthDays.map((d) => `${d.day}`),
-      'พักผ่อน (เดือนนี้)',
-      'ป่วย (เดือนนี้)',
-      'กิจ (เดือนนี้)',
-      'คลอด (เดือนนี้)',
-      'อบรม/ศึกษา (เดือนนี้)',
-      'อุปสมบท (เดือนนี้)',
+      'F หยุด (เดือนนี้)',
+      'V พักผ่อน (เดือนนี้)',
+      'B ลากิจ (เดือนนี้)',
+      'N เช้าเดียว (เดือนนี้)',
+      'ด เวรดึก (เดือนนี้)',
+      'ป ป่วย (เดือนนี้)',
+      'ค คลอด (เดือนนี้)',
+      'อ อบรม/ศึกษา (เดือนนี้)',
+      'บ อุปสมบท (เดือนนี้)',
       'รวมวันลาเดือนนี้',
       'ลาพักผ่อนใช้ไปทั้งปี',
       'ลาป่วยใช้ไปทั้งปี',
@@ -224,14 +208,9 @@ export function MonthlyMatrixReport({
         const isHalf =
           lv.startDate === lv.endDate &&
           (lv.dayPortion === 'morning' || lv.dayPortion === 'afternoon' || lv.totalDays === 0.5);
-        return `${LEAVE_SHORT_CODES[lv.leaveType].code}${isHalf ? '(0.5)' : ''}${lv.status === 'pending' ? '(รอ)' : ''}`;
+        return `${LEAVE_TYPE_SHORT_CODES[lv.leaveType]?.code || '?'}${isHalf ? '(0.5)' : ''}${lv.status === 'pending' ? '(รอ)' : ''}`;
       }),
-      row.typeCountsMonth.annual,
-      row.typeCountsMonth.sick,
-      row.typeCountsMonth.personal,
-      row.typeCountsMonth.maternity,
-      row.typeCountsMonth.training,
-      row.typeCountsMonth.ordination,
+      ...MATRIX_TYPE_ORDER.map((lt) => row.typeCountsMonth[lt] || 0),
       row.monthTotal,
       row.staff.annualUsed || 0,
       row.staff.sickUsed || 0,
@@ -249,12 +228,9 @@ export function MonthlyMatrixReport({
       '',
       '',
       ...dailyTotals,
-      staffRows.reduce((s, r) => s + r.typeCountsMonth.annual, 0),
-      staffRows.reduce((s, r) => s + r.typeCountsMonth.sick, 0),
-      staffRows.reduce((s, r) => s + r.typeCountsMonth.personal, 0),
-      staffRows.reduce((s, r) => s + r.typeCountsMonth.maternity, 0),
-      staffRows.reduce((s, r) => s + r.typeCountsMonth.training, 0),
-      staffRows.reduce((s, r) => s + r.typeCountsMonth.ordination, 0),
+      ...MATRIX_TYPE_ORDER.map((lt) =>
+        staffRows.reduce((s, r) => s + (r.typeCountsMonth[lt] || 0), 0)
+      ),
       staffRows.reduce((s, r) => s + r.monthTotal, 0),
       '',
       '',
@@ -397,18 +373,18 @@ export function MonthlyMatrixReport({
 
       {/* Legend */}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5">
-        <span className="font-semibold text-slate-800">รหัสประเภทการลา:</span>
-        {(Object.keys(LEAVE_SHORT_CODES) as LeaveType[]).map((lt) => (
+        <span className="font-semibold text-slate-800">รหัสประเภทการขอ:</span>
+        {MATRIX_TYPE_ORDER.map((lt) => (
           <span key={lt} className="inline-flex items-center gap-1.5">
             <span
-              className={`inline-block w-5 text-center rounded ${LEAVE_SHORT_CODES[lt].cellClass}`}
+              className={`inline-block min-w-[20px] px-1 text-center rounded ${LEAVE_TYPE_SHORT_CODES[lt].cellClass}`}
             >
-              {LEAVE_SHORT_CODES[lt].code}
+              {LEAVE_TYPE_SHORT_CODES[lt].code}
             </span>
-            <span>{LEAVE_TYPE_LABELS[lt]}</span>
+            <span>{LEAVE_TYPE_SHORT_CODES[lt].shortLabel}</span>
           </span>
         ))}
-        <span className="text-slate-500">· สัญลักษณ์ ½ = ลาครึ่งวัน (0.5 วัน)</span>
+        <span className="text-slate-500">· สัญลักษณ์ ½ = ครึ่งวัน (0.5 วัน)</span>
       </div>
 
       {/* Monthly Horizontal Matrix Table */}
@@ -438,24 +414,15 @@ export function MonthlyMatrixReport({
                   <div className="text-[9px] font-normal opacity-80">{md.weekdayLabel}</div>
                 </th>
               ))}
-              <th className="border-r border-slate-200 px-1.5 py-2 text-center bg-violet-50/70" title="ลาพักผ่อนเดือนนี้">
-                พ
-              </th>
-              <th className="border-r border-slate-200 px-1.5 py-2 text-center bg-rose-50/70" title="ลาป่วยเดือนนี้">
-                ป
-              </th>
-              <th className="border-r border-slate-200 px-1.5 py-2 text-center bg-amber-50/70" title="ลากิจเดือนนี้">
-                ก
-              </th>
-              <th className="border-r border-slate-200 px-1.5 py-2 text-center bg-purple-50/70" title="ลาคลอดเดือนนี้">
-                ค
-              </th>
-              <th className="border-r border-slate-200 px-1.5 py-2 text-center bg-sky-50/70" title="อบรมเดือนนี้">
-                อ
-              </th>
-              <th className="border-r border-slate-200 px-1.5 py-2 text-center bg-orange-50/70" title="อุปสมบทเดือนนี้">
-                บ
-              </th>
+              {MATRIX_TYPE_ORDER.map((lt) => (
+                <th
+                  key={lt}
+                  className="border-r border-slate-200 px-1.5 py-2 text-center bg-violet-50/50"
+                  title={LEAVE_TYPE_LABELS[lt]}
+                >
+                  {LEAVE_TYPE_SHORT_CODES[lt].code}
+                </th>
+              ))}
               <th className="border-r border-slate-300 px-2 py-2 text-center font-bold bg-slate-100 whitespace-nowrap">
                 รวมเดือนนี้
               </th>
@@ -481,7 +448,7 @@ export function MonthlyMatrixReport({
             {staffRows.length === 0 ? (
               <tr>
                 <td
-                  colSpan={monthDays.length + 14}
+                  colSpan={monthDays.length + 17}
                   className="py-10 text-center text-xs text-slate-500"
                 >
                   ไม่พบข้อมูลบุคลากรตามเงื่อนไขที่เลือก
@@ -503,7 +470,7 @@ export function MonthlyMatrixReport({
                   </td>
                   {monthDays.map((md, dayIdx) => {
                     const lv = row.dayCells[dayIdx];
-                    const codeInfo = lv ? LEAVE_SHORT_CODES[lv.leaveType] : null;
+                    const codeInfo = lv ? LEAVE_TYPE_SHORT_CODES[lv.leaveType] : null;
                     const isHalf =
                       lv &&
                       lv.startDate === lv.endDate &&
@@ -544,24 +511,14 @@ export function MonthlyMatrixReport({
                     );
                   })}
 
-                  <td className="border-r border-slate-200 px-1.5 py-2 text-center font-mono-nums">
-                    {row.typeCountsMonth.annual || '-'}
-                  </td>
-                  <td className="border-r border-slate-200 px-1.5 py-2 text-center font-mono-nums">
-                    {row.typeCountsMonth.sick || '-'}
-                  </td>
-                  <td className="border-r border-slate-200 px-1.5 py-2 text-center font-mono-nums">
-                    {row.typeCountsMonth.personal || '-'}
-                  </td>
-                  <td className="border-r border-slate-200 px-1.5 py-2 text-center font-mono-nums">
-                    {row.typeCountsMonth.maternity || '-'}
-                  </td>
-                  <td className="border-r border-slate-200 px-1.5 py-2 text-center font-mono-nums">
-                    {row.typeCountsMonth.training || '-'}
-                  </td>
-                  <td className="border-r border-slate-200 px-1.5 py-2 text-center font-mono-nums">
-                    {row.typeCountsMonth.ordination || '-'}
-                  </td>
+                  {MATRIX_TYPE_ORDER.map((lt) => (
+                    <td
+                      key={lt}
+                      className="border-r border-slate-200 px-1.5 py-2 text-center font-mono-nums"
+                    >
+                      {row.typeCountsMonth[lt] || '-'}
+                    </td>
+                  ))}
                   <td className="border-r border-slate-300 px-2 py-2 text-center font-mono-nums font-bold text-slate-900 bg-slate-50">
                     {row.monthTotal}
                   </td>
@@ -603,7 +560,7 @@ export function MonthlyMatrixReport({
                   {total}
                 </td>
               ))}
-              <td colSpan={6} className="border-r border-slate-200 px-2 py-2 text-center text-[10px] text-slate-500">
+              <td colSpan={9} className="border-r border-slate-200 px-2 py-2 text-center text-[10px] text-slate-500">
                 รวมทั้งหมด
               </td>
               <td className="border-r border-slate-300 px-2 py-2 text-center font-mono-nums">

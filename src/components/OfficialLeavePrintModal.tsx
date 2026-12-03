@@ -62,7 +62,9 @@ export function OfficialLeavePrintModal({
       ? applicantProfile?.trainingUsed ?? 0
       : request.leaveType === 'maternity'
       ? applicantProfile?.maternityUsed ?? 0
-      : applicantProfile?.ordinationUsed ?? 0;
+      : request.leaveType === 'ordination'
+      ? applicantProfile?.ordinationUsed ?? 0
+      : 0;
 
   const adjustedPrior =
     request.status === 'approved' ? Math.max(0, usedBefore - request.totalDays) : usedBefore;

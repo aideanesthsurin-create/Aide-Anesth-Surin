@@ -103,7 +103,7 @@
         "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "applicantPosition": { "type": "string", "minLength": 1, "maxLength": 120 },
         "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
-        "leaveType": { "type": "string", "enum": ["annual", "sick", "personal", "maternity", "training", "ordination"] },
+        "leaveType": { "type": "string", "enum": ["off_day", "annual", "personal", "single_morning", "night_shift", "sick", "maternity", "training", "ordination"] },
         "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "totalDays": { "type": "number" },
@@ -146,10 +146,12 @@
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "leaveType": { "type": "string", "enum": ["off_day", "annual", "personal", "single_morning", "night_shift", "sick", "maternity", "training", "ordination"] },
         "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "dayPortion": { "type": "string", "enum": ["full", "morning", "afternoon"] },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["requestId", "createdByUid", "departmentGroup", "startDate", "endDate", "status", "updatedAt"]
@@ -219,7 +221,7 @@
     },
     "DepartmentConfig": {
       "title": "DepartmentConfig",
-      "description": "Department operational configurations (reviewers, staffing_rules, holidays).",
+      "description": "Department operational configurations (reviewers, staffing_rules, holidays, booking_deadlines).",
       "type": "object",
       "properties": {
         "reviewerUids": { "type": "array" },
@@ -227,6 +229,11 @@
         "maxNurseAnesthetist": { "type": "number" },
         "maxSupportStaff": { "type": "number" },
         "customHolidays": { "type": "array" },
+        "enabled": { "type": "boolean" },
+        "defaultCutoffDay": { "type": "number" },
+        "cutoffBoundary": { "type": "string", "enum": ["before_day", "end_of_day"] },
+        "exemptLeaveTypes": { "type": "array" },
+        "monthlyOverrides": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["updatedAt"]

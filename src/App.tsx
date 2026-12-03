@@ -50,10 +50,12 @@ import {
 import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
+  DEFAULT_BOOKING_DEADLINES,
   ROLE_LABELS,
   type ActivityAlbumItem,
   type Announcement,
   type AuditLogEntry,
+  type BookingDeadlinesConfig,
   type DailyLeaveCount,
   type HolidayItem,
   type ItaFeedbackItem,
@@ -156,6 +158,8 @@ export default function App() {
   const [teamLeaveSlots, setTeamLeaveSlots] = useState<LeaveCoverageSlot[]>([]);
   const [staffingRules, setStaffingRules] = useState<StaffingGuardrailConfig>(DEFAULT_STAFFING_RULES);
   const [customHolidays, setCustomHolidays] = useState<HolidayItem[]>([]);
+  const [bookingDeadlines, setBookingDeadlines] =
+    useState<BookingDeadlinesConfig>(DEFAULT_BOOKING_DEADLINES);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [allRequests, setAllRequests] = useState<LeaveRequest[]>([]);
   const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
@@ -254,6 +258,7 @@ export default function App() {
         setTeamLeaveSlots([]);
         setStaffingRules(DEFAULT_STAFFING_RULES);
         setCustomHolidays([]);
+        setBookingDeadlines(DEFAULT_BOOKING_DEADLINES);
         setAllUsers([]);
         setAllRequests([]);
         setNotificationLogs([]);
@@ -427,6 +432,30 @@ export default function App() {
           }
         },
         (err) => handleFirestoreError(err, OperationType.GET, 'department_config/holidays')
+      )
+    );
+
+    unsubscribers.push(
+      onSnapshot(
+        doc(db, 'department_config', 'booking_deadlines'),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as Partial<BookingDeadlinesConfig>;
+            setBookingDeadlines({
+              enabled: typeof data.enabled === 'boolean' ? data.enabled : true,
+              defaultCutoffDay: Number(data.defaultCutoffDay) || 10,
+              cutoffBoundary: data.cutoffBoundary === 'end_of_day' ? 'end_of_day' : 'before_day',
+              exemptLeaveTypes: Array.isArray(data.exemptLeaveTypes)
+                ? data.exemptLeaveTypes
+                : DEFAULT_BOOKING_DEADLINES.exemptLeaveTypes,
+              monthlyOverrides: Array.isArray(data.monthlyOverrides) ? data.monthlyOverrides : [],
+              updatedAt: data.updatedAt ?? null,
+            });
+          } else {
+            setBookingDeadlines(DEFAULT_BOOKING_DEADLINES);
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'department_config/booking_deadlines')
       )
     );
 
@@ -1312,6 +1341,7 @@ export default function App() {
                         notificationLogs={notificationLogs}
                         staffingRules={staffingRules}
                         customHolidays={customHolidays}
+                        bookingDeadlines={bookingDeadlines}
                         dailyLeaveCounts={dailyLeaveCounts}
                         allShifts={allShifts}
                         allShiftSwaps={allShiftSwaps}
@@ -1335,6 +1365,7 @@ export default function App() {
                         liveAnnouncements={liveAnnouncements}
                         staffingRules={staffingRules}
                         customHolidays={customHolidays}
+                        bookingDeadlines={bookingDeadlines}
                         dailyLeaveCounts={dailyLeaveCounts}
                         allShifts={allShifts}
                         allShiftSwaps={allShiftSwaps}
@@ -1356,6 +1387,7 @@ export default function App() {
                         myRequests={myRequests}
                         substituteRequests={substituteRequests}
                         customHolidays={customHolidays}
+                        bookingDeadlines={bookingDeadlines}
                         dailyLeaveCounts={dailyLeaveCounts}
                         teamLeaveSlots={teamLeaveSlots}
                         myShifts={myShifts}

@@ -3,7 +3,16 @@ import type { Timestamp } from 'firebase/firestore';
 export type DepartmentGroup = 'anesthesiologist' | 'nurse_anesthetist' | 'support_staff';
 export type EmploymentType = 'civil_servant' | 'government_employee' | 'ministry_staff';
 export type UserRole = 'staff' | 'supervisor' | 'hr' | 'admin';
-export type LeaveType = 'annual' | 'sick' | 'personal' | 'maternity' | 'training' | 'ordination';
+export type LeaveType =
+  | 'off_day'
+  | 'annual'
+  | 'personal'
+  | 'single_morning'
+  | 'night_shift'
+  | 'sick'
+  | 'maternity'
+  | 'training'
+  | 'ordination';
 export type LeaveStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 export type SubstituteStatus = 'none' | 'pending_acceptance' | 'accepted' | 'declined';
 export type NotificationStatus = 'pending' | 'sent' | 'partial' | 'skipped' | 'failed';
@@ -123,15 +132,45 @@ export interface DailyLeaveCount {
   updatedAt?: Timestamp | null;
 }
 
+export type BookingDeadlineCutoffBoundary = 'before_day' | 'end_of_day';
+export type BookingDeadlineOverrideMode = 'custom' | 'open' | 'closed';
+
+export interface BookingDeadlineOverride {
+  month: string; // YYYY-MM (target leave month)
+  mode: BookingDeadlineOverrideMode;
+  deadlineDate: string; // YYYY-MM-DD (used when mode === 'custom')
+  deadlineTime: string; // HH:mm (used when mode === 'custom')
+  note: string;
+}
+
+export interface BookingDeadlinesConfig {
+  enabled: boolean;
+  defaultCutoffDay: number; // default 10 -> before 10th of previous month
+  cutoffBoundary: BookingDeadlineCutoffBoundary; // 'before_day' | 'end_of_day'
+  exemptLeaveTypes: LeaveType[];
+  monthlyOverrides: BookingDeadlineOverride[];
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_BOOKING_DEADLINES: BookingDeadlinesConfig = {
+  enabled: true,
+  defaultCutoffDay: 10,
+  cutoffBoundary: 'before_day',
+  exemptLeaveTypes: ['sick', 'maternity'],
+  monthlyOverrides: [],
+};
+
 export interface LeaveCoverageSlot {
   requestId: string;
   createdByUid: string;
   applicantName?: string;
   departmentGroup: DepartmentGroup;
+  leaveType?: LeaveType;
   startDate: string;
   endDate: string;
   dayPortion?: DayPortion;
   status: LeaveStatus;
+  createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
 
@@ -290,13 +329,292 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 };
 
 export const LEAVE_TYPE_LABELS: Record<LeaveType, string> = {
-  annual: 'ลาพักผ่อนประจำปี',
-  sick: 'ลาป่วย',
-  personal: 'ลากิจส่วนตัว',
-  maternity: 'ลาคลอดบุตร',
-  training: 'ลาไปศึกษา ฝึกอบรม ดูงาน',
-  ordination: 'ลาอุปสมบท / ประกอบพิธีฮัจญ์',
+  off_day: 'F = หยุด (ขอหยุดประจำเดือน)',
+  annual: 'V = ลาพักผ่อน',
+  personal: 'B = ลากิจ',
+  single_morning: 'N = เวรเช้าเดียว (08.00–16.00 น.)',
+  night_shift: 'ด = เวรเวลา (00.00–08.00 น.)',
+  sick: 'ป = ลาป่วย',
+  training: 'อ = ลาไปศึกษา ฝึกอบรม ดูงาน',
+  maternity: 'ค = ลาคลอดบุตร',
+  ordination: 'บ = ลาอุปสมบท / ประกอบพิธีฮัจญ์',
 };
+
+export const LEAVE_TYPE_SHORT_CODES: Record<
+  LeaveType,
+  {
+    code: string;
+    shortLabel: string;
+    cellClass: string;
+    badgeClass: string;
+    isScheduleRequest: boolean;
+  }
+> = {
+  off_day: {
+    code: 'F',
+    shortLabel: 'หยุด',
+    cellClass: 'bg-emerald-100 text-emerald-950 font-bold',
+    badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-200',
+    isScheduleRequest: true,
+  },
+  annual: {
+    code: 'V',
+    shortLabel: 'ลาพักผ่อน',
+    cellClass: 'bg-violet-100 text-violet-950 font-bold',
+    badgeClass: 'bg-violet-100 text-violet-900 border-violet-200',
+    isScheduleRequest: false,
+  },
+  personal: {
+    code: 'B',
+    shortLabel: 'ลากิจ',
+    cellClass: 'bg-amber-100 text-amber-950 font-bold',
+    badgeClass: 'bg-amber-100 text-amber-900 border-amber-200',
+    isScheduleRequest: false,
+  },
+  single_morning: {
+    code: 'N',
+    shortLabel: 'เวรเช้าเดียว 08.00-16.00',
+    cellClass: 'bg-sky-100 text-sky-950 font-bold',
+    badgeClass: 'bg-sky-100 text-sky-900 border-sky-200',
+    isScheduleRequest: true,
+  },
+  night_shift: {
+    code: 'ด',
+    shortLabel: 'เวร 00.00-08.00',
+    cellClass: 'bg-indigo-100 text-indigo-950 font-bold',
+    badgeClass: 'bg-indigo-100 text-indigo-900 border-indigo-200',
+    isScheduleRequest: true,
+  },
+  sick: {
+    code: 'ป',
+    shortLabel: 'ลาป่วย',
+    cellClass: 'bg-rose-100 text-rose-950 font-bold',
+    badgeClass: 'bg-rose-100 text-rose-900 border-rose-200',
+    isScheduleRequest: false,
+  },
+  training: {
+    code: 'อ',
+    shortLabel: 'อบรม/ศึกษา',
+    cellClass: 'bg-cyan-100 text-cyan-950 font-bold',
+    badgeClass: 'bg-cyan-100 text-cyan-900 border-cyan-200',
+    isScheduleRequest: false,
+  },
+  maternity: {
+    code: 'ค',
+    shortLabel: 'ลาคลอด',
+    cellClass: 'bg-purple-100 text-purple-950 font-bold',
+    badgeClass: 'bg-purple-100 text-purple-900 border-purple-200',
+    isScheduleRequest: false,
+  },
+  ordination: {
+    code: 'บ',
+    shortLabel: 'อุปสมบท',
+    cellClass: 'bg-orange-100 text-orange-950 font-bold',
+    badgeClass: 'bg-orange-100 text-orange-900 border-orange-200',
+    isScheduleRequest: false,
+  },
+};
+
+const THAI_MONTH_ABBR = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+];
+
+const THAI_MONTH_FULL = [
+  'มกราคม',
+  'กุมภาพันธ์',
+  'มีนาคม',
+  'เมษายน',
+  'พฤษภาคม',
+  'มิถุนายน',
+  'กรกฎาคม',
+  'สิงหาคม',
+  'กันยายน',
+  'ตุลาคม',
+  'พฤศจิกายน',
+  'ธันวาคม',
+];
+
+export function formatThaiMonthYear(yyyyMm: string, full = false): string {
+  const [yStr, mStr] = yyyyMm.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  if (!y || !m || m < 1 || m > 12) return yyyyMm;
+  const label = full ? THAI_MONTH_FULL[m - 1] : THAI_MONTH_ABBR[m - 1];
+  return `${label} ${y + 543}`;
+}
+
+export interface MonthDeadlineEvaluation {
+  targetMonth: string;
+  allowed: boolean;
+  isExempt: boolean;
+  isOverride: boolean;
+  cutoffDescription: string;
+  reasonIfBlocked: string;
+  cutoffDateIso: string | null;
+  remainingDays: number | null;
+}
+
+export function getMonthDeadlineStatus(
+  targetMonth: string,
+  config: BookingDeadlinesConfig,
+  nowDate: Date = new Date()
+): MonthDeadlineEvaluation {
+  const [yStr, mStr] = targetMonth.split('-');
+  const targetYear = Number(yStr);
+  const targetMon = Number(mStr);
+  const targetLabel = formatThaiMonthYear(targetMonth, true);
+
+  if (!targetYear || !targetMon || targetMon < 1 || targetMon > 12) {
+    return {
+      targetMonth,
+      allowed: true,
+      isExempt: false,
+      isOverride: false,
+      cutoffDescription: 'ไม่จำกัดเขตเวลา',
+      reasonIfBlocked: '',
+      cutoffDateIso: null,
+      remainingDays: null,
+    };
+  }
+
+  if (!config.enabled) {
+    return {
+      targetMonth,
+      allowed: true,
+      isExempt: false,
+      isOverride: false,
+      cutoffDescription: 'แอดมินเปิดให้ขอหยุด/ขอลาได้ตลอดเวลา (ไม่ได้เปิดใช้การล็อกวันหมดเขต)',
+      reasonIfBlocked: '',
+      cutoffDateIso: null,
+      remainingDays: null,
+    };
+  }
+
+  const override = config.monthlyOverrides.find((o) => o.month === targetMonth);
+  if (override) {
+    if (override.mode === 'open') {
+      return {
+        targetMonth,
+        allowed: true,
+        isExempt: false,
+        isOverride: true,
+        cutoffDescription: override.note
+          ? `เปิดรับเป็นกรณีพิเศษ: ${override.note}`
+          : `แอดมินเปิดรับคำขอเดือน ${targetLabel} เป็นกรณีพิเศษ`,
+        reasonIfBlocked: '',
+        cutoffDateIso: null,
+        remainingDays: null,
+      };
+    }
+    if (override.mode === 'closed') {
+      const reason = override.note
+        ? `ปิดรับคำขอเดือน ${targetLabel} แล้ว (${override.note})`
+        : `แอดมินปิดรับคำขอหยุด/ขอลาสำหรับเดือน ${targetLabel} แล้ว`;
+      return {
+        targetMonth,
+        allowed: false,
+        isExempt: false,
+        isOverride: true,
+        cutoffDescription: reason,
+        reasonIfBlocked: reason,
+        cutoffDateIso: null,
+        remainingDays: 0,
+      };
+    }
+    if (override.mode === 'custom' && override.deadlineDate) {
+      const hhmm = /^\d{2}:\d{2}$/.test(override.deadlineTime) ? override.deadlineTime : '23:59';
+      const cutoffInstant = new Date(`${override.deadlineDate}T${hhmm}:59`);
+      const [cy, cm, cd] = override.deadlineDate.split('-').map(Number);
+      const thaiCutoffDate = `${cd} ${THAI_MONTH_ABBR[(cm || 1) - 1]} ${(cy || 0) + 543} เวลา ${hhmm} น.`;
+      const allowed = nowDate.getTime() <= cutoffInstant.getTime();
+      const diffMs = cutoffInstant.getTime() - nowDate.getTime();
+      const remainingDays = Math.max(0, Math.ceil(diffMs / 86400000));
+      const desc = `กำหนดปิดรับเดือน ${targetLabel}: ภายใน ${thaiCutoffDate}${override.note ? ` (${override.note})` : ''}`;
+      return {
+        targetMonth,
+        allowed,
+        isExempt: false,
+        isOverride: true,
+        cutoffDescription: desc,
+        reasonIfBlocked: allowed ? '' : `หมดเขตส่งคำขอสำหรับเดือน ${targetLabel} แล้ว (${thaiCutoffDate})`,
+        cutoffDateIso: override.deadlineDate,
+        remainingDays,
+      };
+    }
+  }
+
+  // Default rule: before day X (default 10) of previous month for next month's leave
+  const prevMonthDate = new Date(targetYear, targetMon - 2, 1);
+  const prevYear = prevMonthDate.getFullYear();
+  const prevMonIdx = prevMonthDate.getMonth(); // 0-11
+  const prevMm = String(prevMonIdx + 1).padStart(2, '0');
+  const cutoffDay = Math.max(1, Math.min(28, Number(config.defaultCutoffDay) || 10));
+  const cutoffDd = String(cutoffDay).padStart(2, '0');
+  const cutoffDateIso = `${prevYear}-${prevMm}-${cutoffDd}`;
+  const prevMonthThai = `${THAI_MONTH_ABBR[prevMonIdx]} ${prevYear + 543}`;
+
+  let cutoffInstant: Date;
+  let cutoffDescription: string;
+  if (config.cutoffBoundary === 'end_of_day') {
+    cutoffInstant = new Date(`${cutoffDateIso}T23:59:59`);
+    cutoffDescription = `เปิดรับเดือน ${targetLabel} ถึงวันที่ ${cutoffDay} ${prevMonthThai} เวลา 23:59 น.`;
+  } else {
+    // 'before_day': strictly before day 10 (closes at day 10 00:00:00, i.e., up to day 9 23:59:59)
+    cutoffInstant = new Date(`${cutoffDateIso}T00:00:00`);
+    const lastOpenDay = Math.max(1, cutoffDay - 1);
+    cutoffDescription =
+      cutoffDay > 1
+        ? `เปิดรับเดือน ${targetLabel} ล่วงหน้าก่อนวันที่ ${cutoffDay} ${prevMonthThai} (ยื่นได้ถึงวันที่ ${lastOpenDay} ${prevMonthThai} 23:59 น.)`
+        : `เปิดรับเดือน ${targetLabel} ก่อนวันที่ 1 ${prevMonthThai}`;
+  }
+
+  const allowed = nowDate.getTime() < cutoffInstant.getTime();
+  const diffMs = cutoffInstant.getTime() - nowDate.getTime();
+  const remainingDays = allowed ? Math.max(0, Math.ceil(diffMs / 86400000)) : 0;
+
+  return {
+    targetMonth,
+    allowed,
+    isExempt: false,
+    isOverride: false,
+    cutoffDescription,
+    reasonIfBlocked: allowed
+      ? ''
+      : `หมดเขตขอลาหยุดล่วงหน้าสำหรับเดือน ${targetLabel} แล้ว (หมดเขตก่อนวันที่ ${cutoffDay} ${prevMonthThai})`,
+    cutoffDateIso,
+    remainingDays,
+  };
+}
+
+export function evaluateBookingDeadline(
+  targetDateIso: string,
+  leaveType: LeaveType,
+  config: BookingDeadlinesConfig,
+  nowDate: Date = new Date()
+): MonthDeadlineEvaluation {
+  const targetMonth = targetDateIso.slice(0, 7);
+  const baseEval = getMonthDeadlineStatus(targetMonth, config, nowDate);
+  if (config.exemptLeaveTypes.includes(leaveType)) {
+    return {
+      ...baseEval,
+      allowed: true,
+      isExempt: true,
+      reasonIfBlocked: '',
+    };
+  }
+  return baseEval;
+}
 
 export const LEAVE_STATUS_LABELS: Record<LeaveStatus, string> = {
   pending: 'รอหัวหน้างานพิจารณา',

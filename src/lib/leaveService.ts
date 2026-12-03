@@ -22,7 +22,10 @@ import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
   DAILY_LEAVE_HARD_CAP,
+  DEFAULT_BOOKING_DEADLINES,
+  evaluateBookingDeadline,
   getAnnualCarryOverCap,
+  LEAVE_TYPE_SHORT_CODES,
   MAX_ALBUM_GALLERY_PHOTOS,
   SCHEMA_LIMITS,
   STAFF_AUTH_EMAIL_DOMAIN,
@@ -30,6 +33,7 @@ import {
   type ActivityCategory,
   type Announcement,
   type AnnouncementCategory,
+  type BookingDeadlinesConfig,
   type DailyLeaveCount,
   type DayPortion,
   type DepartmentGroup,
@@ -560,6 +564,7 @@ export async function submitLeaveRequest(params: {
   attachmentUrl: string;
   notifyEmail: boolean;
   notifyLine: boolean;
+  bookingDeadlines?: BookingDeadlinesConfig;
 }): Promise<string> {
   const dates = enumerateDateSpan(params.startDate, params.endDate, 90);
   if (dates.length === 0) {
@@ -567,6 +572,26 @@ export async function submitLeaveRequest(params: {
   }
   if (dates.length > 90) {
     throw new Error('การยื่นคำขอลา 1 ครั้งต้องมีระยะเวลาไม่เกิน 90 วันปฏิทิน');
+  }
+
+  let activeDeadlines = params.bookingDeadlines;
+  if (!activeDeadlines) {
+    try {
+      const dlSnap = await getDoc(doc(db, 'department_config', 'booking_deadlines'));
+      activeDeadlines = dlSnap.exists()
+        ? (dlSnap.data() as BookingDeadlinesConfig)
+        : DEFAULT_BOOKING_DEADLINES;
+    } catch {
+      activeDeadlines = DEFAULT_BOOKING_DEADLINES;
+    }
+  }
+
+  const nowDate = new Date();
+  for (const d of dates) {
+    const evalResult = evaluateBookingDeadline(d, params.leaveType, activeDeadlines, nowDate);
+    if (!evalResult.allowed) {
+      throw new BusinessValidationError(evalResult.reasonIfBlocked);
+    }
   }
 
   const requestId = generateSafeId('lr');
@@ -586,6 +611,8 @@ export async function submitLeaveRequest(params: {
       ? Math.max(0.5, Math.min(180, Number(params.totalDays) || 1))
       : 0.5;
 
+  const defaultReason = LEAVE_TYPE_SHORT_CODES[params.leaveType]?.shortLabel || 'ลาราชการ';
+
   const payload: Record<string, unknown> = {
     requestId,
     applicantUid: params.profile.uid,
@@ -597,7 +624,7 @@ export async function submitLeaveRequest(params: {
     endDate: params.endDate,
     totalDays: effectiveTotalDays,
     dayPortion: effectivePortion,
-    reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || 'ลาราชการ',
+    reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || defaultReason,
     substituteUid: safeSubUid,
     substituteName: clampString(params.substituteName, SCHEMA_LIMITS.NAME_MAX),
     substituteStatus,
@@ -621,10 +648,12 @@ export async function submitLeaveRequest(params: {
     createdByUid: params.profile.uid,
     applicantName: clampString(params.profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
     departmentGroup: params.profile.departmentGroup,
+    leaveType: params.leaveType,
     startDate: params.startDate,
     endDate: params.endDate,
     dayPortion: effectivePortion,
     status: 'pending',
+    createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
 
@@ -1468,10 +1497,12 @@ export async function adminCreateLeaveRequest(params: {
         createdByUid: params.applicant.uid,
         applicantName: clampString(params.applicant.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
         departmentGroup: params.applicant.departmentGroup,
+        leaveType: params.leaveType,
         startDate: params.startDate,
         endDate: params.endDate,
         dayPortion: effectivePortion,
         status: params.status,
+        createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
@@ -1634,6 +1665,7 @@ export async function adminUpdateLeaveRequest(params: {
       if (covSnap.exists()) {
         tx.update(covRef, {
           applicantName: clampString(params.existingRequest.applicantName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+          leaveType: params.updates.leaveType,
           startDate: params.updates.startDate,
           endDate: params.updates.endDate,
           dayPortion: effectivePortion,
@@ -1844,6 +1876,43 @@ export async function saveCustomHolidays(holidays: HolidayItem[]): Promise<void>
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'department_config/holidays');
+  }
+}
+
+export async function saveBookingDeadlines(
+  config: Omit<BookingDeadlinesConfig, 'updatedAt'>
+): Promise<void> {
+  const safeCutoffDay = Math.max(1, Math.min(28, Math.round(Number(config.defaultCutoffDay) || 10)));
+  const safeBoundary = config.cutoffBoundary === 'end_of_day' ? 'end_of_day' : 'before_day';
+  const validTypes = Object.keys(LEAVE_TYPE_SHORT_CODES) as LeaveType[];
+  const safeExempt = Array.from(
+    new Set(config.exemptLeaveTypes.filter((lt) => validTypes.includes(lt)))
+  ).slice(0, 9);
+
+  const monthRegex = /^[0-9]{4}-[0-9]{2}$/;
+  const safeOverrides = config.monthlyOverrides
+    .filter((item) => monthRegex.test(item.month))
+    .slice(0, 36)
+    .map((item) => ({
+      month: item.month,
+      mode: item.mode === 'open' || item.mode === 'closed' ? item.mode : 'custom',
+      deadlineDate: SCHEMA_LIMITS.DATE_PATTERN.test(item.deadlineDate) ? item.deadlineDate : '',
+      deadlineTime: /^\d{2}:\d{2}$/.test(item.deadlineTime) ? item.deadlineTime : '23:59',
+      note: clampString(item.note || '', 200),
+    }))
+    .sort((a, b) => a.month.localeCompare(b.month));
+
+  try {
+    await setDoc(doc(db, 'department_config', 'booking_deadlines'), {
+      enabled: Boolean(config.enabled),
+      defaultCutoffDay: safeCutoffDay,
+      cutoffBoundary: safeBoundary,
+      exemptLeaveTypes: safeExempt,
+      monthlyOverrides: safeOverrides,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'department_config/booking_deadlines');
   }
 }
 

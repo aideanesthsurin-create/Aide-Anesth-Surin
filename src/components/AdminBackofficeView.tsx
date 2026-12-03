@@ -58,6 +58,7 @@ import {
   replyItaFeedback,
   reviewShiftSwapRequest,
   runFiscalYearEndRollover,
+  saveBookingDeadlines,
   saveCustomHolidays,
   saveStaffingRules,
   updateActivityAlbum,
@@ -68,13 +69,17 @@ import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   DAILY_LEAVE_HARD_CAP,
   DAY_PORTION_LABELS,
+  DEFAULT_BOOKING_DEADLINES,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  formatThaiMonthYear,
   getAnnualCarryOverCap,
+  getMonthDeadlineStatus,
   ITA_CATEGORY_LABELS,
   ITA_STATUS_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
+  LEAVE_TYPE_SHORT_CODES,
   MAX_ALBUM_GALLERY_PHOTOS,
   ROLE_LABELS,
   SCHEMA_LIMITS,
@@ -86,6 +91,10 @@ import {
   type Announcement,
   type AnnouncementCategory,
   type AuditLogEntry,
+  type BookingDeadlineCutoffBoundary,
+  type BookingDeadlineOverride,
+  type BookingDeadlineOverrideMode,
+  type BookingDeadlinesConfig,
   type DailyLeaveCount,
   type DayPortion,
   type DepartmentGroup,
@@ -119,6 +128,7 @@ interface AdminBackofficeViewProps {
   allShiftSwaps: ShiftSwapRequest[];
   auditLogs: AuditLogEntry[];
   allItaFeedbacks: ItaFeedbackItem[];
+  bookingDeadlines?: BookingDeadlinesConfig;
 }
 
 type AdminTab =
@@ -161,6 +171,7 @@ export function AdminBackofficeView({
   allShiftSwaps,
   auditLogs,
   allItaFeedbacks,
+  bookingDeadlines = DEFAULT_BOOKING_DEADLINES,
 }: AdminBackofficeViewProps) {
   const todayIso = getTodayIso();
   const tomorrowIso = getTomorrowIso();
@@ -307,6 +318,30 @@ export function AdminBackofficeView({
   const [confirmRollover, setConfirmRollover] = useState(false);
   const [runningRollover, setRunningRollover] = useState(false);
 
+  // Booking Deadlines states
+  const defaultNextMonthYm = useMemo(() => {
+    const nowD = new Date();
+    const nextD = new Date(nowD.getFullYear(), nowD.getMonth() + 1, 1);
+    return `${nextD.getFullYear()}-${String(nextD.getMonth() + 1).padStart(2, '0')}`;
+  }, []);
+  const [deadlineEnabled, setDeadlineEnabled] = useState(bookingDeadlines.enabled);
+  const [defaultCutoffDay, setDefaultCutoffDay] = useState(bookingDeadlines.defaultCutoffDay);
+  const [cutoffBoundary, setCutoffBoundary] = useState<BookingDeadlineCutoffBoundary>(
+    bookingDeadlines.cutoffBoundary
+  );
+  const [exemptLeaveTypes, setExemptLeaveTypes] = useState<LeaveType[]>(
+    bookingDeadlines.exemptLeaveTypes
+  );
+  const [monthlyOverrides, setMonthlyOverrides] = useState<BookingDeadlineOverride[]>(
+    bookingDeadlines.monthlyOverrides
+  );
+  const [savingDeadlines, setSavingDeadlines] = useState(false);
+  const [ovMonth, setOvMonth] = useState(defaultNextMonthYm);
+  const [ovMode, setOvMode] = useState<BookingDeadlineOverrideMode>('custom');
+  const [ovDate, setOvDate] = useState(todayIso);
+  const [ovTime, setOvTime] = useState('23:59');
+  const [ovNote, setOvNote] = useState('');
+
   // Shifts & Swaps states
   const [shiftStaffUid, setShiftStaffUid] = useState(allUsers[0]?.uid || '');
   const [shiftDate, setShiftDate] = useState(todayIso);
@@ -329,6 +364,14 @@ export function AdminBackofficeView({
     setRuleNurse(staffingRules.maxNurseAnesthetist);
     setRuleSupport(staffingRules.maxSupportStaff);
   }, [staffingRules]);
+
+  useEffect(() => {
+    setDeadlineEnabled(bookingDeadlines.enabled);
+    setDefaultCutoffDay(bookingDeadlines.defaultCutoffDay);
+    setCutoffBoundary(bookingDeadlines.cutoffBoundary);
+    setExemptLeaveTypes(bookingDeadlines.exemptLeaveTypes);
+    setMonthlyOverrides(bookingDeadlines.monthlyOverrides);
+  }, [bookingDeadlines]);
 
   useEffect(() => {
     if (!newReqForm.applicantUid && allUsers.length > 0) {
@@ -973,6 +1016,113 @@ export function AdminBackofficeView({
     }
   }
 
+  function handleToggleExemptLeaveType(lt: LeaveType) {
+    setExemptLeaveTypes((prev) =>
+      prev.includes(lt) ? prev.filter((item) => item !== lt) : [...prev, lt]
+    );
+  }
+
+  async function handleSaveBookingDeadlinesConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingDeadlines(true);
+    setFeedback(null);
+    try {
+      await saveBookingDeadlines({
+        enabled: deadlineEnabled,
+        defaultCutoffDay,
+        cutoffBoundary,
+        exemptLeaveTypes,
+        monthlyOverrides,
+      });
+      setFeedback({
+        type: 'ok',
+        text: 'บันทึกการตั้งค่าวันหมดเขตขอหยุด/ขอลาประจำเดือนเรียบร้อยแล้ว',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถบันทึกการตั้งค่าวันหมดเขตได้',
+      });
+    } finally {
+      setSavingDeadlines(false);
+    }
+  }
+
+  async function handleUpsertMonthlyOverride(e: React.FormEvent) {
+    e.preventDefault();
+    if (!/^[0-9]{4}-[0-9]{2}$/.test(ovMonth)) {
+      setFeedback({ type: 'err', text: 'กรุณาเลือกเดือนเป้าหมายให้ถูกต้อง' });
+      return;
+    }
+    if (ovMode === 'custom' && !SCHEMA_LIMITS.DATE_PATTERN.test(ovDate)) {
+      setFeedback({ type: 'err', text: 'กรุณาระบุวันที่ปิดรับสำหรับเดือนนี้' });
+      return;
+    }
+    const nextItem: BookingDeadlineOverride = {
+      month: ovMonth,
+      mode: ovMode,
+      deadlineDate: ovMode === 'custom' ? ovDate : '',
+      deadlineTime: ovMode === 'custom' ? ovTime || '23:59' : '23:59',
+      note: ovNote.trim(),
+    };
+    const nextList = [
+      ...monthlyOverrides.filter((item) => item.month !== ovMonth),
+      nextItem,
+    ].sort((a, b) => a.month.localeCompare(b.month));
+
+    setSavingDeadlines(true);
+    setFeedback(null);
+    try {
+      await saveBookingDeadlines({
+        enabled: deadlineEnabled,
+        defaultCutoffDay,
+        cutoffBoundary,
+        exemptLeaveTypes,
+        monthlyOverrides: nextList,
+      });
+      setMonthlyOverrides(nextList);
+      setOvNote('');
+      setFeedback({
+        type: 'ok',
+        text: `บันทึกกำหนดการปิดรับเฉพาะเดือน ${formatThaiMonthYear(ovMonth, true)} เรียบร้อยแล้ว`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถบันทึกกำหนดการเฉพาะเดือนได้',
+      });
+    } finally {
+      setSavingDeadlines(false);
+    }
+  }
+
+  async function handleDeleteMonthlyOverride(targetMonth: string) {
+    const nextList = monthlyOverrides.filter((item) => item.month !== targetMonth);
+    setSavingDeadlines(true);
+    setFeedback(null);
+    try {
+      await saveBookingDeadlines({
+        enabled: deadlineEnabled,
+        defaultCutoffDay,
+        cutoffBoundary,
+        exemptLeaveTypes,
+        monthlyOverrides: nextList,
+      });
+      setMonthlyOverrides(nextList);
+      setFeedback({
+        type: 'ok',
+        text: `ลบกำหนดการพิเศษของเดือน ${formatThaiMonthYear(targetMonth, true)} แล้ว (กลับไปใช้เกณฑ์ปกติ)`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถลบกำหนดการเฉพาะเดือนได้',
+      });
+    } finally {
+      setSavingDeadlines(false);
+    }
+  }
+
   // Handlers: OR Shifts, Swaps, Fiscal Rollover, Pre-Leave Reminder & Governance
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -1217,7 +1367,7 @@ export function AdminBackofficeView({
             { id: 'matrix', label: '4. รายงานเมทริกซ์ PDF/Excel', icon: FileSpreadsheet },
             { id: 'announcements', label: `5. ข่าว PR & ประกาศ (${allAnnouncements.length})`, icon: Megaphone },
             { id: 'albums', label: `6. อัลบั้มกิจกรรม (${allAlbums.length})`, icon: Camera },
-            { id: 'policies', label: '7. วันหยุด & ยกยอด 1 ต.ค.', icon: Shield },
+            { id: 'policies', label: '7. วันหมดเขต & วันหยุด 1 ต.ค.', icon: Shield },
             { id: 'logs', label: `8. แจ้งเตือน & เตือนล่วงหน้า (${notificationLogs.length})`, icon: BellRing },
             { id: 'governance', label: `9. Audit Log & ITA (${allItaFeedbacks.filter((f) => f.status === 'new').length})`, icon: History },
           ] as const
@@ -1476,10 +1626,29 @@ export function AdminBackofficeView({
                       <p className="text-xs text-slate-500 truncate max-w-[260px]">{req.reason}</p>
                     </td>
                     <td className="py-3.5 px-3 text-xs text-slate-800">
-                      {LEAVE_TYPE_LABELS[req.leaveType]}
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${LEAVE_TYPE_SHORT_CODES[req.leaveType].badgeClass}`}
+                        >
+                          {LEAVE_TYPE_SHORT_CODES[req.leaveType].code}
+                        </span>
+                        <span>{LEAVE_TYPE_LABELS[req.leaveType]}</span>
+                      </div>
                       {req.dayPortion && req.dayPortion !== 'full' && (
-                        <span className="block text-[11px] text-violet-900 font-medium">
+                        <span className="block text-[11px] text-violet-900 font-medium mt-0.5">
                           {DAY_PORTION_LABELS[req.dayPortion]}
+                        </span>
+                      )}
+                      {req.createdAt?.toDate && (
+                        <span className="block text-[10px] text-slate-400 font-mono-nums mt-0.5">
+                          ยื่น{' '}
+                          {req.createdAt.toDate().toLocaleString('th-TH', {
+                            day: '2-digit',
+                            month: 'short',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            hour12: false,
+                          })}
                         </span>
                       )}
                     </td>
@@ -1919,10 +2088,276 @@ export function AdminBackofficeView({
         </section>
       )}
 
-      {/* TAB 5: HOLIDAYS, STAFFING GUARDRAILS & DAILY CAP SYNC */}
+      {/* TAB 5: BOOKING DEADLINES, HOLIDAYS, STAFFING GUARDRAILS & DAILY CAP SYNC */}
       {adminTab === 'policies' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
           <section className="lg:col-span-6 space-y-6">
+            {/* Monthly Leave / Shift-Request Cutoff Deadlines */}
+            <div className="surface-soft rounded-3xl p-6 sm:p-8 space-y-5 border border-violet-200/80">
+              <div className="flex items-start gap-2.5">
+                <Clock className="w-5 h-5 text-violet-900 shrink-0 mt-0.5" />
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    กำหนดวันหมดเวลาการขอหยุดแต่ละเดือน (Booking Deadlines)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-1">
+                    โดยปกติจะหมดเขตขอลาหยุดล่วงหน้าก่อนวันที่ 10 ของเดือนนี้ สำหรับการขอหยุดในเดือนถัดไป และแอดมินสามารถกำหนดวันปิดรับเฉพาะเดือนเพิ่มเติมได้
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleSaveBookingDeadlinesConfig} className="space-y-4">
+                <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={deadlineEnabled}
+                    onChange={(e) => setDeadlineEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-violet-900"
+                  />
+                  เปิดใช้งานการล็อกวันหมดเวลาขอหยุด / ขอลาล่วงหน้ารายเดือน
+                </label>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      วันที่หมดเขตปกติของเดือนก่อนหน้า (1–28)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={28}
+                      value={defaultCutoffDay}
+                      onChange={(e) => setDefaultCutoffDay(Number(e.target.value))}
+                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      เงื่อนไขเวลาหมดเขต
+                    </label>
+                    <select
+                      value={cutoffBoundary}
+                      onChange={(e) =>
+                        setCutoffBoundary(e.target.value as BookingDeadlineCutoffBoundary)
+                      }
+                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white"
+                    >
+                      <option value="before_day">
+                        ก่อนวันที่ {defaultCutoffDay} (ยื่นได้ถึงสิ้นวันที่ {Math.max(1, defaultCutoffDay - 1)} เวลา 23:59)
+                      </option>
+                      <option value="end_of_day">
+                        ถึงสิ้นวันที่ {defaultCutoffDay} เวลา 23:59 น.
+                      </option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="text-xs font-medium text-slate-700 mb-2">
+                    ประเภทที่ยกเว้นวันหมดเขต (ยื่นฉุกเฉินได้ตลอดเวลา):
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {(Object.keys(LEAVE_TYPE_SHORT_CODES) as LeaveType[]).map((lt) => {
+                      const checked = exemptLeaveTypes.includes(lt);
+                      const meta = LEAVE_TYPE_SHORT_CODES[lt];
+                      return (
+                        <button
+                          key={lt}
+                          type="button"
+                          onClick={() => handleToggleExemptLeaveType(lt)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-violet-900 text-white border-violet-900 font-semibold'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="font-bold">{meta.code}</span>
+                          <span>{meta.shortLabel}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Live status preview for upcoming months */}
+                <div className="bg-violet-50/70 border border-violet-200/80 rounded-xl p-3 space-y-1.5 text-xs">
+                  <p className="font-semibold text-violet-950">ตัวอย่างสถานะระบบตามกติกาปัจจุบัน:</p>
+                  <div className="space-y-1">
+                    {[0, 1, 2].map((offset) => {
+                      const d = new Date();
+                      const target = new Date(d.getFullYear(), d.getMonth() + offset, 1);
+                      const ym = `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}`;
+                      const evalSt = getMonthDeadlineStatus(ym, {
+                        enabled: deadlineEnabled,
+                        defaultCutoffDay,
+                        cutoffBoundary,
+                        exemptLeaveTypes,
+                        monthlyOverrides,
+                      });
+                      return (
+                        <div key={ym} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold text-slate-800">{formatThaiMonthYear(ym, true)}</span>
+                          <span className={evalSt.allowed ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
+                            {evalSt.allowed ? `เปิดรับ (${evalSt.cutoffDescription})` : evalSt.reasonIfBlocked}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={savingDeadlines}
+                  className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
+                >
+                  <Save className="w-4 h-4" />
+                  {savingDeadlines ? 'กำลังบันทึก...' : 'บันทึกกติกาวันหมดเขตหลัก'}
+                </button>
+              </form>
+
+              {/* Per-Month Custom Override Form & List */}
+              <div className="pt-4 border-t border-slate-200 space-y-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    กำหนดวันหมดเวลาเฉพาะเดือน (กรณีเลื่อนกำหนด / เปิด-ปิดพิเศษ)
+                  </h3>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    ใช้สำหรับขยายเวลาปิดรับ, ปิดรับเร็วขึ้น, หรือเปิดรับเดือนปัจจุบันเพิ่มเติมเป็นกรณีพิเศษ
+                  </p>
+                </div>
+
+                <form onSubmit={handleUpsertMonthlyOverride} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                  <div className="sm:col-span-4">
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">เดือนที่ขอลา/หยุด</label>
+                    <input
+                      type="month"
+                      required
+                      value={ovMonth}
+                      onChange={(e) => setOvMonth(e.target.value)}
+                      className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs font-mono-nums bg-white"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <label className="block text-[11px] font-medium text-slate-700 mb-1">รูปแบบ</label>
+                    <select
+                      value={ovMode}
+                      onChange={(e) => setOvMode(e.target.value as BookingDeadlineOverrideMode)}
+                      className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs bg-white"
+                    >
+                      <option value="custom">กำหนดวัน-เวลาปิดรับเอง</option>
+                      <option value="open">เปิดรับตลอด (กรณีพิเศษ)</option>
+                      <option value="closed">ปิดรับคำขอเดือนนี้ทันที</option>
+                    </select>
+                  </div>
+                  <div className="sm:col-span-4">
+                    <button
+                      type="submit"
+                      disabled={savingDeadlines}
+                      className="w-full min-h-[40px] px-3 py-1.5 bg-slate-900 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      เพิ่ม / อัปเดตเดือนนี้
+                    </button>
+                  </div>
+
+                  {ovMode === 'custom' && (
+                    <>
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">ปิดรับวันที่</label>
+                        <input
+                          type="date"
+                          required
+                          value={ovDate}
+                          onChange={(e) => setOvDate(e.target.value)}
+                          className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs font-mono-nums bg-white"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">เวลา (น.)</label>
+                        <input
+                          type="time"
+                          required
+                          value={ovTime}
+                          onChange={(e) => setOvTime(e.target.value)}
+                          className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs font-mono-nums bg-white"
+                        />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="block text-[11px] font-medium text-slate-700 mb-1">หมายเหตุ (ไม่บังคับ)</label>
+                        <input
+                          type="text"
+                          maxLength={120}
+                          value={ovNote}
+                          onChange={(e) => setOvNote(e.target.value)}
+                          placeholder="เช่น ขยายเวลาจัดเวรปีใหม่"
+                          className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs bg-white"
+                        />
+                      </div>
+                    </>
+                  )}
+                  {ovMode !== 'custom' && (
+                    <div className="sm:col-span-12">
+                      <input
+                        type="text"
+                        maxLength={120}
+                        value={ovNote}
+                        onChange={(e) => setOvNote(e.target.value)}
+                        placeholder="หมายเหตุสำหรับบุคลากร (ไม่บังคับ)"
+                        className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs bg-white"
+                      />
+                    </div>
+                  )}
+                </form>
+
+                {monthlyOverrides.length > 0 && (
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl px-3.5 bg-white">
+                    {monthlyOverrides.map((ov) => (
+                      <div key={ov.month} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                        <div className="min-w-0">
+                          <span className="font-bold text-violet-950 mr-2">
+                            {formatThaiMonthYear(ov.month, true)}
+                          </span>
+                          <span className="text-slate-700">
+                            {ov.mode === 'open'
+                              ? 'เปิดรับเป็นกรณีพิเศษ'
+                              : ov.mode === 'closed'
+                              ? 'ปิดรับทันที'
+                              : `ปิดรับ ${ov.deadlineDate} เวลา ${ov.deadlineTime} น.`}
+                            {ov.note ? ` · ${ov.note}` : ''}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOvMonth(ov.month);
+                              setOvMode(ov.mode);
+                              if (ov.deadlineDate) setOvDate(ov.deadlineDate);
+                              setOvTime(ov.deadlineTime || '23:59');
+                              setOvNote(ov.note || '');
+                            }}
+                            className="p-1.5 text-violet-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                            aria-label="แก้ไขกำหนดการเดือน"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={savingDeadlines}
+                            onClick={() => handleDeleteMonthlyOverride(ov.month)}
+                            className="p-1.5 text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
+                            aria-label="ลบกำหนดการเดือน"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* Staffing Guardrails */}
             <div className="surface-soft rounded-3xl p-6 sm:p-8 space-y-4">
               <h2 className="text-lg font-bold text-slate-900">
@@ -3010,7 +3445,22 @@ export function AdminBackofficeView({
                     <label className="block text-xs font-medium text-slate-700 mb-1">ประเภทการลา</label>
                     <select
                       value={newReqForm.leaveType}
-                      onChange={(e) => setNewReqForm((p) => ({ ...p, leaveType: e.target.value as LeaveType }))}
+                      onChange={(e) => {
+                        const lt = e.target.value as LeaveType;
+                        const isSched = LEAVE_TYPE_SHORT_CODES[lt]?.isScheduleRequest ?? false;
+                        const bd = calculateWorkingDaysWithHolidays(
+                          newReqForm.startDate,
+                          newReqForm.endDate,
+                          mergedHolidays,
+                          isSched
+                        );
+                        const rawDays = isSched ? bd.calendarDays : bd.workingDays;
+                        setNewReqForm((p) => ({
+                          ...p,
+                          leaveType: lt,
+                          totalDays: p.dayPortion === 'full' ? Math.max(1, rawDays) : 0.5,
+                        }));
+                      }}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
                       {(Object.keys(LEAVE_TYPE_LABELS) as LeaveType[]).map((lt) => (
@@ -3041,14 +3491,17 @@ export function AdminBackofficeView({
                       onChange={(e) => {
                         const sd = e.target.value;
                         const ed = sd > newReqForm.endDate ? sd : newReqForm.endDate;
-                        const bd = calculateWorkingDaysWithHolidays(sd, ed, mergedHolidays, false);
+                        const isSched =
+                          LEAVE_TYPE_SHORT_CODES[newReqForm.leaveType]?.isScheduleRequest ?? false;
+                        const bd = calculateWorkingDaysWithHolidays(sd, ed, mergedHolidays, isSched);
                         const nextPortion: DayPortion = sd === ed ? newReqForm.dayPortion : 'full';
+                        const rawDays = isSched ? bd.calendarDays : bd.workingDays;
                         setNewReqForm((p) => ({
                           ...p,
                           startDate: sd,
                           endDate: ed,
                           dayPortion: nextPortion,
-                          totalDays: nextPortion === 'full' ? Math.max(1, bd.workingDays) : 0.5,
+                          totalDays: nextPortion === 'full' ? Math.max(1, rawDays) : 0.5,
                         }));
                       }}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
@@ -3063,19 +3516,22 @@ export function AdminBackofficeView({
                       value={newReqForm.endDate}
                       onChange={(e) => {
                         const ed = e.target.value;
+                        const isSched =
+                          LEAVE_TYPE_SHORT_CODES[newReqForm.leaveType]?.isScheduleRequest ?? false;
                         const bd = calculateWorkingDaysWithHolidays(
                           newReqForm.startDate,
                           ed,
                           mergedHolidays,
-                          false
+                          isSched
                         );
                         const nextPortion: DayPortion =
                           newReqForm.startDate === ed ? newReqForm.dayPortion : 'full';
+                        const rawDays = isSched ? bd.calendarDays : bd.workingDays;
                         setNewReqForm((p) => ({
                           ...p,
                           endDate: ed,
                           dayPortion: nextPortion,
-                          totalDays: nextPortion === 'full' ? Math.max(1, bd.workingDays) : 0.5,
+                          totalDays: nextPortion === 'full' ? Math.max(1, rawDays) : 0.5,
                         }));
                       }}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"

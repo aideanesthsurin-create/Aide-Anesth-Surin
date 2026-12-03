@@ -112,15 +112,18 @@ export function ExecutiveAnalyticsTab({
     );
 
     const byType: Record<LeaveType, number> = {
+      off_day: 0,
       annual: 0,
-      sick: 0,
       personal: 0,
+      single_morning: 0,
+      night_shift: 0,
+      sick: 0,
       maternity: 0,
       training: 0,
       ordination: 0,
     };
     approved.forEach((r) => {
-      byType[r.leaveType] += r.totalDays || 0;
+      byType[r.leaveType] = (byType[r.leaveType] || 0) + (r.totalDays || 0);
     });
     const maxTypeDays = Math.max(1, ...Object.values(byType));
 

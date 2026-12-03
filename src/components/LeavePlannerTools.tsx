@@ -89,16 +89,19 @@ export function LeavePlannerTools({
 
     const monthlyDays = Array.from({ length: 12 }, () => 0);
     const byType: Record<LeaveType, number> = {
+      off_day: 0,
       annual: 0,
-      sick: 0,
       personal: 0,
+      single_morning: 0,
+      night_shift: 0,
+      sick: 0,
       maternity: 0,
       training: 0,
       ordination: 0,
     };
 
     approved.forEach((req) => {
-      byType[req.leaveType] += req.totalDays;
+      byType[req.leaveType] = (byType[req.leaveType] || 0) + req.totalDays;
       const start = new Date(`${req.startDate}T00:00:00`);
       if (!Number.isNaN(start.getTime()) && start.getFullYear() === currentYear) {
         monthlyDays[start.getMonth()] += req.totalDays;
@@ -364,7 +367,7 @@ export function LeavePlannerTools({
 
               <div className="bg-slate-50/80 border border-slate-200/80 rounded-2xl p-4 space-y-2.5">
                 <p className="text-xs font-bold text-slate-800">สัดส่วนการลาที่อนุมัติแล้วแยกตามประเภท</p>
-                {(['annual', 'sick', 'personal', 'training'] as const).map((lt) => {
+                {(['off_day', 'annual', 'personal', 'single_morning', 'night_shift', 'sick'] as const).map((lt) => {
                   const val = personalStats.byType[lt];
                   const total = Math.max(
                     1,

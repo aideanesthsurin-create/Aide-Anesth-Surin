@@ -57,17 +57,23 @@ import {
 import {
   DAILY_LEAVE_HARD_CAP,
   DAY_PORTION_LABELS,
+  DEFAULT_BOOKING_DEADLINES,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  evaluateBookingDeadline,
+  formatThaiMonthYear,
   getAnnualCarryOverCap,
+  getMonthDeadlineStatus,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
+  LEAVE_TYPE_SHORT_CODES,
   NOTIFICATION_STATUS_LABELS,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
   SUBSTITUTE_STATUS_LABELS,
   SWAP_SUPERVISOR_STATUS_LABELS,
   SWAP_TARGET_STATUS_LABELS,
+  type BookingDeadlinesConfig,
   type DailyLeaveCount,
   type DayPortion,
   type DepartmentGroup,
@@ -93,6 +99,7 @@ interface LeaveBookingViewProps {
   teamLeaveSlots: LeaveCoverageSlot[];
   myShifts: ShiftAssignment[];
   myShiftSwaps: ShiftSwapRequest[];
+  bookingDeadlines?: BookingDeadlinesConfig;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -177,6 +184,17 @@ function QuotaRing({
   );
 }
 
+function formatThaiRequestTime(ms: number): string {
+  if (!ms || ms >= Number.MAX_SAFE_INTEGER) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('th-TH', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
 export function LeaveBookingView({
   profile,
   contact,
@@ -187,6 +205,7 @@ export function LeaveBookingView({
   teamLeaveSlots,
   myShifts,
   myShiftSwaps,
+  bookingDeadlines = DEFAULT_BOOKING_DEADLINES,
 }: LeaveBookingViewProps) {
   const today = getTodayIso();
   const nowObj = new Date();
@@ -307,12 +326,14 @@ export function LeaveBookingView({
     [startDate, endDate, mergedHolidays, includeWeekends]
   );
 
+  const isScheduleRequest = LEAVE_TYPE_SHORT_CODES[leaveType]?.isScheduleRequest ?? false;
   const isSingleDay = startDate === endDate;
   const effectivePortion: DayPortion = isSingleDay ? dayPortion : 'full';
+  const rawDaysCount = isScheduleRequest
+    ? daysBreakdown.calendarDays
+    : daysBreakdown.workingDays;
   const computedDays =
-    daysBreakdown.workingDays > 0 && effectivePortion !== 'full'
-      ? 0.5
-      : daysBreakdown.workingDays;
+    rawDaysCount > 0 && effectivePortion !== 'full' ? 0.5 : rawDaysCount;
 
   const selectedQuotaRemaining = useMemo(() => {
     if (leaveType === 'annual') return remainingAnnual;
@@ -323,6 +344,36 @@ export function LeaveBookingView({
 
   const exceedsBalance =
     selectedQuotaRemaining !== null && computedDays > selectedQuotaRemaining;
+
+  const nextMonthTarget = useMemo(() => {
+    const nextDate = new Date(nowObj.getFullYear(), nowObj.getMonth() + 1, 1);
+    const yyyy = nextDate.getFullYear();
+    const mm = String(nextDate.getMonth() + 1).padStart(2, '0');
+    const yyyyMm = `${yyyy}-${mm}`;
+    return {
+      yyyyMm,
+      firstIso: `${yyyyMm}-01`,
+      year: yyyy,
+      monthIndex: nextDate.getMonth(),
+      thaiLabel: formatThaiMonthYear(yyyyMm, true),
+      status: getMonthDeadlineStatus(yyyyMm, bookingDeadlines, new Date()),
+    };
+  }, [bookingDeadlines]);
+
+  const deadlineEvaluation = useMemo(() => {
+    const span = enumerateDateSpan(startDate, endDate, 90);
+    const evals =
+      span.length > 0
+        ? span.map((d) => evaluateBookingDeadline(d, leaveType, bookingDeadlines, new Date()))
+        : [evaluateBookingDeadline(startDate, leaveType, bookingDeadlines, new Date())];
+    const blocked = evals.find((ev) => !ev.allowed) || null;
+    const primary = evals[0];
+    return {
+      allowed: !blocked,
+      blockedReason: blocked?.reasonIfBlocked || '',
+      primary,
+    };
+  }, [startDate, endDate, leaveType, bookingDeadlines]);
 
   const dailyCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -342,61 +393,89 @@ export function LeaveBookingView({
   }, [startDate, endDate, dailyCountMap]);
 
   const colleaguesByDate = useMemo(() => {
-    const map = new Map<
-      string,
-      Array<{
-        requestId: string;
-        applicantName: string;
-        departmentGroup: DepartmentGroup;
-        dayPortion?: DayPortion;
-        status: LeaveStatus;
-      }>
-    >();
+    type ColleagueSlotEntry = {
+      requestId: string;
+      applicantName: string;
+      departmentGroup: DepartmentGroup;
+      leaveType?: LeaveType;
+      dayPortion?: DayPortion;
+      status: LeaveStatus;
+      createdAtMs: number;
+    };
 
-    const addEntry = (
-      iso: string,
-      entry: {
-        requestId: string;
-        applicantName: string;
-        departmentGroup: DepartmentGroup;
-        dayPortion?: DayPortion;
-        status: LeaveStatus;
-      }
-    ) => {
+    const myReqById = new Map(myRequests.map((r) => [r.requestId, r]));
+    const map = new Map<string, ColleagueSlotEntry[]>();
+
+    const upsertEntry = (iso: string, entry: ColleagueSlotEntry) => {
       const existing = map.get(iso) || [];
-      if (existing.some((x) => x.requestId === entry.requestId)) return;
+      const foundIdx = existing.findIndex((x) => x.requestId === entry.requestId);
+      if (foundIdx >= 0) {
+        const cur = existing[foundIdx];
+        const merged: ColleagueSlotEntry = {
+          ...cur,
+          leaveType: cur.leaveType || entry.leaveType,
+          createdAtMs: Math.min(cur.createdAtMs, entry.createdAtMs),
+        };
+        const next = [...existing];
+        next[foundIdx] = merged;
+        map.set(iso, next);
+        return;
+      }
       map.set(iso, [...existing, entry]);
     };
 
     teamLeaveSlots.forEach((slot) => {
       if (slot.status !== 'pending' && slot.status !== 'approved') return;
+      const myReq = myReqById.get(slot.requestId);
       const resolvedName =
         slot.applicantName?.trim() ||
         (slot.createdByUid === profile.uid ? profile.displayName : 'บุคลากรในระบบ');
+      const createdAtMs =
+        slot.createdAt?.toMillis?.() ??
+        myReq?.createdAt?.toMillis?.() ??
+        slot.updatedAt?.toMillis?.() ??
+        Number.MAX_SAFE_INTEGER;
       const span = enumerateDateSpan(slot.startDate, slot.endDate, 90);
       span.forEach((iso) => {
-        addEntry(iso, {
+        upsertEntry(iso, {
           requestId: slot.requestId,
           applicantName: resolvedName,
           departmentGroup: slot.departmentGroup,
+          leaveType: slot.leaveType || myReq?.leaveType,
           dayPortion: slot.dayPortion,
           status: slot.status,
+          createdAtMs,
         });
       });
     });
 
     myRequests.forEach((req) => {
       if (req.status !== 'pending' && req.status !== 'approved') return;
+      const createdAtMs =
+        req.createdAt?.toMillis?.() ??
+        req.updatedAt?.toMillis?.() ??
+        Number.MAX_SAFE_INTEGER;
       const span = enumerateDateSpan(req.startDate, req.endDate, 90);
       span.forEach((iso) => {
-        addEntry(iso, {
+        upsertEntry(iso, {
           requestId: req.requestId,
           applicantName: req.applicantName || profile.displayName,
           departmentGroup: req.departmentGroup,
+          leaveType: req.leaveType,
           dayPortion: req.dayPortion,
           status: req.status,
+          createdAtMs,
         });
       });
+    });
+
+    // Chronological first-come-first-served ordering per day
+    map.forEach((entries, iso) => {
+      entries.sort((a, b) => {
+        if (a.createdAtMs !== b.createdAtMs) return a.createdAtMs - b.createdAtMs;
+        return a.requestId.localeCompare(b.requestId);
+      });
+      map.set(iso, entries);
     });
 
     return map;
@@ -416,8 +495,10 @@ export function LeaveBookingView({
         requestId: string;
         applicantName: string;
         departmentGroup: DepartmentGroup;
+        leaveType?: LeaveType;
         dayPortion?: DayPortion;
         status: LeaveStatus;
+        createdAtMs: number;
       }>;
     }> = [];
     for (let i = 0; i < firstDay; i += 1) {
@@ -507,6 +588,14 @@ export function LeaveBookingView({
     }
   }
 
+  function handleJumpToNextMonth() {
+    setStartDate(nextMonthTarget.firstIso);
+    setEndDate(nextMonthTarget.firstIso);
+    setSelectedInspectorDate(nextMonthTarget.firstIso);
+    setCalYear(nextMonthTarget.year);
+    setCalMonth(nextMonthTarget.monthIndex);
+  }
+
   async function handleSubmitLeave(e: React.FormEvent) {
     e.preventDefault();
     setSubmitMessage(null);
@@ -514,7 +603,16 @@ export function LeaveBookingView({
     if (computedDays <= 0) {
       setSubmitMessage({
         type: 'err',
-        text: 'ช่วงวันที่ที่เลือกตรงกับวันหยุดราชการ/วันหยุดสุดสัปดาห์ทั้งหมด กรุณาเลือกวันทำการอย่างน้อย 1 วัน',
+        text: isScheduleRequest
+          ? 'กรุณาเลือกช่วงวันที่ที่ต้องการขอหยุด / ขอเข้าเวรอย่างน้อย 1 วัน'
+          : 'ช่วงวันที่ที่เลือกตรงกับวันหยุดราชการ/วันหยุดสุดสัปดาห์ทั้งหมด กรุณาเลือกวันทำการอย่างน้อย 1 วัน หรือเลือก "นับรวมวันหยุด"',
+      });
+      return;
+    }
+    if (!deadlineEvaluation.allowed) {
+      setSubmitMessage({
+        type: 'err',
+        text: deadlineEvaluation.blockedReason,
       });
       return;
     }
@@ -548,6 +646,7 @@ export function LeaveBookingView({
         attachmentUrl,
         notifyEmail,
         notifyLine,
+        bookingDeadlines,
       });
       setReason('');
       setDayPortion('full');
@@ -556,7 +655,7 @@ export function LeaveBookingView({
       setAttachmentUrl('');
       setSubmitMessage({
         type: 'ok',
-        text: 'ส่งคำขอลาเรียบร้อยแล้ว คำขอถูกส่งไปยังหัวหน้างานและฝ่ายบุคคลแบบเรียลไทม์',
+        text: 'ส่งคำขอเรียบร้อยแล้ว ระบบจัดเรียงลำดับคิวตามเวลาที่ยื่นและแจ้งหัวหน้างานแบบเรียลไทม์',
       });
     } catch (err) {
       setSubmitMessage({
@@ -745,13 +844,16 @@ export function LeaveBookingView({
 
   const quickLeaveOptions: Array<{
     type: LeaveType;
+    code: string;
     label: string;
     sub: string;
   }> = [
-    { type: 'annual', label: 'ลาพักผ่อน', sub: `เหลือ ${remainingAnnual} วัน` },
-    { type: 'sick', label: 'ลาป่วย', sub: `เหลือ ${remainingSick} วัน` },
-    { type: 'personal', label: 'ลากิจส่วนตัว', sub: `เหลือ ${remainingPersonal} วัน` },
-    { type: 'training', label: 'อบรม / ศึกษา', sub: 'ตามสิทธิราชการ' },
+    { type: 'off_day', code: 'F', label: 'หยุด', sub: 'ขอหยุดประจำเดือน' },
+    { type: 'annual', code: 'V', label: 'ลาพักผ่อน', sub: `เหลือ ${remainingAnnual} วัน` },
+    { type: 'personal', code: 'B', label: 'ลากิจ', sub: `เหลือ ${remainingPersonal} วัน` },
+    { type: 'single_morning', code: 'N', label: 'เวรเช้าเดียว', sub: '08.00–16.00 น.' },
+    { type: 'night_shift', code: 'ด', label: 'เวร 00.00–08.00', sub: 'เวรเวลา 00.00–08.00 น.' },
+    { type: 'sick', code: 'ป', label: 'ลาป่วย', sub: `เหลือ ${remainingSick} วัน` },
   ];
 
   return (
@@ -1385,33 +1487,98 @@ export function LeaveBookingView({
         <section className="lg:col-span-5 surface-soft rounded-3xl p-6 sm:p-8">
           <div className="flex items-center gap-2.5 mb-2">
             <CalendarPlus className="w-5 h-5 text-violet-900" />
-            <h2 className="text-lg font-bold text-slate-900">ยื่นคำขอจองวันลา</h2>
+            <h2 className="text-lg font-bold text-slate-900">ยื่นคำขอลา / ขอหยุด / ขอเข้าเวร</h2>
           </div>
-          <p className="text-xs text-slate-500 mb-6">
-            ระบบคำนวณวันทำการโดยตัดวันเสาร์-อาทิตย์ และวันหยุดราชการไทยให้อัตโนมัติ
+          <p className="text-xs text-slate-500 mb-4">
+            จัดคิวผู้จองในแต่ละวันเรียงตามลำดับผู้ขอก่อน → หลัง · และตรวจสอบกำหนดปิดรับคำขอรายเดือนอัตโนมัติ
           </p>
+
+          {/* Monthly Cutoff Deadline Status Banner */}
+          <div
+            className={`mb-5 rounded-2xl border p-3.5 text-xs space-y-2 ${
+              !deadlineEvaluation.allowed
+                ? 'bg-red-50/90 border-red-200 text-red-900'
+                : deadlineEvaluation.primary.isExempt
+                ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                : 'bg-violet-50/80 border-violet-200 text-violet-950'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+                <div className="space-y-0.5">
+                  <p className="font-bold">
+                    {!deadlineEvaluation.allowed
+                      ? 'เกินกำหนดเวลาขอลาหยุดสำหรับเดือนนี้'
+                      : deadlineEvaluation.primary.isExempt
+                      ? 'ประเภทการลานี้ได้รับยกเว้นวันหมดเขต (ยื่นได้ทันที)'
+                      : 'กำหนดปิดรับคำขอล่วงหน้า'}
+                  </p>
+                  <p className="leading-relaxed">
+                    {!deadlineEvaluation.allowed
+                      ? deadlineEvaluation.blockedReason
+                      : deadlineEvaluation.primary.cutoffDescription}
+                    {deadlineEvaluation.allowed &&
+                      !deadlineEvaluation.primary.isExempt &&
+                      deadlineEvaluation.primary.remainingDays !== null && (
+                        <span className="font-semibold ml-1 font-mono-nums">
+                          (เหลืออีก {deadlineEvaluation.primary.remainingDays} วัน)
+                        </span>
+                      )}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {nextMonthTarget.yyyyMm !== startDate.slice(0, 7) && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-current/10">
+                <span className="text-[11px] opacity-90">
+                  {nextMonthTarget.status.allowed
+                    ? `เดือนถัดไป (${nextMonthTarget.thaiLabel}): เปิดรับอยู่ (${nextMonthTarget.status.cutoffDescription})`
+                    : `เดือนถัดไป (${nextMonthTarget.thaiLabel}): ${nextMonthTarget.status.reasonIfBlocked}`}
+                </span>
+                {nextMonthTarget.status.allowed && (
+                  <button
+                    type="button"
+                    onClick={handleJumpToNextMonth}
+                    className="px-2.5 py-1 rounded-lg bg-violet-900 text-white text-[11px] font-semibold hover:bg-violet-800 cursor-pointer shrink-0"
+                  >
+                    เลือกเดือนถัดไป ({formatThaiMonthYear(nextMonthTarget.yyyyMm)})
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           <form onSubmit={handleSubmitLeave} className="space-y-5">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-2">
-                1. เลือกประเภทการลา
+                1. เลือกรหัส / ประเภทคำขอ (F / V / B / N / ด / ป)
               </label>
-              <div className="grid grid-cols-2 gap-2 mb-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mb-2.5">
                 {quickLeaveOptions.map((opt) => {
                   const selected = leaveType === opt.type;
+                  const codeInfo = LEAVE_TYPE_SHORT_CODES[opt.type];
                   return (
                     <button
                       key={opt.type}
                       type="button"
                       onClick={() => setLeaveType(opt.type)}
-                      className={`relative min-h-[52px] px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                      className={`relative min-h-[58px] px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
                         selected
-                          ? 'border-violet-900 bg-violet-50/70 text-violet-950'
+                          ? 'border-violet-900 bg-violet-50/75 text-violet-950 ring-1 ring-violet-900/20'
                           : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
                       }`}
                     >
-                      <span className="block text-xs font-semibold">{opt.label}</span>
-                      <span className="block text-[11px] text-slate-500 tabular-nums mt-0.5">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center justify-center w-5 h-5 rounded-md text-[11px] font-bold border shrink-0 ${codeInfo.badgeClass}`}
+                        >
+                          {opt.code}
+                        </span>
+                        <span className="text-xs font-semibold truncate">{opt.label}</span>
+                      </div>
+                      <span className="block text-[10px] text-slate-500 tabular-nums mt-1 truncate">
                         {opt.sub}
                       </span>
                     </button>
@@ -1424,12 +1591,18 @@ export function LeaveBookingView({
                 onChange={(e) => setLeaveType(e.target.value as LeaveType)}
                 className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-xs bg-slate-50 text-slate-700 focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
               >
-                <option value="annual">ลาพักผ่อนประจำปี (คงเหลือ {remainingAnnual} วัน)</option>
-                <option value="sick">ลาป่วย (คงเหลือ {remainingSick} วัน)</option>
-                <option value="personal">ลากิจส่วนตัว (คงเหลือ {remainingPersonal} วัน)</option>
-                <option value="training">ลาไปศึกษา ฝึกอบรม ประชุมวิชาการ</option>
-                <option value="maternity">ลาคลอดบุตร</option>
-                <option value="ordination">ลาอุปสมบท / ประกอบพิธีฮัจญ์</option>
+                {(Object.keys(LEAVE_TYPE_LABELS) as LeaveType[]).map((lt) => (
+                  <option key={lt} value={lt}>
+                    {LEAVE_TYPE_LABELS[lt]}
+                    {lt === 'annual'
+                      ? ` (คงเหลือ ${remainingAnnual} วัน)`
+                      : lt === 'sick'
+                      ? ` (คงเหลือ ${remainingSick} วัน)`
+                      : lt === 'personal'
+                      ? ` (คงเหลือ ${remainingPersonal} วัน)`
+                      : ''}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -1445,6 +1618,11 @@ export function LeaveBookingView({
                   onChange={(e) => {
                     setStartDate(e.target.value);
                     setSelectedInspectorDate(e.target.value);
+                    const parsed = new Date(`${e.target.value}T00:00:00`);
+                    if (!Number.isNaN(parsed.getTime())) {
+                      setCalYear(parsed.getFullYear());
+                      setCalMonth(parsed.getMonth());
+                    }
                     if (e.target.value > endDate) {
                       setEndDate(e.target.value);
                     }
@@ -1470,7 +1648,7 @@ export function LeaveBookingView({
 
             {/* Half-Day Selector when single date is picked */}
             <AnimatePresence>
-              {isSingleDay && (
+              {isSingleDay && !isScheduleRequest && (
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -1511,28 +1689,35 @@ export function LeaveBookingView({
             <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <p className="text-xs text-slate-500">จำนวนวันลาสุทธิ (หักวันหยุดแล้ว)</p>
+                  <p className="text-xs text-slate-500">
+                    {isScheduleRequest
+                      ? 'จำนวนวันขอหยุด / ขอเข้าเวร (นับทุกวันรวมเสาร์-อาทิตย์และนักขัตฤกษ์)'
+                      : 'จำนวนวันลาสุทธิ (หักวันหยุดแล้ว)'}
+                  </p>
                   <p className="text-lg font-bold text-slate-900 font-mono-nums">
-                    {computedDays} วันทำการ
-                    {effectivePortion !== 'full' && (
+                    {computedDays} {isScheduleRequest ? 'วัน' : 'วันทำการ'}
+                    {!isScheduleRequest && effectivePortion !== 'full' && (
                       <span className="ml-2 text-xs font-medium text-violet-900">
                         ({DAY_PORTION_LABELS[effectivePortion]})
                       </span>
                     )}
                   </p>
                 </div>
-                <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer min-h-[36px]">
-                  <input
-                    type="checkbox"
-                    checked={includeWeekends}
-                    onChange={(e) => setIncludeWeekends(e.target.checked)}
-                    className="w-4 h-4 accent-violet-900"
-                  />
-                  นับรวมวันหยุด (กรณีเวร/ลาต่อเนื่อง)
-                </label>
+                {!isScheduleRequest && (
+                  <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer min-h-[36px]">
+                    <input
+                      type="checkbox"
+                      checked={includeWeekends}
+                      onChange={(e) => setIncludeWeekends(e.target.checked)}
+                      className="w-4 h-4 accent-violet-900"
+                    />
+                    นับรวมวันหยุด (กรณีเวร/ลาต่อเนื่อง)
+                  </label>
+                )}
               </div>
 
-              {!includeWeekends &&
+              {!isScheduleRequest &&
+                !includeWeekends &&
                 (daysBreakdown.weekendDays > 0 || daysBreakdown.matchedHolidays.length > 0) && (
                   <p className="text-[11px] text-slate-600 border-t border-slate-200/80 pt-2">
                     รวมทั้งหมด {daysBreakdown.calendarDays} วันปฏิทิน
@@ -1683,8 +1868,9 @@ export function LeaveBookingView({
                         </span>
                       </div>
                       <div className="w-full space-y-0.5 mt-1 overflow-hidden">
-                        {cell.colleagues.slice(0, 2).map((col) => {
+                        {cell.colleagues.slice(0, 2).map((col, idx) => {
                           const shortName = col.applicantName.split(' ')[0] || col.applicantName;
+                          const code = col.leaveType ? LEAVE_TYPE_SHORT_CODES[col.leaveType]?.code : '';
                           const isSelectedRange = !cell.isFull && cell.iso >= startDate && cell.iso <= endDate;
                           return (
                             <span
@@ -1697,7 +1883,7 @@ export function LeaveBookingView({
                                   : 'bg-violet-100/80 text-violet-950'
                               }`}
                             >
-                              {shortName}
+                              #{idx + 1} {code ? `${code} ` : ''}{shortName}
                             </span>
                           );
                         })}
@@ -1721,9 +1907,14 @@ export function LeaveBookingView({
               {/* Selected Date Booked Colleagues Inspector */}
               <div className="bg-white border border-violet-200/80 rounded-xl p-3 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-bold text-slate-900 font-mono-nums">
-                    รายชื่อผู้จองวันลาวันที่ {selectedInspectorDate} ({inspectorColleagues.length}/{DAILY_LEAVE_HARD_CAP} คน)
-                  </span>
+                  <div>
+                    <span className="font-bold text-slate-900 font-mono-nums block">
+                      รายชื่อผู้จองวันลาวันที่ {selectedInspectorDate} ({inspectorColleagues.length}/{DAILY_LEAVE_HARD_CAP} คน)
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      เรียงลำดับตามเวลาที่ขอก่อน → หลัง
+                    </span>
+                  </div>
                   {holidayMap.get(selectedInspectorDate) && (
                     <span className="text-[11px] font-medium text-rose-700">
                       {holidayMap.get(selectedInspectorDate)}
@@ -1737,29 +1928,45 @@ export function LeaveBookingView({
                   </p>
                 ) : (
                   <div className="space-y-1.5">
-                    {inspectorColleagues.map((col) => (
-                      <div
-                        key={col.requestId}
-                        className="flex flex-wrap items-center justify-between gap-2 text-xs py-1 px-2.5 bg-violet-50/55 border border-violet-100 rounded-lg"
-                      >
-                        <div className="min-w-0">
-                          <span className="font-semibold text-slate-900">{col.applicantName}</span>
-                          <span className="text-[11px] text-slate-500 ml-1.5">
-                            · {DEPARTMENT_GROUP_LABELS[col.departmentGroup]}
-                            {col.dayPortion && col.dayPortion !== 'full'
-                              ? ` · ${DAY_PORTION_LABELS[col.dayPortion]}`
-                              : ''}
+                    {inspectorColleagues.map((col, idx) => {
+                      const codeMeta = col.leaveType ? LEAVE_TYPE_SHORT_CODES[col.leaveType] : null;
+                      const timeStr = formatThaiRequestTime(col.createdAtMs);
+                      return (
+                        <div
+                          key={col.requestId}
+                          className="flex flex-wrap items-center justify-between gap-2 text-xs py-1.5 px-2.5 bg-violet-50/55 border border-violet-100 rounded-lg"
+                        >
+                          <div className="min-w-0 flex items-center gap-1.5 flex-wrap">
+                            <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-violet-900 text-white text-[10px] font-bold font-mono-nums shrink-0">
+                              #{idx + 1}
+                            </span>
+                            {codeMeta && (
+                              <span
+                                title={codeMeta.shortLabel}
+                                className={`inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${codeMeta.badgeClass}`}
+                              >
+                                {codeMeta.code}
+                              </span>
+                            )}
+                            <span className="font-semibold text-slate-900">{col.applicantName}</span>
+                            <span className="text-[11px] text-slate-500">
+                              · {DEPARTMENT_GROUP_LABELS[col.departmentGroup]}
+                              {col.dayPortion && col.dayPortion !== 'full'
+                                ? ` · ${DAY_PORTION_LABELS[col.dayPortion]}`
+                                : ''}
+                              {timeStr ? ` · ขอ ${timeStr} น.` : ''}
+                            </span>
+                          </div>
+                          <span
+                            className={`text-[11px] font-semibold shrink-0 ${
+                              col.status === 'approved' ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {col.status === 'approved' ? 'อนุมัติแล้ว' : 'รอพิจารณา'}
                           </span>
                         </div>
-                        <span
-                          className={`text-[11px] font-semibold shrink-0 ${
-                            col.status === 'approved' ? 'text-emerald-700' : 'text-amber-700'
-                          }`}
-                        >
-                          {col.status === 'approved' ? 'อนุมัติแล้ว' : 'รอพิจารณา'}
-                        </span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -1940,14 +2147,21 @@ export function LeaveBookingView({
             <motion.button
               whileTap={{ scale: 0.98 }}
               type="submit"
-              disabled={submitting || uploadingFile || blockedDatesInSelection.length > 0}
+              disabled={
+                submitting ||
+                uploadingFile ||
+                blockedDatesInSelection.length > 0 ||
+                !deadlineEvaluation.allowed
+              }
               className="w-full min-h-[48px] px-5 py-3 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              {blockedDatesInSelection.length > 0
+              {!deadlineEvaluation.allowed
+                ? 'เกินกำหนดเวลาขอลาหยุดของเดือนที่เลือก'
+                : blockedDatesInSelection.length > 0
                 ? `ไม่สามารถจองได้ (ครบโควต้า ${DAILY_LEAVE_HARD_CAP} คน/วัน)`
                 : submitting
                 ? 'กำลังส่งคำขอขึ้นระบบคลาวด์...'
-                : 'ยืนยันส่งคำขอจองวันลา'}
+                : 'ยืนยันส่งคำขอจองวันลา / ขอหยุด'}
             </motion.button>
           </form>
         </section>
@@ -2043,6 +2257,11 @@ export function LeaveBookingView({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span
+                          className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md border text-[11px] font-bold ${LEAVE_TYPE_SHORT_CODES[req.leaveType].badgeClass}`}
+                        >
+                          {LEAVE_TYPE_SHORT_CODES[req.leaveType].code}
+                        </span>
                         <span className="font-semibold text-slate-900 text-sm">
                           {LEAVE_TYPE_LABELS[req.leaveType]}
                         </span>

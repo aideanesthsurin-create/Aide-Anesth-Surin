@@ -57,12 +57,16 @@ import {
 import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   DAY_PORTION_LABELS,
+  DEFAULT_BOOKING_DEADLINES,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  formatThaiMonthYear,
+  getMonthDeadlineStatus,
   ITA_CATEGORY_LABELS,
   ITA_STATUS_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
+  LEAVE_TYPE_SHORT_CODES,
   ROLE_LABELS,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
@@ -72,6 +76,7 @@ import {
   type Announcement,
   type AnnouncementCategory,
   type AuditLogEntry,
+  type BookingDeadlinesConfig,
   type DailyLeaveCount,
   type DepartmentGroup,
   type EmploymentType,
@@ -101,6 +106,7 @@ interface ExecutiveHrDashboardProps {
   allShiftSwaps: ShiftSwapRequest[];
   auditLogs: AuditLogEntry[];
   allItaFeedbacks: ItaFeedbackItem[];
+  bookingDeadlines?: BookingDeadlinesConfig;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -133,6 +139,32 @@ const THAI_MONTHS = [
   'ธันวาคม',
 ];
 
+function getRequestCreatedMs(req: LeaveRequest): number {
+  return (
+    req.createdAt?.toMillis?.() ??
+    req.updatedAt?.toMillis?.() ??
+    Number.MAX_SAFE_INTEGER
+  );
+}
+
+function compareRequestsChronologically(a: LeaveRequest, b: LeaveRequest): number {
+  const diff = getRequestCreatedMs(a) - getRequestCreatedMs(b);
+  if (diff !== 0) return diff;
+  return a.requestId.localeCompare(b.requestId);
+}
+
+function formatThaiRequestTime(req: LeaveRequest): string {
+  const ms = getRequestCreatedMs(req);
+  if (!ms || ms >= Number.MAX_SAFE_INTEGER) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('th-TH', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+}
+
 export function ExecutiveHrDashboard({
   currentUser,
   allUsers,
@@ -146,6 +178,7 @@ export function ExecutiveHrDashboard({
   allShiftSwaps,
   auditLogs,
   allItaFeedbacks,
+  bookingDeadlines = DEFAULT_BOOKING_DEADLINES,
 }: ExecutiveHrDashboardProps) {
   const [subTab, setSubTab] = useState<
     | 'overview'
@@ -267,15 +300,15 @@ export function ExecutiveHrDashboard({
   const currentMonthPrefix = todayIso.slice(0, 7);
 
   const pendingRequests = useMemo(
-    () => allRequests.filter((r) => r.status === 'pending'),
+    () => allRequests.filter((r) => r.status === 'pending').sort(compareRequestsChronologically),
     [allRequests]
   );
 
   const onLeaveToday = useMemo(
     () =>
-      allRequests.filter(
-        (r) => r.status === 'approved' && r.startDate <= todayIso && r.endDate >= todayIso
-      ),
+      allRequests
+        .filter((r) => r.status === 'approved' && r.startDate <= todayIso && r.endDate >= todayIso)
+        .sort(compareRequestsChronologically),
     [allRequests, todayIso]
   );
 
@@ -325,12 +358,14 @@ export function ExecutiveHrDashboard({
       const mm = String(calMonth + 1).padStart(2, '0');
       const dd = String(d).padStart(2, '0');
       const iso = `${calYear}-${mm}-${dd}`;
-      const leaves = allRequests.filter(
-        (r) =>
-          (r.status === 'approved' || r.status === 'pending') &&
-          r.startDate <= iso &&
-          r.endDate >= iso
-      );
+      const leaves = allRequests
+        .filter(
+          (r) =>
+            (r.status === 'approved' || r.status === 'pending') &&
+            r.startDate <= iso &&
+            r.endDate >= iso
+        )
+        .sort(compareRequestsChronologically);
       cells.push({
         day: d,
         iso,
@@ -343,12 +378,14 @@ export function ExecutiveHrDashboard({
 
   const selectedDayLeaves = useMemo(
     () =>
-      allRequests.filter(
-        (r) =>
-          (r.status === 'approved' || r.status === 'pending') &&
-          r.startDate <= selectedCalIso &&
-          r.endDate >= selectedCalIso
-      ),
+      allRequests
+        .filter(
+          (r) =>
+            (r.status === 'approved' || r.status === 'pending') &&
+            r.startDate <= selectedCalIso &&
+            r.endDate >= selectedCalIso
+        )
+        .sort(compareRequestsChronologically),
     [allRequests, selectedCalIso]
   );
 
@@ -986,12 +1023,19 @@ export function ExecutiveHrDashboard({
                                 {req.applicantPosition} · {DEPARTMENT_GROUP_LABELS[req.departmentGroup]}
                               </p>
                             </div>
-                            <span className="text-sm font-semibold text-violet-900 font-mono-nums">
-                              {LEAVE_TYPE_LABELS[req.leaveType]} · {req.totalDays} วัน
-                              {req.dayPortion && req.dayPortion !== 'full'
-                                ? ` (${DAY_PORTION_LABELS[req.dayPortion]})`
-                                : ''}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span
+                                className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md border text-[11px] font-bold ${LEAVE_TYPE_SHORT_CODES[req.leaveType].badgeClass}`}
+                              >
+                                {LEAVE_TYPE_SHORT_CODES[req.leaveType].code}
+                              </span>
+                              <span className="text-sm font-semibold text-violet-900 font-mono-nums">
+                                {LEAVE_TYPE_LABELS[req.leaveType]} · {req.totalDays} วัน
+                                {req.dayPortion && req.dayPortion !== 'full'
+                                  ? ` (${DAY_PORTION_LABELS[req.dayPortion]})`
+                                  : ''}
+                              </span>
+                            </div>
                           </div>
 
                           <div className="text-xs text-slate-600 space-y-1.5">
@@ -1801,14 +1845,14 @@ export function ExecutiveHrDashboard({
                           </p>
                         )}
                         <div className="space-y-1">
-                          {cell.leaves.slice(0, 3).map((lv) => (
+                          {cell.leaves.slice(0, 3).map((lv, idx) => (
                             <p
                               key={lv.requestId}
                               className={`text-[11px] truncate font-medium ${
                                 lv.status === 'approved' ? 'text-violet-900' : 'text-amber-700'
                               }`}
                             >
-                              {lv.applicantName.split(' ')[0]} ·{' '}
+                              #{idx + 1} {LEAVE_TYPE_SHORT_CODES[lv.leaveType]?.code || ''} {lv.applicantName.split(' ')[0]} ·{' '}
                               {lv.status === 'approved' ? 'อนุมัติ' : 'รอ'}
                             </p>
                           ))}
@@ -1836,9 +1880,14 @@ export function ExecutiveHrDashboard({
                 className="border border-slate-200 rounded-xl p-5 bg-slate-50 space-y-2"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900 font-mono-nums">
-                    รายละเอียดการลาวันที่ {selectedCalIso} ({selectedDayLeaves.length} รายการ)
-                  </h3>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 font-mono-nums">
+                      รายละเอียดการลาวันที่ {selectedCalIso} ({selectedDayLeaves.length} รายการ)
+                    </h3>
+                    <p className="text-[11px] text-slate-500">
+                      เรียงลำดับตามเวลาที่ขอก่อน → ผู้ขอทีหลัง (#1 ยื่นคำขอก่อน)
+                    </p>
+                  </div>
                   {holidayMap.get(selectedCalIso) && (
                     <span className="text-xs font-semibold text-rose-700">
                       วันหยุด: {holidayMap.get(selectedCalIso)}
@@ -1852,33 +1901,48 @@ export function ExecutiveHrDashboard({
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
-                    {selectedDayLeaves.map((lv) => (
-                      <div
-                        key={lv.requestId}
-                        className="bg-white border border-slate-200 rounded-xl p-3.5 text-xs space-y-1"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-slate-900">{lv.applicantName}</span>
-                          <span
-                            className={
-                              lv.status === 'approved'
-                                ? 'text-emerald-700 font-semibold'
-                                : 'text-amber-700 font-semibold'
-                            }
-                          >
-                            {LEAVE_STATUS_LABELS[lv.status]}
-                          </span>
-                        </div>
-                        <p className="text-slate-600">
-                          {LEAVE_TYPE_LABELS[lv.leaveType]} · {DEPARTMENT_GROUP_LABELS[lv.departmentGroup]}
-                        </p>
-                        {lv.substituteName && (
-                          <p className="text-slate-500">
-                            ผู้ปฏิบัติงานแทน: {lv.substituteName} ({SUBSTITUTE_STATUS_LABELS[lv.substituteStatus]})
+                    {selectedDayLeaves.map((lv, idx) => {
+                      const codeMeta = LEAVE_TYPE_SHORT_CODES[lv.leaveType];
+                      const timeStr = formatThaiRequestTime(lv);
+                      return (
+                        <div
+                          key={lv.requestId}
+                          className="bg-white border border-slate-200 rounded-xl p-3.5 text-xs space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-violet-900 text-white text-[10px] font-bold font-mono-nums shrink-0">
+                                #{idx + 1}
+                              </span>
+                              <span
+                                className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded border text-[10px] font-bold shrink-0 ${codeMeta.badgeClass}`}
+                              >
+                                {codeMeta.code}
+                              </span>
+                              <span className="font-semibold text-slate-900 truncate">{lv.applicantName}</span>
+                            </div>
+                            <span
+                              className={
+                                lv.status === 'approved'
+                                  ? 'text-emerald-700 font-semibold shrink-0'
+                                  : 'text-amber-700 font-semibold shrink-0'
+                              }
+                            >
+                              {LEAVE_STATUS_LABELS[lv.status]}
+                            </span>
+                          </div>
+                          <p className="text-slate-600">
+                            {LEAVE_TYPE_LABELS[lv.leaveType]} · {DEPARTMENT_GROUP_LABELS[lv.departmentGroup]}
+                            {timeStr ? ` · ขอ ${timeStr} น.` : ''}
                           </p>
-                        )}
-                      </div>
-                    ))}
+                          {lv.substituteName && (
+                            <p className="text-slate-500">
+                              ผู้ปฏิบัติงานแทน: {lv.substituteName} ({SUBSTITUTE_STATUS_LABELS[lv.substituteStatus]})
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </motion.div>
@@ -2306,6 +2370,40 @@ export function ExecutiveHrDashboard({
                   {savingRules ? 'กำลังบันทึก...' : 'บันทึกเกณฑ์อัตรากำลัง'}
                 </motion.button>
               </form>
+
+              {/* Current Monthly Booking Deadline Summary */}
+              <div className="pt-4 border-t border-slate-100 space-y-2 text-xs">
+                <div className="flex items-center gap-2 text-violet-900 font-bold">
+                  <Clock className="w-4 h-4" />
+                  <span>กำหนดปิดรับคำขอลา/ขอหยุดรายเดือน (ปัจจุบัน)</span>
+                </div>
+                <p className="text-slate-600">
+                  {bookingDeadlines.enabled
+                    ? `เปิดบังคับใช้ · ปกติปิดรับ${
+                        bookingDeadlines.cutoffBoundary === 'before_day' ? 'ก่อนวันที่' : 'ถึงสิ้นวันที่'
+                      } ${bookingDeadlines.defaultCutoffDay} ของเดือนก่อนหน้าสำหรับขอหยุดเดือนถัดไป`
+                    : 'ปิดการล็อกวันหมดเขต (ยื่นได้ตลอดเวลา)'}
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {[0, 1, 2].map((offset) => {
+                    const d = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset, 1);
+                    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                    const st = getMonthDeadlineStatus(ym, bookingDeadlines, nowDate);
+                    return (
+                      <span
+                        key={ym}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium ${
+                          st.allowed
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            : 'bg-slate-100 border-slate-200 text-slate-600'
+                        }`}
+                      >
+                        {formatThaiMonthYear(ym)}: {st.allowed ? 'เปิดรับ' : 'ปิดแล้ว'}
+                      </span>
+                    );
+                  })}
+                </div>
+              </div>
             </section>
 
             {/* Thai Public Holidays & Hospital Special Holidays */}
