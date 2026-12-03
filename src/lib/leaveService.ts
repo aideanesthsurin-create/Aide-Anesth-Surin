@@ -8,13 +8,22 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { signInWithEmailAndPassword, type User } from 'firebase/auth';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  updatePassword,
+  type User,
+} from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType, provisionAuthUser } from './firebase';
 import {
   ACTIVITY_CATEGORY_LABELS,
   ANNOUNCEMENT_CATEGORY_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
   DAILY_LEAVE_HARD_CAP,
+  getAnnualCarryOverCap,
+  MAX_ALBUM_GALLERY_PHOTOS,
   SCHEMA_LIMITS,
   STAFF_AUTH_EMAIL_DOMAIN,
   type ActivityAlbumItem,
@@ -274,6 +283,93 @@ export async function signInWithUsernamePassword(
   }
 }
 
+export async function changeOwnPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('กรุณาเข้าสู่ระบบก่อนดำเนินการเปลี่ยนรหัสผ่าน');
+  }
+  const usesPassword = user.providerData.some((p) => p.providerId === 'password');
+  if (!usesPassword) {
+    throw new Error(
+      'บัญชีนี้เชื่อมต่อด้วย Google จึงจัดการรหัสผ่านผ่านบัญชี Google โดยตรง'
+    );
+  }
+  if (!currentPassword) {
+    throw new Error('กรุณากรอกรหัสผ่านปัจจุบัน');
+  }
+  if (newPassword.length < 6) {
+    throw new Error('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+  }
+  if (currentPassword === newPassword) {
+    throw new Error('รหัสผ่านใหม่ต้องไม่ซ้ำกับรหัสผ่านปัจจุบัน');
+  }
+
+  try {
+    const credential = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, credential);
+    await updatePassword(user, newPassword);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+      throw new Error('รหัสผ่านปัจจุบันไม่ถูกต้อง');
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('รหัสผ่านใหม่ไม่ปลอดภัยเพียงพอ (ต้องมีอย่างน้อย 6 ตัวอักษร)');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('มีการลองเปลี่ยนรหัสผ่านหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่');
+    }
+    throw err;
+  }
+}
+
+export async function requestPasswordReset(usernameOrEmail: string): Promise<string> {
+  const cleaned = usernameOrEmail.trim().toLowerCase();
+  if (!cleaned) {
+    throw new Error('กรุณากรอกชื่อผู้ใช้งาน (Username) หรืออีเมลของคุณ');
+  }
+
+  let targetEmail = cleaned;
+  if (!cleaned.includes('@')) {
+    if (
+      cleaned.length < SCHEMA_LIMITS.USERNAME_MIN ||
+      cleaned.length > SCHEMA_LIMITS.USERNAME_MAX ||
+      !SCHEMA_LIMITS.USERNAME_PATTERN.test(cleaned)
+    ) {
+      throw new Error('รูปแบบชื่อผู้ใช้งานไม่ถูกต้อง');
+    }
+    const lookupSnap = await getDoc(doc(db, 'usernames', cleaned));
+    if (!lookupSnap.exists()) {
+      throw new Error('ไม่พบชื่อผู้ใช้งานนี้ในระบบ');
+    }
+    const record = lookupSnap.data() as UsernameLookupRecord;
+    targetEmail = record.authEmail;
+  }
+
+  if (targetEmail.endsWith(`@${STAFF_AUTH_EMAIL_DOMAIN}`)) {
+    throw new Error(
+      'บัญชี Username นี้ใช้ระบบออกรหัสผ่านโดยฝ่ายบุคคล/แอดมิน กรุณาติดต่อผู้ดูแลระบบเพื่อรีเซ็ตรหัสผ่าน หรือตั้งรหัสผ่านใหม่ในหน้าข้อมูลส่วนตัวหลังเข้าสู่ระบบ'
+    );
+  }
+
+  try {
+    await sendPasswordResetEmail(auth, targetEmail);
+    return targetEmail;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/user-not-found') {
+      throw new Error('ไม่พบบัญชีที่ใช้อีเมลนี้ในระบบ');
+    }
+    if (code === 'auth/invalid-email') {
+      throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+    }
+    throw err;
+  }
+}
+
 export async function claimOwnUsername(
   profile: UserProfile,
   rawUsername: string
@@ -329,10 +425,15 @@ export async function updateOwnProfileInfo(
     position: string;
     departmentGroup: DepartmentGroup;
     employmentType: EmploymentType;
+    serviceTenureYears?: number;
   }
 ): Promise<void> {
   const safeName = clampString(updates.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่';
   const safePos = clampString(updates.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่';
+  const safeTenure =
+    updates.serviceTenureYears !== undefined
+      ? Math.max(0, Math.min(50, Math.round(Number(updates.serviceTenureYears) || 0)))
+      : undefined;
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', uid), {
@@ -340,6 +441,7 @@ export async function updateOwnProfileInfo(
       position: safePos,
       departmentGroup: updates.departmentGroup,
       employmentType: updates.employmentType,
+      ...(safeTenure !== undefined ? { serviceTenureYears: safeTenure } : {}),
       updatedAt: serverTimestamp(),
     });
     batch.set(doc(db, 'staff_directory', uid), {
@@ -722,6 +824,21 @@ export async function reviewLeaveRequest(params: {
             personalUsed: Math.min(60, (applicantData.personalUsed || 0) + days),
             updatedAt: serverTimestamp(),
           });
+        } else if (reqData.leaveType === 'training') {
+          tx.update(applicantRef, {
+            trainingUsed: Math.min(365, (applicantData.trainingUsed || 0) + days),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (reqData.leaveType === 'maternity') {
+          tx.update(applicantRef, {
+            maternityUsed: Math.min(180, (applicantData.maternityUsed || 0) + days),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (reqData.leaveType === 'ordination') {
+          tx.update(applicantRef, {
+            ordinationUsed: Math.min(120, (applicantData.ordinationUsed || 0) + days),
+            updatedAt: serverTimestamp(),
+          });
         }
       }
     });
@@ -857,6 +974,7 @@ export async function updateStaffQuotaAndRole(params: {
     departmentGroup: DepartmentGroup;
     employmentType: EmploymentType;
     role: UserRole;
+    serviceTenureYears?: number;
     annualQuota: number;
     annualCarryOver: number;
     annualUsed: number;
@@ -864,6 +982,9 @@ export async function updateStaffQuotaAndRole(params: {
     sickUsed: number;
     personalQuota: number;
     personalUsed: number;
+    trainingUsed?: number;
+    maternityUsed?: number;
+    ordinationUsed?: number;
   };
 }): Promise<void> {
   const reviewerUids = Array.from(
@@ -884,6 +1005,14 @@ export async function updateStaffQuotaAndRole(params: {
       departmentGroup: params.updates.departmentGroup,
       employmentType: params.updates.employmentType,
       role: params.updates.role,
+      ...(params.updates.serviceTenureYears !== undefined
+        ? {
+            serviceTenureYears: Math.max(
+              0,
+              Math.min(50, Math.round(Number(params.updates.serviceTenureYears) || 0))
+            ),
+          }
+        : {}),
       annualQuota: Math.max(0, Math.min(60, Number(params.updates.annualQuota) || 0)),
       annualCarryOver: Math.max(0, Math.min(60, Number(params.updates.annualCarryOver) || 0)),
       annualUsed: Math.max(0, Math.min(120, Number(params.updates.annualUsed) || 0)),
@@ -891,6 +1020,15 @@ export async function updateStaffQuotaAndRole(params: {
       sickUsed: Math.max(0, Math.min(120, Number(params.updates.sickUsed) || 0)),
       personalQuota: Math.max(0, Math.min(60, Number(params.updates.personalQuota) || 0)),
       personalUsed: Math.max(0, Math.min(60, Number(params.updates.personalUsed) || 0)),
+      ...(params.updates.trainingUsed !== undefined
+        ? { trainingUsed: Math.max(0, Math.min(365, Number(params.updates.trainingUsed) || 0)) }
+        : {}),
+      ...(params.updates.maternityUsed !== undefined
+        ? { maternityUsed: Math.max(0, Math.min(180, Number(params.updates.maternityUsed) || 0)) }
+        : {}),
+      ...(params.updates.ordinationUsed !== undefined
+        ? { ordinationUsed: Math.max(0, Math.min(120, Number(params.updates.ordinationUsed) || 0)) }
+        : {}),
       authorizedReviewerUids: reviewerUids,
       updatedAt: serverTimestamp(),
     });
@@ -984,6 +1122,7 @@ export async function adminCreateStaffMember(params: {
   departmentGroup: DepartmentGroup;
   employmentType: EmploymentType;
   role: UserRole;
+  serviceTenureYears?: number;
   annualQuota: number;
   annualCarryOver: number;
   annualUsed: number;
@@ -1053,6 +1192,14 @@ export async function adminCreateStaffMember(params: {
       departmentGroup: params.departmentGroup,
       employmentType: params.employmentType,
       role: params.role,
+      ...(params.serviceTenureYears !== undefined
+        ? {
+            serviceTenureYears: Math.max(
+              0,
+              Math.min(50, Math.round(Number(params.serviceTenureYears) || 0))
+            ),
+          }
+        : {}),
       annualQuota: Math.max(0, Math.min(60, Number(params.annualQuota) || 0)),
       annualCarryOver: Math.max(0, Math.min(60, Number(params.annualCarryOver) || 0)),
       annualUsed: Math.max(0, Math.min(120, Number(params.annualUsed) || 0)),
@@ -1060,6 +1207,9 @@ export async function adminCreateStaffMember(params: {
       sickUsed: Math.max(0, Math.min(120, Number(params.sickUsed) || 0)),
       personalQuota: Math.max(0, Math.min(60, Number(params.personalQuota) || 0)),
       personalUsed: Math.max(0, Math.min(60, Number(params.personalUsed) || 0)),
+      trainingUsed: 0,
+      maternityUsed: 0,
+      ordinationUsed: 0,
       authorizedReviewerUids: reviewerUids,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -1141,6 +1291,7 @@ export async function adminUpdateStaffMemberAndContact(params: {
     departmentGroup: DepartmentGroup;
     employmentType: EmploymentType;
     role: UserRole;
+    serviceTenureYears?: number;
     annualQuota: number;
     annualCarryOver: number;
     annualUsed: number;
@@ -1148,6 +1299,9 @@ export async function adminUpdateStaffMemberAndContact(params: {
     sickUsed: number;
     personalQuota: number;
     personalUsed: number;
+    trainingUsed?: number;
+    maternityUsed?: number;
+    ordinationUsed?: number;
   };
   contactUpdates: {
     email: string;
@@ -1338,6 +1492,21 @@ export async function adminCreateLeaveRequest(params: {
             personalUsed: Math.min(60, (appData.personalUsed || 0) + effectiveDays),
             updatedAt: serverTimestamp(),
           });
+        } else if (params.leaveType === 'training') {
+          tx.update(applicantRef, {
+            trainingUsed: Math.min(365, (appData.trainingUsed || 0) + effectiveDays),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (params.leaveType === 'maternity') {
+          tx.update(applicantRef, {
+            maternityUsed: Math.min(180, (appData.maternityUsed || 0) + effectiveDays),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (params.leaveType === 'ordination') {
+          tx.update(applicantRef, {
+            ordinationUsed: Math.min(120, (appData.ordinationUsed || 0) + effectiveDays),
+            updatedAt: serverTimestamp(),
+          });
         }
       }
     });
@@ -1479,23 +1648,48 @@ export async function adminUpdateLeaveRequest(params: {
         let annualDelta = 0;
         let sickDelta = 0;
         let personalDelta = 0;
+        let trainingDelta = 0;
+        let maternityDelta = 0;
+        let ordinationDelta = 0;
 
         if (params.existingRequest.status === 'approved') {
           if (params.existingRequest.leaveType === 'annual') annualDelta -= params.existingRequest.totalDays;
           if (params.existingRequest.leaveType === 'sick') sickDelta -= params.existingRequest.totalDays;
           if (params.existingRequest.leaveType === 'personal') personalDelta -= params.existingRequest.totalDays;
+          if (params.existingRequest.leaveType === 'training') trainingDelta -= params.existingRequest.totalDays;
+          if (params.existingRequest.leaveType === 'maternity') maternityDelta -= params.existingRequest.totalDays;
+          if (params.existingRequest.leaveType === 'ordination') ordinationDelta -= params.existingRequest.totalDays;
         }
         if (params.updates.status === 'approved') {
           if (params.updates.leaveType === 'annual') annualDelta += safeTotalDays;
           if (params.updates.leaveType === 'sick') sickDelta += safeTotalDays;
           if (params.updates.leaveType === 'personal') personalDelta += safeTotalDays;
+          if (params.updates.leaveType === 'training') trainingDelta += safeTotalDays;
+          if (params.updates.leaveType === 'maternity') maternityDelta += safeTotalDays;
+          if (params.updates.leaveType === 'ordination') ordinationDelta += safeTotalDays;
         }
 
-        if (annualDelta !== 0 || sickDelta !== 0 || personalDelta !== 0) {
+        if (
+          annualDelta !== 0 ||
+          sickDelta !== 0 ||
+          personalDelta !== 0 ||
+          trainingDelta !== 0 ||
+          maternityDelta !== 0 ||
+          ordinationDelta !== 0
+        ) {
           tx.update(applicantRef, {
             annualUsed: Math.max(0, Math.min(120, (appData.annualUsed || 0) + annualDelta)),
             sickUsed: Math.max(0, Math.min(120, (appData.sickUsed || 0) + sickDelta)),
             personalUsed: Math.max(0, Math.min(60, (appData.personalUsed || 0) + personalDelta)),
+            ...(trainingDelta !== 0
+              ? { trainingUsed: Math.max(0, Math.min(365, (appData.trainingUsed || 0) + trainingDelta)) }
+              : {}),
+            ...(maternityDelta !== 0
+              ? { maternityUsed: Math.max(0, Math.min(180, (appData.maternityUsed || 0) + maternityDelta)) }
+              : {}),
+            ...(ordinationDelta !== 0
+              ? { ordinationUsed: Math.max(0, Math.min(120, (appData.ordinationUsed || 0) + ordinationDelta)) }
+              : {}),
             updatedAt: serverTimestamp(),
           });
         }
@@ -1798,6 +1992,13 @@ export async function broadcastNewsNotification(params: {
   };
 }
 
+function sanitizeGalleryImages(coverUrl: string, gallery?: string[]): string[] {
+  const combined = [coverUrl, ...(gallery || [])]
+    .map((u) => clampString(u, SCHEMA_LIMITS.ATTACHMENT_URL_MAX))
+    .filter(Boolean);
+  return Array.from(new Set(combined)).slice(0, MAX_ALBUM_GALLERY_PHOTOS);
+}
+
 export async function createActivityAlbum(params: {
   author: UserProfile;
   title: string;
@@ -1805,13 +2006,16 @@ export async function createActivityAlbum(params: {
   eventDate: string;
   description: string;
   imageUrl: string;
+  galleryImages?: string[];
   photographer: string;
   isPinned: boolean;
   isPublished?: boolean;
 }): Promise<string> {
   const albumId = generateSafeId('alb');
   const safeImageUrl = clampString(params.imageUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
-  if (!safeImageUrl) {
+  const safeGallery = sanitizeGalleryImages(safeImageUrl, params.galleryImages);
+  const primaryImage = safeImageUrl || safeGallery[0] || '';
+  if (!primaryImage) {
     throw new BusinessValidationError('กรุณาอัปโหลดรูปภาพหรือระบุ URL รูปภาพกิจกรรม');
   }
   try {
@@ -1823,7 +2027,8 @@ export async function createActivityAlbum(params: {
         ? params.eventDate
         : new Date().toISOString().slice(0, 10),
       description: clampString(params.description, SCHEMA_LIMITS.ALBUM_DESC_MAX) || '-',
-      imageUrl: safeImageUrl,
+      imageUrl: primaryImage,
+      galleryImages: safeGallery,
       photographer: clampString(params.photographer, SCHEMA_LIMITS.PHOTOGRAPHER_MAX),
       isPinned: Boolean(params.isPinned),
       isPublished: params.isPublished !== undefined ? Boolean(params.isPublished) : true,
@@ -1838,7 +2043,7 @@ export async function createActivityAlbum(params: {
       action: 'album_create',
       targetType: 'activity_album',
       targetId: albumId,
-      summary: `เพิ่มภาพกิจกรรม (${ACTIVITY_CATEGORY_LABELS[params.category]}): ${params.title}`,
+      summary: `เพิ่มภาพกิจกรรม (${ACTIVITY_CATEGORY_LABELS[params.category]}): ${params.title} (${safeGallery.length} ภาพ)`,
     });
     return albumId;
   } catch (error) {
@@ -1854,11 +2059,14 @@ export async function updateActivityAlbum(
     eventDate: string;
     description: string;
     imageUrl: string;
+    galleryImages?: string[];
     photographer: string;
     isPinned: boolean;
     isPublished: boolean;
   }
 ): Promise<void> {
+  const safeCover = clampString(updates.imageUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX) || album.imageUrl;
+  const safeGallery = sanitizeGalleryImages(safeCover, updates.galleryImages ?? album.galleryImages);
   try {
     await updateDoc(doc(db, 'activity_albums', album.albumId), {
       title: clampString(updates.title, SCHEMA_LIMITS.ALBUM_TITLE_MAX) || album.title,
@@ -1867,7 +2075,8 @@ export async function updateActivityAlbum(
         ? updates.eventDate
         : album.eventDate,
       description: clampString(updates.description, SCHEMA_LIMITS.ALBUM_DESC_MAX) || '-',
-      imageUrl: clampString(updates.imageUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX) || album.imageUrl,
+      imageUrl: safeCover,
+      galleryImages: safeGallery,
       photographer: clampString(updates.photographer, SCHEMA_LIMITS.PHOTOGRAPHER_MAX),
       isPinned: Boolean(updates.isPinned),
       isPublished: Boolean(updates.isPublished),
@@ -2214,6 +2423,7 @@ export async function reviewShiftSwapRequest(params: {
 export async function runFiscalYearEndRollover(params: {
   allUsers: UserProfile[];
   maxCarryOverCap: number;
+  useSeniorityCap?: boolean;
   actor: UserProfile;
 }): Promise<{ updatedUsersCount: number; totalCarriedDays: number }> {
   const safeCap = Math.max(0, Math.min(60, Number(params.maxCarryOverCap) || 20));
@@ -2228,7 +2438,10 @@ export async function runFiscalYearEndRollover(params: {
       slice.forEach((user) => {
         const totalAnnualAvailable = (user.annualQuota || 0) + (user.annualCarryOver || 0);
         const remainingAnnual = Math.max(0, totalAnnualAvailable - (user.annualUsed || 0));
-        const nextCarryOver = Math.min(safeCap, Math.round(remainingAnnual * 2) / 2);
+        const userCap = params.useSeniorityCap
+          ? Math.max(0, getAnnualCarryOverCap(user.serviceTenureYears) - (user.annualQuota || 10))
+          : safeCap;
+        const nextCarryOver = Math.min(userCap, Math.round(remainingAnnual * 2) / 2);
         totalCarriedDays += nextCarryOver;
         updatedUsersCount += 1;
 
@@ -2237,6 +2450,7 @@ export async function runFiscalYearEndRollover(params: {
           annualUsed: 0,
           sickUsed: 0,
           personalUsed: 0,
+          trainingUsed: 0,
           updatedAt: serverTimestamp(),
         });
       });
@@ -2249,7 +2463,9 @@ export async function runFiscalYearEndRollover(params: {
       action: 'fiscal_year_rollover',
       targetType: 'system_quota',
       targetId: `fy_${new Date().toISOString().slice(0, 10)}`,
-      summary: `ประมวลผลยกยอดวันลาสิ้นปีงบประมาณ (${updatedUsersCount} คน, เพดานสะสม ${safeCap} วัน, ยอดยกไปรวม ${totalCarriedDays} วัน)`,
+      summary: `ประมวลผลยกยอดวันลาสิ้นปีงบประมาณ (${updatedUsersCount} คน, ${
+        params.useSeniorityCap ? 'คำนวณตามอายุราชการอัตโนมัติ 20/30 วัน' : `เพดานสะสม ${safeCap} วัน`
+      }, ยอดยกไปรวม ${totalCarriedDays} วัน)`,
     });
 
     return { updatedUsersCount, totalCarriedDays };

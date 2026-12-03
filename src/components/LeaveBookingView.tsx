@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Award,
   Bell,
   Calendar,
   CalendarClock,
@@ -14,6 +15,7 @@ import {
   Download,
   FileText,
   Info,
+  KeyRound,
   Lock,
   Mail,
   MessageSquare,
@@ -30,13 +32,17 @@ import { AnimatePresence, motion } from 'motion/react';
 import { AnimatedNumber } from './AnimatedNumber';
 import { LeavePlannerTools } from './LeavePlannerTools';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
+import { PWAInstallButton } from './PWAPromptBanner';
 import {
   calculateWorkingDaysWithHolidays,
   DEFAULT_THAI_HOLIDAYS,
 } from '../data/thaiHolidays';
+import { downloadPersonalScheduleIcs, downloadSingleLeaveIcs, downloadSingleShiftIcs } from '../lib/calendarExport';
+import { auth } from '../lib/firebase';
 import {
   cancelOwnLeaveRequest,
   cancelOwnShiftSwapRequest,
+  changeOwnPassword,
   claimOwnUsername,
   createShiftSwapRequest,
   enumerateDateSpan,
@@ -53,6 +59,7 @@ import {
   DAY_PORTION_LABELS,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  getAnnualCarryOverCap,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   NOTIFICATION_STATUS_LABELS,
@@ -215,6 +222,7 @@ export function LeaveBookingView({
   const [editGroup, setEditGroup] = useState<DepartmentGroup>(profile.departmentGroup);
   const [editEmpType, setEditEmpType] = useState<EmploymentType>(profile.employmentType);
   const [editUsername, setEditUsername] = useState<string>(profile.username || '');
+  const [editTenureYears, setEditTenureYears] = useState<number>(profile.serviceTenureYears ?? 5);
   const [claimingUsername, setClaimingUsername] = useState<boolean>(false);
   const [editEmail, setEditEmail] = useState<string>(contact.email);
   const [editPhone, setEditPhone] = useState<string>(contact.phone);
@@ -223,6 +231,13 @@ export function LeaveBookingView({
   const [editLineEnabled, setEditLineEnabled] = useState<boolean>(contact.lineNotifyEnabled);
   const [savingSettings, setSavingSettings] = useState<boolean>(false);
   const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
+
+  // Self-service password change state (for username/password accounts)
+  const [curPassword, setCurPassword] = useState<string>('');
+  const [newPassword, setNewPassword] = useState<string>('');
+  const [confirmPassword, setConfirmPassword] = useState<string>('');
+  const [changingPassword, setChangingPassword] = useState<boolean>(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // Shift & Swap Board state
   const [swapShiftId, setSwapShiftId] = useState<string>('');
@@ -235,12 +250,17 @@ export function LeaveBookingView({
   const [cancellingSwapId, setCancellingSwapId] = useState<string | null>(null);
   const [copiedUid, setCopiedUid] = useState<boolean>(false);
 
+  const isPasswordAuthUser = Boolean(
+    auth.currentUser?.providerData?.some((p) => p.providerId === 'password')
+  );
+
   useEffect(() => {
     setEditName(profile.displayName);
     setEditPosition(profile.position);
     setEditGroup(profile.departmentGroup);
     setEditEmpType(profile.employmentType);
     setEditUsername(profile.username || '');
+    setEditTenureYears(profile.serviceTenureYears ?? 5);
   }, [profile]);
 
   useEffect(() => {
@@ -649,6 +669,7 @@ export function LeaveBookingView({
         position: editPosition,
         departmentGroup: editGroup,
         employmentType: editEmpType,
+        serviceTenureYears: editTenureYears,
       });
       await updateOwnContactSettings(profile.uid, {
         email: editEmail,
@@ -657,13 +678,40 @@ export function LeaveBookingView({
         emailNotifyEnabled: editEmailEnabled,
         lineNotifyEnabled: editLineEnabled,
       });
-      setSettingsFeedback('บันทึกข้อมูลส่วนตัวและช่องทางแจ้งเตือน Email / LINE สำเร็จ');
+      setSettingsFeedback('บันทึกข้อมูลส่วนตัว อายุราชการ และช่องทางแจ้งเตือน Email / LINE สำเร็จ');
     } catch (err) {
       setSettingsFeedback(
         err instanceof Error ? err.message : 'ไม่สามารถบันทึกการตั้งค่าได้'
       );
     } finally {
       setSavingSettings(false);
+    }
+  }
+
+  async function handleChangeOwnPassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPasswordFeedback(null);
+    if (newPassword !== confirmPassword) {
+      setPasswordFeedback({ type: 'err', text: 'รหัสผ่านใหม่และการยืนยันรหัสผ่านไม่ตรงกัน' });
+      return;
+    }
+    setChangingPassword(true);
+    try {
+      await changeOwnPassword(curPassword, newPassword);
+      setCurPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      setPasswordFeedback({
+        type: 'ok',
+        text: 'เปลี่ยนรหัสผ่านสำเร็จแล้ว สามารถใช้รหัสผ่านใหม่ในการเข้าสู่ระบบครั้งถัดไปได้ทันที',
+      });
+    } catch (err) {
+      setPasswordFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถเปลี่ยนรหัสผ่านได้',
+      });
+    } finally {
+      setChangingPassword(false);
     }
   }
 
@@ -769,197 +817,310 @@ export function LeaveBookingView({
         </div>
       </section>
 
-      {/* Collapsible Personal Profile & LINE/Email Settings */}
+      {/* Collapsible Personal Profile, Seniority, Security & PWA Settings */}
       <AnimatePresence>
         {showProfileSettings && (
-          <motion.form
+          <motion.div
             initial={{ opacity: 0, y: -8 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -8 }}
             transition={{ duration: 0.2, ease: EASE_OUT }}
-            onSubmit={handleSaveSettings}
-            className="surface-soft rounded-3xl p-6 sm:p-8 space-y-6"
+            className="space-y-6"
           >
-            <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">
-                  ข้อมูลบุคลากร ชื่อผู้ใช้งาน และช่องทางแจ้งเตือน (Email & LINE)
-                </h2>
-                <p className="text-xs text-slate-500 mt-1">
-                  ข้อมูลอีเมล เบอร์โทร และ LINE User ID ถูกจัดเก็บแยกในคอลเลกชันส่วนตัวที่ปลอดภัยสูงสุด
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  ชื่อ-นามสกุล
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={SCHEMA_LIMITS.NAME_MAX}
-                  value={editName}
-                  onChange={(e) => setEditName(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
-                />
+            <form
+              onSubmit={handleSaveSettings}
+              className="surface-soft rounded-3xl p-6 sm:p-8 space-y-6"
+            >
+              <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">
+                    ข้อมูลบุคลากร อายุราชการ ชื่อผู้ใช้งาน และช่องทางแจ้งเตือน (Email & LINE)
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-1">
+                    ข้อมูลอีเมล เบอร์โทร และ LINE User ID ถูกจัดเก็บแยกในคอลเลกชันส่วนตัวที่ปลอดภัยสูงสุด
+                  </p>
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  ตำแหน่ง
-                </label>
-                <input
-                  type="text"
-                  required
-                  maxLength={SCHEMA_LIMITS.POSITION_MAX}
-                  value={editPosition}
-                  onChange={(e) => setEditPosition(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    ชื่อ-นามสกุล
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={SCHEMA_LIMITS.NAME_MAX}
+                    value={editName}
+                    onChange={(e) => setEditName(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    ตำแหน่ง
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={SCHEMA_LIMITS.POSITION_MAX}
+                    value={editPosition}
+                    onChange={(e) => setEditPosition(e.target.value)}
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    สายงานในกลุ่มงาน
+                  </label>
+                  <select
+                    value={editGroup}
+                    onChange={(e) => setEditGroup(e.target.value as DepartmentGroup)}
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                  >
+                    <option value="anesthesiologist">วิสัญญีแพทย์</option>
+                    <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
+                    <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    ประเภทบุคลากรภาครัฐ
+                  </label>
+                  <select
+                    value={editEmpType}
+                    onChange={(e) => setEditEmpType(e.target.value as EmploymentType)}
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                  >
+                    <option value="civil_servant">ข้าราชการ</option>
+                    <option value="government_employee">พนักงานราชการ</option>
+                    <option value="ministry_staff">พนักงานกระทรวงสาธารณสุข (พกส.)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    อายุราชการ / อายุงาน (ปี)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={50}
+                    value={editTenureYears}
+                    onChange={(e) => setEditTenureYears(Number(e.target.value))}
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                  />
+                  <p className="text-[11px] text-violet-800 mt-1 tabular-nums">
+                    สิทธิสะสมพักผ่อนรวมสูงสุด {getAnnualCarryOverCap(editTenureYears)} วัน (
+                    {editTenureYears >= 10 ? 'ตั้งแต่ 10 ปีขึ้นไป' : 'น้อยกว่า 10 ปี'})
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    อีเมลสำหรับรับแจ้งเตือน
+                  </label>
+                  <input
+                    type="email"
+                    maxLength={SCHEMA_LIMITS.EMAIL_MAX}
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    placeholder="name@surinhospital.go.th"
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    เบอร์โทรศัพท์ติดต่อ
+                  </label>
+                  <input
+                    type="tel"
+                    maxLength={SCHEMA_LIMITS.PHONE_MAX}
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    placeholder="08X-XXX-XXXX"
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    LINE User ID (LINE Push)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={SCHEMA_LIMITS.LINE_ID_MAX}
+                    value={editLineId}
+                    onChange={(e) => setEditLineId(e.target.value)}
+                    placeholder="เช่น U1234567890..."
+                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                  />
+                </div>
+
+                <div className="sm:col-span-2 lg:col-span-4">
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    ชื่อผู้ใช้งาน (Username)
+                  </label>
+                  {profile.username ? (
+                    <div className="min-h-[44px] px-3.5 py-2 bg-violet-50 border border-violet-200 rounded-xl text-sm font-mono text-violet-900 flex items-center justify-between max-w-md">
+                      <span>@{profile.username}</span>
+                      <span className="text-[11px] font-sans text-violet-700">ลงทะเบียนแล้ว</span>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-2 max-w-md">
+                      <input
+                        type="text"
+                        maxLength={SCHEMA_LIMITS.USERNAME_MAX}
+                        value={editUsername}
+                        onChange={(e) => setEditUsername(e.target.value)}
+                        placeholder="เช่น nurse01"
+                        className="flex-1 min-h-[44px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                      />
+                      <button
+                        type="button"
+                        disabled={claimingUsername || !editUsername.trim()}
+                        onClick={handleClaimUsername}
+                        className="min-h-[44px] px-3 py-2 bg-violet-100 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-200 disabled:opacity-50 cursor-pointer shrink-0"
+                      >
+                        {claimingUsername ? '...' : 'ตั้งชื่อ'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  สายงานในกลุ่มงาน
+              <div className="flex flex-wrap items-center gap-6 pt-2">
+                <label className="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
+                  <input
+                    type="checkbox"
+                    checked={editEmailEnabled}
+                    onChange={(e) => setEditEmailEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-violet-900"
+                  />
+                  เปิดรับแจ้งเตือนผลอนุมัติทาง Email
                 </label>
-                <select
-                  value={editGroup}
-                  onChange={(e) => setEditGroup(e.target.value as DepartmentGroup)}
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                <label className="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
+                  <input
+                    type="checkbox"
+                    checked={editLineEnabled}
+                    onChange={(e) => setEditLineEnabled(e.target.checked)}
+                    className="w-4 h-4 accent-violet-900"
+                  />
+                  เปิดรับแจ้งเตือนผลอนุมัติทาง LINE
+                </label>
+              </div>
+
+              {settingsFeedback && (
+                <p className="text-sm font-medium text-violet-900">{settingsFeedback}</p>
+              )}
+
+              <div className="flex justify-end">
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
                 >
-                  <option value="anesthesiologist">วิสัญญีแพทย์</option>
-                  <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
-                  <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
-                </select>
+                  <Save className="w-4 h-4" />
+                  {savingSettings ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่า'}
+                </button>
               </div>
+            </form>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  ประเภทบุคลากรภาครัฐ
-                </label>
-                <select
-                  value={editEmpType}
-                  onChange={(e) => setEditEmpType(e.target.value as EmploymentType)}
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
-                >
-                  <option value="civil_servant">ข้าราชการ</option>
-                  <option value="government_employee">พนักงานราชการ</option>
-                  <option value="ministry_staff">พนักงานกระทรวงสาธารณสุข (พกส.)</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  อีเมลสำหรับรับแจ้งเตือน
-                </label>
-                <input
-                  type="email"
-                  maxLength={SCHEMA_LIMITS.EMAIL_MAX}
-                  value={editEmail}
-                  onChange={(e) => setEditEmail(e.target.value)}
-                  placeholder="name@surinhospital.go.th"
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  เบอร์โทรศัพท์ติดต่อ
-                </label>
-                <input
-                  type="tel"
-                  maxLength={SCHEMA_LIMITS.PHONE_MAX}
-                  value={editPhone}
-                  onChange={(e) => setEditPhone(e.target.value)}
-                  placeholder="08X-XXX-XXXX"
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  LINE User ID (LINE Push)
-                </label>
-                <input
-                  type="text"
-                  maxLength={SCHEMA_LIMITS.LINE_ID_MAX}
-                  value={editLineId}
-                  onChange={(e) => setEditLineId(e.target.value)}
-                  placeholder="เช่น U1234567890..."
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">
-                  ชื่อผู้ใช้งาน (Username)
-                </label>
-                {profile.username ? (
-                  <div className="min-h-[44px] px-3.5 py-2 bg-violet-50 border border-violet-200 rounded-xl text-sm font-mono text-violet-900 flex items-center justify-between">
-                    <span>@{profile.username}</span>
-                    <span className="text-[11px] font-sans text-violet-700">ลงทะเบียนแล้ว</span>
+            {isPasswordAuthUser && (
+              <form
+                onSubmit={handleChangeOwnPassword}
+                className="surface-soft rounded-3xl p-6 sm:p-8 space-y-5 border border-violet-200/80"
+              >
+                <div className="flex items-center gap-2.5 border-b border-slate-100 pb-3">
+                  <KeyRound className="w-5 h-5 text-violet-900" />
+                  <div>
+                    <h3 className="text-base font-bold text-slate-900">
+                      เปลี่ยนรหัสผ่านบัญชีผู้ใช้งานด้วยตนเอง
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      ตั้งรหัสผ่านใหม่ความยาวอย่างน้อย 6 ตัวอักษร เพื่อความปลอดภัยของข้อมูลวันลาส่วนบุคคล
+                    </p>
                   </div>
-                ) : (
-                  <div className="flex items-center gap-2">
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      รหัสผ่านปัจจุบัน
+                    </label>
                     <input
-                      type="text"
-                      maxLength={SCHEMA_LIMITS.USERNAME_MAX}
-                      value={editUsername}
-                      onChange={(e) => setEditUsername(e.target.value)}
-                      placeholder="เช่น nurse01"
-                      className="flex-1 min-h-[44px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                      type="password"
+                      required
+                      autoComplete="current-password"
+                      value={curPassword}
+                      onChange={(e) => setCurPassword(e.target.value)}
+                      placeholder="กรอกรหัสผ่านเดิม"
+                      className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
                     />
-                    <button
-                      type="button"
-                      disabled={claimingUsername || !editUsername.trim()}
-                      onClick={handleClaimUsername}
-                      className="min-h-[44px] px-3 py-2 bg-violet-100 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-200 disabled:opacity-50 cursor-pointer shrink-0"
-                    >
-                      {claimingUsername ? '...' : 'ตั้งชื่อ'}
-                    </button>
                   </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder="กำหนดรหัสผ่านใหม่"
+                      className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                      ยืนยันรหัสผ่านใหม่
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      minLength={6}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="พิมพ์รหัสผ่านใหม่อีกครั้ง"
+                      className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                    />
+                  </div>
+                </div>
+
+                {passwordFeedback && (
+                  <p
+                    className={`text-xs rounded-xl px-4 py-2.5 border ${
+                      passwordFeedback.type === 'ok'
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                        : 'bg-red-50 text-red-700 border-red-200'
+                    }`}
+                  >
+                    {passwordFeedback.text}
+                  </p>
                 )}
-              </div>
-            </div>
 
-            <div className="flex flex-wrap items-center gap-6 pt-2">
-              <label className="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
-                <input
-                  type="checkbox"
-                  checked={editEmailEnabled}
-                  onChange={(e) => setEditEmailEnabled(e.target.checked)}
-                  className="w-4 h-4 accent-violet-900"
-                />
-                เปิดรับแจ้งเตือนผลอนุมัติทาง Email
-              </label>
-              <label className="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
-                <input
-                  type="checkbox"
-                  checked={editLineEnabled}
-                  onChange={(e) => setEditLineEnabled(e.target.checked)}
-                  className="w-4 h-4 accent-violet-900"
-                />
-                เปิดรับแจ้งเตือนผลอนุมัติทาง LINE
-              </label>
-            </div>
-
-            {settingsFeedback && (
-              <p className="text-sm font-medium text-violet-900">{settingsFeedback}</p>
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={changingPassword}
+                    className="inline-flex items-center gap-2 min-h-[42px] px-5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <KeyRound className="w-4 h-4" />
+                    {changingPassword ? 'กำลังอัปเดตรหัสผ่าน...' : 'อัปเดตรหัสผ่านใหม่'}
+                  </button>
+                </div>
+              </form>
             )}
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={savingSettings}
-                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
-              >
-                <Save className="w-4 h-4" />
-                {savingSettings ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่า'}
-              </button>
-            </div>
-          </motion.form>
+            <PWAInstallButton variant="card" />
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -1164,6 +1325,31 @@ export function LeaveBookingView({
               strokeColor="#475569"
             />
           </motion.div>
+        </div>
+
+        {/* Civil-Service Seniority Rule & Specialized Leave Summary Strip */}
+        <div className="mt-4 surface-soft rounded-2xl px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs">
+          <div className="flex items-center gap-2.5 text-slate-700">
+            <Award className="w-4 h-4 text-violet-800 shrink-0" />
+            <span>
+              <strong>สิทธิวันลาพักผ่อนสะสมตามอายุราชการ</strong> ({profile.serviceTenureYears ?? 5} ปี): สะสมรวมปีนี้ได้สูงสุด{' '}
+              <strong className="text-violet-900 font-mono-nums">
+                {getAnnualCarryOverCap(profile.serviceTenureYears)}
+              </strong>{' '}
+              วัน ({(profile.serviceTenureYears ?? 5) >= 10 ? 'อายุราชการ 10 ปีขึ้นไป' : 'อายุราชการไม่ถึง 10 ปี'})
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-slate-600 tabular-nums">
+            <span>
+              ลาฝึกอบรม/ศึกษา: <strong className="text-slate-900 font-mono-nums">{profile.trainingUsed || 0}</strong> วัน
+            </span>
+            <span>
+              ลาคลอดบุตร (สิทธิ 90 วัน): <strong className="text-slate-900 font-mono-nums">{profile.maternityUsed || 0}</strong> วัน
+            </span>
+            <span>
+              ลาอุปสมบท/ฮัจญ์ (สิทธิ 120 วัน): <strong className="text-slate-900 font-mono-nums">{profile.ordinationUsed || 0}</strong> วัน
+            </span>
+          </div>
         </div>
       </section>
 
@@ -1779,6 +1965,16 @@ export function LeaveBookingView({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              {(myRequests.length > 0 || myShifts.length > 0) && (
+                <button
+                  type="button"
+                  onClick={() => downloadPersonalScheduleIcs(myRequests, myShifts, profile.displayName)}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-violet-900 bg-white border border-violet-200/80 rounded-xl hover:bg-violet-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Calendar className="w-3.5 h-3.5" />
+                  ปฏิทินทั้งหมด (.ics)
+                </button>
+              )}
               {myRequests.length > 0 && (
                 <button
                   type="button"
@@ -1974,6 +2170,15 @@ export function LeaveBookingView({
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
+                          onClick={() => downloadSingleLeaveIcs(req)}
+                          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-violet-900 border border-violet-200 rounded-lg hover:bg-violet-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          title="เพิ่มช่วงวันลานี้ลง Google Calendar / Apple Calendar"
+                        >
+                          <Calendar className="w-3.5 h-3.5" />
+                          เพิ่มลงปฏิทิน
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => setPrintingRequest(req)}
                           className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
                         >
@@ -2012,9 +2217,21 @@ export function LeaveBookingView({
               ตรวจสอบตารางเวรห้องผ่าตัดที่ได้รับมอบหมาย และยื่นคำขอสลับเวรกับเพื่อนร่วมงานให้หัวหน้างานอนุมัติแบบเรียลไทม์
             </p>
           </div>
-          <span className="text-xs font-mono-nums font-semibold text-violet-900">
-            เวรของฉันทั้งหมด {myShifts.length} รายการ
-          </span>
+          <div className="flex flex-wrap items-center gap-3">
+            {myShifts.length > 0 && (
+              <button
+                type="button"
+                onClick={() => downloadPersonalScheduleIcs(myRequests, myShifts, profile.displayName)}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-violet-900 bg-violet-50 border border-violet-200 rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Calendar className="w-3.5 h-3.5" />
+                เพิ่มตารางเวรลงปฏิทิน (.ics)
+              </button>
+            )}
+            <span className="text-xs font-mono-nums font-semibold text-violet-900">
+              เวรของฉันทั้งหมด {myShifts.length} รายการ
+            </span>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -2047,13 +2264,24 @@ export function LeaveBookingView({
                         </p>
                         <p className="text-slate-500">สถานที่: {sh.location}</p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setSwapShiftId(sh.shiftId)}
-                        className="min-h-[36px] px-3 py-1.5 text-xs font-semibold border border-violet-900/30 text-violet-900 rounded-lg hover:bg-violet-50 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {selected ? 'เลือกสลับเวรนี้อยู่' : 'ขอสลับเวรนี้'}
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => downloadSingleShiftIcs(sh)}
+                          className="inline-flex items-center gap-1 min-h-[36px] px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                          title="เพิ่มเวรนี้ลงปฏิทินมือถือ (.ics)"
+                        >
+                          <Calendar className="w-3.5 h-3.5 text-violet-800" />
+                          .ics
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSwapShiftId(sh.shiftId)}
+                          className="min-h-[36px] px-3 py-1.5 text-xs font-semibold border border-violet-900/30 text-violet-900 rounded-lg hover:bg-violet-50 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {selected ? 'เลือกสลับเวรนี้อยู่' : 'ขอสลับเวรนี้'}
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

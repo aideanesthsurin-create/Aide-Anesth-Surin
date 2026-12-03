@@ -202,6 +202,11 @@ export const DEFAULT_ACTIVITY_ALBUMS: Omit<ActivityAlbumItem, 'createdAt' | 'upd
     description:
       'วิสัญญีแพทย์และพยาบาลวิสัญญีร่วมฝึกทักษะการจัดการทางเดินหายใจยาก (Difficult Airway) และการใส่ท่อช่วยหายใจด้วย Video Laryngoscope กับหุ่นจำลอง ณ ศูนย์ฝึกทักษะทางคลินิก โรงพยาบาลสุรินทร์',
     imageUrl: DEPARTMENT_IMAGES.albumWorkshop,
+    galleryImages: [
+      DEPARTMENT_IMAGES.albumWorkshop,
+      DEPARTMENT_IMAGES.clinicalTeam,
+      DEPARTMENT_IMAGES.heroOr,
+    ],
     photographer: 'งานพัฒนาคุณภาพและวิชาการกลุ่มงานวิสัญญี',
     isPinned: true,
     isPublished: true,
@@ -216,6 +221,11 @@ export const DEFAULT_ACTIVITY_ALBUMS: Omit<ActivityAlbumItem, 'createdAt' | 'upd
     description:
       'ทีมสหสาขาวิชาชีพกลุ่มงานวิสัญญีวิทยาแลกเปลี่ยนองค์ความรู้ด้าน Enhanced Recovery After Surgery (ERAS) และการประเมินความเสี่ยงผู้ป่วยก่อนผ่าตัดเพื่อยกระดับคุณภาพการบริบาลผู้ป่วยในจังหวัดสุรินทร์',
     imageUrl: DEPARTMENT_IMAGES.albumConference,
+    galleryImages: [
+      DEPARTMENT_IMAGES.albumConference,
+      DEPARTMENT_IMAGES.pacuCare,
+      DEPARTMENT_IMAGES.albumWellness,
+    ],
     photographer: 'หน่วยโสตทัศนูปกรณ์ โรงพยาบาลสุรินทร์',
     isPinned: true,
     isPublished: true,
@@ -230,6 +240,11 @@ export const DEFAULT_ACTIVITY_ALBUMS: Omit<ActivityAlbumItem, 'createdAt' | 'upd
     description:
       'บุคลากรกลุ่มงานวิสัญญีวิทยาจัดนิทรรศการให้ความรู้ความเข้าใจเรื่องการระงับความรู้สึก การงดน้ำงดอาหารก่อนผ่าตัด และการดูแลความปวดหลังผ่าตัดแก่ผู้ป่วยและญาติ ณ อาคารผู้ป่วยนอก',
     imageUrl: DEPARTMENT_IMAGES.albumOutreach,
+    galleryImages: [
+      DEPARTMENT_IMAGES.albumOutreach,
+      DEPARTMENT_IMAGES.heroOr,
+      DEPARTMENT_IMAGES.clinicalTeam,
+    ],
     photographer: 'งานประชาสัมพันธ์กลุ่มงานวิสัญญี',
     isPinned: false,
     isPublished: true,
@@ -244,6 +259,11 @@ export const DEFAULT_ACTIVITY_ALBUMS: Omit<ActivityAlbumItem, 'createdAt' | 'upd
     description:
       'คณะวิสัญญีแพทย์ พยาบาลวิสัญญี และเจ้าหน้าที่สนับสนุนร่วมกิจกรรมสานสัมพันธ์ แลกเปลี่ยนกำลังใจในการปฏิบัติงานดูแลผู้ป่วยห้องผ่าตัดและห้องพักฟื้นตลอด 24 ชั่วโมงอย่างอบอุ่น',
     imageUrl: DEPARTMENT_IMAGES.albumWellness,
+    galleryImages: [
+      DEPARTMENT_IMAGES.albumWellness,
+      DEPARTMENT_IMAGES.albumConference,
+      DEPARTMENT_IMAGES.albumOutreach,
+    ],
     photographer: 'ทีมสวัสดิการกลุ่มงานวิสัญญีวิทยา',
     isPinned: false,
     isPublished: true,

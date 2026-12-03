@@ -32,6 +32,7 @@ import { AdminBackofficeView } from './components/AdminBackofficeView';
 import { ExecutiveHrDashboard } from './components/ExecutiveHrDashboard';
 import { LeaveBookingView } from './components/LeaveBookingView';
 import { PortalPages, type PublicPageTab } from './components/PortalPages';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAPromptBanner';
 import { DEFAULT_ANNOUNCEMENTS } from './data/departmentContent';
 import {
   auth,
@@ -41,7 +42,11 @@ import {
   OperationType,
   testFirestoreConnection,
 } from './lib/firebase';
-import { ensureUserProfileAndContact, signInWithUsernamePassword } from './lib/leaveService';
+import {
+  ensureUserProfileAndContact,
+  requestPasswordReset,
+  signInWithUsernamePassword,
+} from './lib/leaveService';
 import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -129,6 +134,10 @@ export default function App() {
   const [loginTab, setLoginTab] = useState<LoginTab>('credentials');
   const [loginUsername, setLoginUsername] = useState<string>('');
   const [loginPassword, setLoginPassword] = useState<string>('');
+  const [showResetForm, setShowResetForm] = useState<boolean>(false);
+  const [resetIdentifier, setResetIdentifier] = useState<string>('');
+  const [sendingReset, setSendingReset] = useState<boolean>(false);
+  const [resetFeedback, setResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // News Alert Bell Drawer & Seen Tracking
   const [newsPopoverOpen, setNewsPopoverOpen] = useState<boolean>(false);
@@ -671,6 +680,8 @@ export default function App() {
 
   function openSignInModal(redirectAfter = true, defaultTab: LoginTab = 'credentials') {
     setAuthError(null);
+    setShowResetForm(false);
+    setResetFeedback(null);
     setRedirectToLeaveOnSignIn(redirectAfter);
     setLoginTab(defaultTab);
     setSignInModalOpen(true);
@@ -720,6 +731,26 @@ export default function App() {
       );
     } finally {
       setSigningIn(false);
+    }
+  }
+
+  async function handlePasswordResetSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setSendingReset(true);
+    setResetFeedback(null);
+    try {
+      const target = await requestPasswordReset(resetIdentifier || loginUsername);
+      setResetFeedback({
+        type: 'ok',
+        text: `ส่งลิงก์สำหรับตั้งรหัสผ่านใหม่ไปยังอีเมล ${target} เรียบร้อยแล้ว กรุณาตรวจสอบกล่องจดหมายหรือสแปม`,
+      });
+    } catch (err) {
+      setResetFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถส่งคำขอรีเซ็ตรหัสผ่านได้',
+      });
+    } finally {
+      setSendingReset(false);
     }
   }
 
@@ -1052,60 +1083,129 @@ export default function App() {
                   )}
 
                   {loginTab === 'credentials' ? (
-                    <form
-                      onSubmit={(e) => handleCredentialsSignIn(e, true)}
-                      className="space-y-4"
-                    >
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                          ชื่อผู้ใช้งาน (Username) หรืออีเมล
-                        </label>
-                        <div className="relative">
-                          <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            required
-                            autoComplete="username"
-                            value={loginUsername}
-                            onChange={(e) => setLoginUsername(e.target.value)}
-                            placeholder="เช่น somchai.w หรือ email@hospital.go.th"
-                            className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-                          />
+                    showResetForm ? (
+                      <form onSubmit={handlePasswordResetSubmit} className="space-y-4">
+                        <div className="bg-violet-50/70 border border-violet-200/80 rounded-2xl p-4 text-xs text-slate-700 leading-relaxed">
+                          กรอก <strong>อีเมลที่ลงทะเบียนไว้</strong> หรือชื่อผู้ใช้งาน (Username) ระบบจะส่งลิงก์ตั้งรหัสผ่านใหม่ให้ทางอีเมล หรือแนะนำวิธีติดต่อ HR หากเป็นบัญชี Username ภายใน
                         </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                          รหัสผ่าน (Password)
-                        </label>
-                        <div className="relative">
-                          <Lock className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="password"
-                            required
-                            autoComplete="current-password"
-                            value={loginPassword}
-                            onChange={(e) => setLoginPassword(e.target.value)}
-                            placeholder="กรอกรหัสผ่านประจำตัว"
-                            className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-                          />
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            อีเมล หรือ Username
+                          </label>
+                          <div className="relative">
+                            <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              required
+                              value={resetIdentifier}
+                              onChange={(e) => setResetIdentifier(e.target.value)}
+                              placeholder="name@surinhospital.go.th หรือ username"
+                              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                            />
+                          </div>
                         </div>
-                      </div>
 
-                      <motion.button
-                        whileHover={{ y: -1 }}
-                        whileTap={{ scale: 0.98 }}
-                        type="submit"
-                        disabled={signingIn}
-                        className="w-full min-h-[48px] px-6 py-3 bg-gradient-to-r from-violet-900 via-purple-800 to-violet-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2 shadow-sm"
+                        {resetFeedback && (
+                          <p
+                            className={`text-xs rounded-xl p-3 border ${
+                              resetFeedback.type === 'ok'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-red-50 text-red-700 border-red-200'
+                            }`}
+                          >
+                            {resetFeedback.text}
+                          </p>
+                        )}
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowResetForm(false);
+                              setResetFeedback(null);
+                            }}
+                            className="min-h-[46px] px-4 py-2.5 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer"
+                          >
+                            กลับไปเข้าสู่ระบบ
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={sendingReset}
+                            className="flex-1 min-h-[46px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 cursor-pointer"
+                          >
+                            {sendingReset ? 'กำลังส่งคำขอ...' : 'ส่งลิงก์ตั้งรหัสผ่านใหม่'}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <form
+                        onSubmit={(e) => handleCredentialsSignIn(e, true)}
+                        className="space-y-4"
                       >
-                        <KeyRound className="w-4 h-4" />
-                        {signingIn ? 'กำลังตรวจสอบสิทธิ์...' : 'เข้าสู่ระบบด้วยชื่อผู้ใช้งาน'}
-                      </motion.button>
-                      <p className="text-[11px] text-slate-500 text-center leading-relaxed">
-                        ยังไม่มีชื่อผู้ใช้งาน? ติดต่อแอดมิน/HR เพื่อออก Username และรหัสผ่าน หรือเข้าสู่ระบบผ่านบัญชี Google แล้วกำหนด Username ได้ในหน้าข้อมูลส่วนตัว
-                      </p>
-                    </form>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            ชื่อผู้ใช้งาน (Username) หรืออีเมล
+                          </label>
+                          <div className="relative">
+                            <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              required
+                              autoComplete="username"
+                              value={loginUsername}
+                              onChange={(e) => setLoginUsername(e.target.value)}
+                              placeholder="เช่น somchai.w หรือ email@hospital.go.th"
+                              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label className="block text-xs font-semibold text-slate-700">
+                              รหัสผ่าน (Password)
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetIdentifier(loginUsername);
+                                setResetFeedback(null);
+                                setShowResetForm(true);
+                              }}
+                              className="text-xs font-semibold text-violet-800 hover:text-violet-950 hover:underline cursor-pointer"
+                            >
+                              ลืมรหัสผ่าน?
+                            </button>
+                          </div>
+                          <div className="relative">
+                            <Lock className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="password"
+                              required
+                              autoComplete="current-password"
+                              value={loginPassword}
+                              onChange={(e) => setLoginPassword(e.target.value)}
+                              placeholder="กรอกรหัสผ่านประจำตัว"
+                              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                            />
+                          </div>
+                        </div>
+
+                        <motion.button
+                          whileHover={{ y: -1 }}
+                          whileTap={{ scale: 0.98 }}
+                          type="submit"
+                          disabled={signingIn}
+                          className="w-full min-h-[48px] px-6 py-3 bg-gradient-to-r from-violet-900 via-purple-800 to-violet-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2 shadow-sm"
+                        >
+                          <KeyRound className="w-4 h-4" />
+                          {signingIn ? 'กำลังตรวจสอบสิทธิ์...' : 'เข้าสู่ระบบด้วยชื่อผู้ใช้งาน'}
+                        </motion.button>
+                        <p className="text-[11px] text-slate-500 text-center leading-relaxed">
+                          ยังไม่มีชื่อผู้ใช้งาน? ติดต่อแอดมิน/HR เพื่อออก Username และรหัสผ่าน หรือเข้าสู่ระบบผ่านบัญชี Google แล้วกำหนด Username ได้ในหน้าข้อมูลส่วนตัว
+                        </p>
+                      </form>
+                    )
                   ) : (
                     <div className="space-y-4">
                       <motion.button
@@ -1304,6 +1404,7 @@ export default function App() {
               >
                 ระบบจองวันลาออนไลน์
               </button>
+              <PWAInstallButton variant="compact" />
             </div>
           </div>
         </footer>
@@ -1428,55 +1529,124 @@ export default function App() {
                   )}
 
                   {loginTab === 'credentials' ? (
-                    <form
-                      onSubmit={(e) => handleCredentialsSignIn(e)}
-                      className="space-y-4"
-                    >
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                          ชื่อผู้ใช้งาน (Username) หรืออีเมล
-                        </label>
-                        <div className="relative">
-                          <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="text"
-                            required
-                            autoComplete="username"
-                            value={loginUsername}
-                            onChange={(e) => setLoginUsername(e.target.value)}
-                            placeholder="กรอก Username ที่ได้รับจากฝ่ายบุคคล"
-                            className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-                          />
+                    showResetForm ? (
+                      <form onSubmit={handlePasswordResetSubmit} className="space-y-4">
+                        <div className="bg-violet-50/70 border border-violet-200/80 rounded-xl p-3.5 text-xs text-slate-700 leading-relaxed">
+                          กรอกอีเมลที่ผูกกับบัญชี หรือ Username เพื่อส่งคำขอรีเซ็ตรหัสผ่าน
                         </div>
-                      </div>
-
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                          รหัสผ่าน (Password)
-                        </label>
-                        <div className="relative">
-                          <Lock className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="password"
-                            required
-                            autoComplete="current-password"
-                            value={loginPassword}
-                            onChange={(e) => setLoginPassword(e.target.value)}
-                            placeholder="กรอกรหัสผ่าน"
-                            className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-                          />
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            อีเมล หรือ Username
+                          </label>
+                          <div className="relative">
+                            <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              required
+                              value={resetIdentifier}
+                              onChange={(e) => setResetIdentifier(e.target.value)}
+                              placeholder="name@surinhospital.go.th หรือ username"
+                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                            />
+                          </div>
                         </div>
-                      </div>
 
-                      <button
-                        type="submit"
-                        disabled={signingIn}
-                        className="w-full min-h-[44px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2"
+                        {resetFeedback && (
+                          <p
+                            className={`text-xs rounded-xl p-3 border ${
+                              resetFeedback.type === 'ok'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : 'bg-red-50 text-red-700 border-red-200'
+                            }`}
+                          >
+                            {resetFeedback.text}
+                          </p>
+                        )}
+
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowResetForm(false);
+                              setResetFeedback(null);
+                            }}
+                            className="min-h-[44px] px-3.5 py-2 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer"
+                          >
+                            กลับเข้าสู่ระบบ
+                          </button>
+                          <button
+                            type="submit"
+                            disabled={sendingReset}
+                            className="flex-1 min-h-[44px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer"
+                          >
+                            {sendingReset ? 'กำลังส่งคำขอ...' : 'ส่งลิงก์รีเซ็ตรหัสผ่าน'}
+                          </button>
+                        </div>
+                      </form>
+                    ) : (
+                      <form
+                        onSubmit={(e) => handleCredentialsSignIn(e)}
+                        className="space-y-4"
                       >
-                        <KeyRound className="w-4 h-4" />
-                        {signingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}
-                      </button>
-                    </form>
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            ชื่อผู้ใช้งาน (Username) หรืออีเมล
+                          </label>
+                          <div className="relative">
+                            <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="text"
+                              required
+                              autoComplete="username"
+                              value={loginUsername}
+                              onChange={(e) => setLoginUsername(e.target.value)}
+                              placeholder="กรอก Username ที่ได้รับจากฝ่ายบุคคล"
+                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <div className="flex items-center justify-between mb-1.5">
+                            <label className="block text-xs font-semibold text-slate-700">
+                              รหัสผ่าน (Password)
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setResetIdentifier(loginUsername);
+                                setResetFeedback(null);
+                                setShowResetForm(true);
+                              }}
+                              className="text-xs font-semibold text-violet-800 hover:text-violet-950 hover:underline cursor-pointer"
+                            >
+                              ลืมรหัสผ่าน?
+                            </button>
+                          </div>
+                          <div className="relative">
+                            <Lock className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="password"
+                              required
+                              autoComplete="current-password"
+                              value={loginPassword}
+                              onChange={(e) => setLoginPassword(e.target.value)}
+                              placeholder="กรอกรหัสผ่าน"
+                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                            />
+                          </div>
+                        </div>
+
+                        <button
+                          type="submit"
+                          disabled={signingIn}
+                          className="w-full min-h-[44px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2"
+                        >
+                          <KeyRound className="w-4 h-4" />
+                          {signingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}
+                        </button>
+                      </form>
+                    )
                   ) : (
                     <div className="space-y-3">
                       <p className="text-xs text-slate-600 leading-relaxed">
@@ -1498,6 +1668,8 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        <OfflineIndicator />
       </div>
     </MotionConfig>
   );

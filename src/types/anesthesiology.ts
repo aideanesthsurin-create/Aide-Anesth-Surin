@@ -50,6 +50,12 @@ export const SCHEMA_LIMITS = {
   DATE_PATTERN: /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/,
 } as const;
 
+export const MAX_ALBUM_GALLERY_PHOTOS = 12;
+
+export function getAnnualCarryOverCap(serviceTenureYears?: number): number {
+  return (serviceTenureYears ?? 0) >= 10 ? 30 : 20;
+}
+
 export interface UserProfile {
   uid: string;
   username?: string;
@@ -58,6 +64,7 @@ export interface UserProfile {
   departmentGroup: DepartmentGroup;
   employmentType: EmploymentType;
   role: UserRole;
+  serviceTenureYears?: number;
   annualQuota: number;
   annualCarryOver: number;
   annualUsed: number;
@@ -65,6 +72,9 @@ export interface UserProfile {
   sickUsed: number;
   personalQuota: number;
   personalUsed: number;
+  trainingUsed?: number;
+  maternityUsed?: number;
+  ordinationUsed?: number;
   authorizedReviewerUids: string[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -178,6 +188,7 @@ export interface ActivityAlbumItem {
   eventDate: string;
   description: string;
   imageUrl: string;
+  galleryImages?: string[];
   photographer: string;
   isPinned: boolean;
   isPublished: boolean;

@@ -60,6 +60,7 @@ import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   ITA_CATEGORY_LABELS,
   ITA_STATUS_LABELS,
+  MAX_ALBUM_GALLERY_PHOTOS,
   SCHEMA_LIMITS,
   type ActivityAlbumItem,
   type ActivityCategory,
@@ -193,11 +194,14 @@ export function PortalPages({
   const [albPhotographer, setAlbPhotographer] = useState<string>('');
   const [albDesc, setAlbDesc] = useState<string>('');
   const [albImageUrl, setAlbImageUrl] = useState<string>('');
+  const [albGalleryUrls, setAlbGalleryUrls] = useState<string[]>([]);
+  const [albExtraUrlInput, setAlbExtraUrlInput] = useState<string>('');
   const [albPinned, setAlbPinned] = useState<boolean>(false);
   const [albUploading, setAlbUploading] = useState<boolean>(false);
   const [albSaving, setAlbSaving] = useState<boolean>(false);
   const [albNotice, setAlbNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [lightboxPhotoIndex, setLightboxPhotoIndex] = useState<number>(0);
 
   const estResult = useMemo(
     () => calculateWorkingDaysWithHolidays(estStart, estEnd, DEFAULT_THAI_HOLIDAYS, false),
@@ -267,26 +271,50 @@ export function PortalPages({
 
   const breakingHeadline = combinedAnnouncements[0] || null;
 
+  function getAlbumPhotos(album: ActivityAlbumItem | null): string[] {
+    if (!album) return [];
+    return Array.from(
+      new Set([album.imageUrl, ...(album.galleryImages || [])].filter(Boolean))
+    );
+  }
+
+  function openAlbumLightbox(index: number) {
+    setLightboxIndex(index);
+    setLightboxPhotoIndex(0);
+  }
+
   useEffect(() => {
     if (lightboxIndex === null) return;
+    const activeAlbum = filteredAlbums[lightboxIndex] || null;
+    const photos = getAlbumPhotos(activeAlbum);
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         setLightboxIndex(null);
       } else if (e.key === 'ArrowRight') {
-        setLightboxIndex((prev) =>
-          prev === null ? null : (prev + 1) % Math.max(1, filteredAlbums.length)
-        );
+        if (photos.length > 1) {
+          setLightboxPhotoIndex((prev) => (prev + 1) % photos.length);
+        } else {
+          setLightboxIndex((prev) =>
+            prev === null ? null : (prev + 1) % Math.max(1, filteredAlbums.length)
+          );
+          setLightboxPhotoIndex(0);
+        }
       } else if (e.key === 'ArrowLeft') {
-        setLightboxIndex((prev) =>
-          prev === null
-            ? null
-            : (prev - 1 + Math.max(1, filteredAlbums.length)) % Math.max(1, filteredAlbums.length)
-        );
+        if (photos.length > 1) {
+          setLightboxPhotoIndex((prev) => (prev - 1 + photos.length) % photos.length);
+        } else {
+          setLightboxIndex((prev) =>
+            prev === null
+              ? null
+              : (prev - 1 + Math.max(1, filteredAlbums.length)) % Math.max(1, filteredAlbums.length)
+          );
+          setLightboxPhotoIndex(0);
+        }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [lightboxIndex, filteredAlbums.length]);
+  }, [lightboxIndex, filteredAlbums]);
 
   async function handleSubmitItaFeedback(e: React.FormEvent) {
     e.preventDefault();
@@ -471,6 +499,8 @@ export function PortalPages({
     setAlbPhotographer(currentUser?.displayName || '');
     setAlbDesc('');
     setAlbImageUrl('');
+    setAlbGalleryUrls([]);
+    setAlbExtraUrlInput('');
     setAlbPinned(false);
   }
 
@@ -482,20 +512,41 @@ export function PortalPages({
     setAlbPhotographer(item.photographer);
     setAlbDesc(item.description);
     setAlbImageUrl(item.imageUrl);
+    setAlbGalleryUrls(getAlbumPhotos(item));
+    setAlbExtraUrlInput('');
     setAlbPinned(item.isPinned);
     setShowAlbumStudio(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
   async function handleAlbumImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
     setAlbUploading(true);
     setAlbNotice(null);
     try {
-      const res = await uploadPublicMediaImage(file);
-      setAlbImageUrl(res.url);
-      setAlbNotice({ type: 'ok', text: `อัปโหลดภาพกิจกรรม "${res.name}" สำเร็จ` });
+      const uploadedUrls: string[] = [];
+      for (const file of files.slice(0, MAX_ALBUM_GALLERY_PHOTOS)) {
+        const res = await uploadPublicMediaImage(file);
+        uploadedUrls.push(res.url);
+      }
+      setAlbGalleryUrls((prev) => {
+        const merged = Array.from(new Set([...prev, ...uploadedUrls])).slice(
+          0,
+          MAX_ALBUM_GALLERY_PHOTOS
+        );
+        if (!albImageUrl && merged[0]) {
+          setAlbImageUrl(merged[0]);
+        }
+        return merged;
+      });
+      if (!albImageUrl && uploadedUrls[0]) {
+        setAlbImageUrl(uploadedUrls[0]);
+      }
+      setAlbNotice({
+        type: 'ok',
+        text: `อัปโหลดภาพกิจกรรมสำเร็จ ${uploadedUrls.length} ภาพ`,
+      });
     } catch (err) {
       setAlbNotice({
         type: 'err',
@@ -507,13 +558,30 @@ export function PortalPages({
     }
   }
 
+  function handleAddExtraAlbumUrl() {
+    const cleaned = albExtraUrlInput.trim();
+    if (!cleaned) return;
+    setAlbGalleryUrls((prev) =>
+      Array.from(new Set([...prev, cleaned])).slice(0, MAX_ALBUM_GALLERY_PHOTOS)
+    );
+    if (!albImageUrl) {
+      setAlbImageUrl(cleaned);
+    }
+    setAlbExtraUrlInput('');
+  }
+
   async function handleSaveAlbum(e: React.FormEvent) {
     e.preventDefault();
     if (!currentUser || !canManageContent) return;
-    if (!albTitle.trim() || !albImageUrl.trim()) {
-      setAlbNotice({ type: 'err', text: 'กรุณากรอกชื่อกิจกรรมและอัปโหลดหรือระบุลิงก์รูปภาพ' });
+    const primaryCover = albImageUrl.trim() || albGalleryUrls[0] || '';
+    if (!albTitle.trim() || !primaryCover) {
+      setAlbNotice({ type: 'err', text: 'กรุณากรอกชื่อกิจกรรมและอัปโหลดหรือระบุลิงก์รูปภาพอย่างน้อย 1 ภาพ' });
       return;
     }
+    const mergedGallery = Array.from(new Set([primaryCover, ...albGalleryUrls])).slice(
+      0,
+      MAX_ALBUM_GALLERY_PHOTOS
+    );
     setAlbSaving(true);
     setAlbNotice(null);
     try {
@@ -523,7 +591,8 @@ export function PortalPages({
           category: albCategory,
           eventDate: albDate,
           description: albDesc,
-          imageUrl: albImageUrl,
+          imageUrl: primaryCover,
+          galleryImages: mergedGallery,
           photographer: albPhotographer,
           isPinned: albPinned,
           isPublished: true,
@@ -535,7 +604,8 @@ export function PortalPages({
           category: albCategory,
           eventDate: albDate,
           description: albDesc,
-          imageUrl: albImageUrl,
+          imageUrl: primaryCover,
+          galleryImages: mergedGallery,
           photographer: albPhotographer || currentUser.displayName,
           isPinned: albPinned,
           isPublished: true,
@@ -543,7 +613,9 @@ export function PortalPages({
       }
       setAlbNotice({
         type: 'ok',
-        text: editingAlbum ? 'แก้ไขอัลบั้มภาพกิจกรรมเรียบร้อยแล้ว' : 'เพิ่มภาพกิจกรรมใหม่ขึ้นอัลบั้มเรียบร้อยแล้ว',
+        text: editingAlbum
+          ? `แก้ไขอัลบั้มภาพกิจกรรม (${mergedGallery.length} ภาพ) เรียบร้อยแล้ว`
+          : `เพิ่มอัลบั้มภาพกิจกรรมใหม่ (${mergedGallery.length} ภาพ) เรียบร้อยแล้ว`,
       });
       resetAlbumForm();
       setShowAlbumStudio(false);
@@ -1554,44 +1626,92 @@ export function PortalPages({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
-                  <div className="md:col-span-8 space-y-2">
-                    <label className="block text-xs font-semibold text-slate-700">
-                      อัปโหลดรูปภาพกิจกรรม (PNG, JPG, WEBP สูงสุด 3 MB) หรือระบุ URL
-                    </label>
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <label className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-violet-50 border border-violet-300 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap shrink-0">
-                        <Upload className="w-4 h-4" />
-                        {albUploading ? 'กำลังอัปโหลด...' : 'เลือกไฟล์รูปภาพ'}
-                        <input
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          disabled={albUploading}
-                          onChange={handleAlbumImageUpload}
-                          className="hidden"
-                        />
-                      </label>
+                <div className="space-y-3">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    อัปโหลดภาพกิจกรรม (เลือกได้หลายภาพพร้อมกัน สูงสุด {MAX_ALBUM_GALLERY_PHOTOS} ภาพต่ออัลบั้ม)
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <label className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-violet-50 border border-violet-300 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap shrink-0">
+                      <Upload className="w-4 h-4" />
+                      {albUploading ? 'กำลังอัปโหลด...' : 'เลือกหลายรูปภาพ'}
                       <input
-                        type="text"
-                        required
-                        maxLength={SCHEMA_LIMITS.ATTACHMENT_URL_MAX}
-                        value={albImageUrl}
-                        onChange={(e) => setAlbImageUrl(e.target.value)}
-                        placeholder="/media/... หรือ URL รูปภาพ"
-                        className="flex-1 min-h-[42px] px-3 py-2 border border-violet-200 rounded-xl text-xs bg-white font-mono"
+                        type="file"
+                        multiple
+                        accept="image/png,image/jpeg,image/webp"
+                        disabled={albUploading}
+                        onChange={handleAlbumImageUpload}
+                        className="hidden"
                       />
-                    </div>
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={SCHEMA_LIMITS.ATTACHMENT_URL_MAX}
+                      value={albExtraUrlInput}
+                      onChange={(e) => setAlbExtraUrlInput(e.target.value)}
+                      placeholder="หรือวาง URL รูปภาพแล้วกดเพิ่มเข้าชุดภาพ"
+                      className="flex-1 min-h-[42px] px-3 py-2 border border-violet-200 rounded-xl text-xs bg-white font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddExtraAlbumUrl}
+                      className="min-h-[42px] px-4 py-2 bg-violet-100 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-200 cursor-pointer whitespace-nowrap"
+                    >
+                      + เพิ่มลิงก์ภาพ
+                    </button>
                   </div>
-                  {albImageUrl && (
-                    <div className="md:col-span-4 h-24 rounded-xl overflow-hidden border border-violet-200">
-                      <ResilientImage
-                        src={albImageUrl}
-                        alt="ตัวอย่างภาพกิจกรรม"
-                        fallbackTitle="ตัวอย่างภาพ"
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
-                  )}
+
+                  {(() => {
+                    const previewList = Array.from(
+                      new Set([albImageUrl, ...albGalleryUrls].filter(Boolean))
+                    );
+                    if (previewList.length === 0) return null;
+                    return (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3 pt-1">
+                        {previewList.map((url, idx) => {
+                          const isCover = url === albImageUrl || (idx === 0 && !albImageUrl);
+                          return (
+                            <div
+                              key={`${url}_${idx}`}
+                              className={`relative rounded-xl overflow-hidden border ${
+                                isCover ? 'border-violet-700 ring-2 ring-violet-400/40' : 'border-violet-200'
+                              }`}
+                            >
+                              <ResilientImage
+                                src={url}
+                                alt={`ภาพที่ ${idx + 1}`}
+                                fallbackTitle={`ภาพ ${idx + 1}`}
+                                className="w-full h-20 object-cover"
+                              />
+                              <div className="p-1.5 bg-white flex items-center justify-between gap-1 text-[10px]">
+                                <button
+                                  type="button"
+                                  onClick={() => setAlbImageUrl(url)}
+                                  className={`font-semibold cursor-pointer ${
+                                    isCover ? 'text-violet-900' : 'text-slate-600 hover:text-violet-900'
+                                  }`}
+                                >
+                                  {isCover ? 'ภาพปก' : 'ตั้งเป็นปก'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = previewList.filter((u) => u !== url);
+                                    setAlbGalleryUrls(next);
+                                    if (albImageUrl === url) {
+                                      setAlbImageUrl(next[0] || '');
+                                    }
+                                  }}
+                                  className="text-red-600 hover:underline cursor-pointer"
+                                >
+                                  ลบ
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div>
@@ -1677,6 +1797,7 @@ export function PortalPages({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredAlbums.map((album, index) => {
               const isLiveFirestoreAlbum = liveAlbums.some((a) => a.albumId === album.albumId);
+              const photoCount = getAlbumPhotos(album).length;
               return (
                 <motion.article
                   key={album.albumId}
@@ -1687,7 +1808,7 @@ export function PortalPages({
                   <div>
                     <button
                       type="button"
-                      onClick={() => setLightboxIndex(index)}
+                      onClick={() => openAlbumLightbox(index)}
                       className="w-full h-52 bg-violet-950 relative overflow-hidden group block text-left cursor-pointer"
                     >
                       <ResilientImage
@@ -1697,11 +1818,12 @@ export function PortalPages({
                         className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
                       />
                       <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/75 via-transparent to-transparent pointer-events-none" />
-                      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
-                        <span className="px-2.5 py-1 rounded-md bg-violet-900/90 text-violet-100 text-[11px] font-semibold">
+                      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2 text-[11px] text-white">
+                        <span className="font-semibold text-violet-100">
                           {ACTIVITY_CATEGORY_LABELS[album.category]}
+                          {photoCount > 1 ? ` · ${photoCount} ภาพ` : ''}
                         </span>
-                        <span className="px-2.5 py-1 rounded-md bg-black/50 text-white text-[11px] font-mono-nums">
+                        <span className="font-mono-nums text-violet-100">
                           {album.eventDate}
                         </span>
                       </div>
@@ -1715,7 +1837,7 @@ export function PortalPages({
                         )}
                       </div>
                       <h3
-                        onClick={() => setLightboxIndex(index)}
+                        onClick={() => openAlbumLightbox(index)}
                         className="text-base font-bold text-slate-900 hover:text-violet-900 cursor-pointer leading-snug"
                       >
                         {album.title}
@@ -1729,10 +1851,10 @@ export function PortalPages({
                   <div className="px-5 pb-4 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
                     <button
                       type="button"
-                      onClick={() => setLightboxIndex(index)}
+                      onClick={() => openAlbumLightbox(index)}
                       className="text-violet-900 font-semibold hover:underline cursor-pointer"
                     >
-                      ขยายชมภาพเต็ม
+                      ขยายชมอัลบั้ม ({photoCount} ภาพ)
                     </button>
                     {canManageContent && isLiveFirestoreAlbum && (
                       <div className="flex items-center gap-1.5">
@@ -1761,86 +1883,126 @@ export function PortalPages({
           </div>
         </section>
 
-        {/* Full-Screen Interactive Lightbox Modal */}
+        {/* Multi-Photo Full-Screen Interactive Lightbox Modal */}
         <AnimatePresence>
-          {currentLightboxItem && lightboxIndex !== null && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={() => setLightboxIndex(null)}
-              className="fixed inset-0 z-50 bg-[#0d061b]/92 backdrop-blur-md flex items-center justify-center p-4 sm:p-6"
-            >
+          {currentLightboxItem && lightboxIndex !== null && (() => {
+            const albumPhotos = getAlbumPhotos(currentLightboxItem);
+            const activePhotoUrl = albumPhotos[lightboxPhotoIndex] || currentLightboxItem.imageUrl;
+            return (
               <motion.div
-                initial={{ opacity: 0, scale: 0.96 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.96 }}
-                onClick={(e) => e.stopPropagation()}
-                className="relative max-w-4xl w-full bg-[#1a0e35] border border-violet-400/30 rounded-3xl overflow-hidden text-white shadow-2xl"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                onClick={() => setLightboxIndex(null)}
+                className="fixed inset-0 z-50 bg-[#0d061b]/92 backdrop-blur-md flex items-center justify-center p-4 sm:p-6"
               >
-                <div className="relative bg-black/50 max-h-[65vh] flex items-center justify-center overflow-hidden">
-                  <ResilientImage
-                    src={currentLightboxItem.imageUrl}
-                    alt={currentLightboxItem.title}
-                    fallbackTitle={currentLightboxItem.title}
-                    className="w-full max-h-[65vh] object-contain"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setLightboxIndex(null)}
-                    className="absolute top-3 right-3 p-2.5 bg-black/60 hover:bg-black/80 text-white rounded-xl cursor-pointer"
-                    aria-label="ปิดหน้าต่าง"
-                  >
-                    <X className="w-5 h-5" />
-                  </button>
-                  {filteredAlbums.length > 1 && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setLightboxIndex(
-                            (lightboxIndex - 1 + filteredAlbums.length) % filteredAlbums.length
-                          )
-                        }
-                        className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 bg-black/60 hover:bg-violet-900/90 text-white rounded-xl cursor-pointer"
-                        aria-label="ภาพก่อนหน้า"
-                      >
-                        <ChevronLeft className="w-5 h-5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setLightboxIndex((lightboxIndex + 1) % filteredAlbums.length)
-                        }
-                        className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 bg-black/60 hover:bg-violet-900/90 text-white rounded-xl cursor-pointer"
-                        aria-label="ภาพถัดไป"
-                      >
-                        <ChevronRight className="w-5 h-5" />
-                      </button>
-                    </>
-                  )}
-                </div>
-
-                <div className="p-6 space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fuchsia-200">
-                    <span className="font-semibold">
-                      {ACTIVITY_CATEGORY_LABELS[currentLightboxItem.category]} ·{' '}
-                      {currentLightboxItem.photographer || currentLightboxItem.authorName}
-                    </span>
-                    <span className="font-mono-nums">
-                      {currentLightboxItem.eventDate} ({lightboxIndex + 1}/{filteredAlbums.length})
-                    </span>
+                <motion.div
+                  initial={{ opacity: 0, scale: 0.96 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.96 }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="relative max-w-4xl w-full bg-[#1a0e35] border border-violet-400/30 rounded-3xl overflow-hidden text-white shadow-2xl"
+                >
+                  <div className="relative bg-black/60 max-h-[58vh] min-h-[260px] flex items-center justify-center overflow-hidden">
+                    <ResilientImage
+                      src={activePhotoUrl}
+                      alt={`${currentLightboxItem.title} (${lightboxPhotoIndex + 1})`}
+                      fallbackTitle={currentLightboxItem.title}
+                      className="w-full max-h-[58vh] object-contain"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setLightboxIndex(null)}
+                      className="absolute top-3 right-3 p-2.5 bg-black/60 hover:bg-black/80 text-white rounded-xl cursor-pointer"
+                      aria-label="ปิดหน้าต่าง"
+                    >
+                      <X className="w-5 h-5" />
+                    </button>
+                    {(albumPhotos.length > 1 || filteredAlbums.length > 1) && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (albumPhotos.length > 1) {
+                              setLightboxPhotoIndex(
+                                (lightboxPhotoIndex - 1 + albumPhotos.length) % albumPhotos.length
+                              );
+                            } else {
+                              setLightboxIndex(
+                                (lightboxIndex - 1 + filteredAlbums.length) % filteredAlbums.length
+                              );
+                              setLightboxPhotoIndex(0);
+                            }
+                          }}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 bg-black/60 hover:bg-violet-900/90 text-white rounded-xl cursor-pointer"
+                          aria-label="ภาพก่อนหน้า"
+                        >
+                          <ChevronLeft className="w-5 h-5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (albumPhotos.length > 1) {
+                              setLightboxPhotoIndex((lightboxPhotoIndex + 1) % albumPhotos.length);
+                            } else {
+                              setLightboxIndex((lightboxIndex + 1) % filteredAlbums.length);
+                              setLightboxPhotoIndex(0);
+                            }
+                          }}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 bg-black/60 hover:bg-violet-900/90 text-white rounded-xl cursor-pointer"
+                          aria-label="ภาพถัดไป"
+                        >
+                          <ChevronRight className="w-5 h-5" />
+                        </button>
+                      </>
+                    )}
                   </div>
-                  <h3 className="text-lg sm:text-xl font-bold text-white">
-                    {currentLightboxItem.title}
-                  </h3>
-                  <p className="text-sm text-violet-100/85 leading-relaxed">
-                    {currentLightboxItem.description}
-                  </p>
-                </div>
+
+                  {albumPhotos.length > 1 && (
+                    <div className="px-6 pt-3 pb-1 bg-[#140a2b] flex items-center gap-2 overflow-x-auto">
+                      {albumPhotos.map((photoUrl, pIdx) => (
+                        <button
+                          key={`${photoUrl}_${pIdx}`}
+                          type="button"
+                          onClick={() => setLightboxPhotoIndex(pIdx)}
+                          className={`relative w-16 h-11 rounded-lg overflow-hidden shrink-0 border transition-all cursor-pointer ${
+                            pIdx === lightboxPhotoIndex
+                              ? 'border-fuchsia-400 ring-2 ring-fuchsia-400/50 opacity-100'
+                              : 'border-white/15 opacity-60 hover:opacity-100'
+                          }`}
+                        >
+                          <ResilientImage
+                            src={photoUrl}
+                            alt={`ภาพย่อย ${pIdx + 1}`}
+                            fallbackTitle={`${pIdx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="p-6 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fuchsia-200">
+                      <span className="font-semibold">
+                        {ACTIVITY_CATEGORY_LABELS[currentLightboxItem.category]} ·{' '}
+                        {currentLightboxItem.photographer || currentLightboxItem.authorName}
+                      </span>
+                      <span className="font-mono-nums">
+                        {currentLightboxItem.eventDate} · ภาพที่ {lightboxPhotoIndex + 1}/{albumPhotos.length} (อัลบั้ม {lightboxIndex + 1}/{filteredAlbums.length})
+                      </span>
+                    </div>
+                    <h3 className="text-lg sm:text-xl font-bold text-white">
+                      {currentLightboxItem.title}
+                    </h3>
+                    <p className="text-sm text-violet-100/85 leading-relaxed">
+                      {currentLightboxItem.description}
+                    </p>
+                  </div>
+                </motion.div>
               </motion.div>
-            </motion.div>
-          )}
+            );
+          })()}
         </AnimatePresence>
       </div>
     );

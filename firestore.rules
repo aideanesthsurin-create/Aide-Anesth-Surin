@@ -104,8 +104,9 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'uid', 'username', 'displayName', 'position', 'departmentGroup', 'employmentType',
-          'role', 'annualQuota', 'annualCarryOver', 'annualUsed',
+          'role', 'serviceTenureYears', 'annualQuota', 'annualCarryOver', 'annualUsed',
           'sickQuota', 'sickUsed', 'personalQuota', 'personalUsed',
+          'trainingUsed', 'maternityUsed', 'ordinationUsed',
           'authorizedReviewerUids', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) && data.uid == userId &&
@@ -115,6 +116,7 @@ service cloud.firestore {
         data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
         data.employmentType in ['civil_servant', 'government_employee', 'ministry_staff'] &&
         data.role in ['staff', 'supervisor', 'hr', 'admin'] &&
+        (!('serviceTenureYears' in data) || (data.serviceTenureYears is number && data.serviceTenureYears >= 0 && data.serviceTenureYears <= 50)) &&
         data.annualQuota is number && data.annualQuota >= 0 && data.annualQuota <= 60 &&
         data.annualCarryOver is number && data.annualCarryOver >= 0 && data.annualCarryOver <= 60 &&
         data.annualUsed is number && data.annualUsed >= 0 && data.annualUsed <= 120 &&
@@ -122,6 +124,9 @@ service cloud.firestore {
         data.sickUsed is number && data.sickUsed >= 0 && data.sickUsed <= 120 &&
         data.personalQuota is number && data.personalQuota >= 0 && data.personalQuota <= 60 &&
         data.personalUsed is number && data.personalUsed >= 0 && data.personalUsed <= 60 &&
+        (!('trainingUsed' in data) || (data.trainingUsed is number && data.trainingUsed >= 0 && data.trainingUsed <= 365)) &&
+        (!('maternityUsed' in data) || (data.maternityUsed is number && data.maternityUsed >= 0 && data.maternityUsed <= 180)) &&
+        (!('ordinationUsed' in data) || (data.ordinationUsed is number && data.ordinationUsed >= 0 && data.ordinationUsed <= 120)) &&
         isValidReviewerUidList(data.authorizedReviewerUids) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -280,7 +285,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'albumId', 'title', 'category', 'eventDate', 'description',
-          'imageUrl', 'photographer', 'isPinned', 'isPublished',
+          'imageUrl', 'galleryImages', 'photographer', 'isPinned', 'isPublished',
           'authorUid', 'authorName', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.albumId) && data.albumId == albumId &&
@@ -289,6 +294,7 @@ service cloud.firestore {
         isValidDateId(data.eventDate) &&
         data.description is string && data.description.size() >= 1 && data.description.size() <= 800 &&
         data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 300 &&
+        (!('galleryImages' in data) || (data.galleryImages is list && data.galleryImages.size() <= 12 && (data.galleryImages.size() == 0 || (data.galleryImages[0] is string && data.galleryImages[0].size() <= 300)))) &&
         data.photographer is string && data.photographer.size() <= 120 &&
         data.isPinned is bool &&
         data.isPublished is bool &&
@@ -525,22 +531,24 @@ service cloud.firestore {
           (
             request.auth.uid == userId &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'username', 'displayName', 'position', 'departmentGroup', 'employmentType', 'updatedAt'
+              'username', 'displayName', 'position', 'departmentGroup', 'employmentType', 'serviceTenureYears', 'updatedAt'
             ])
           ) ||
           (
             isHrOrAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'username', 'displayName', 'position', 'departmentGroup', 'employmentType',
-              'role', 'annualQuota', 'annualCarryOver', 'annualUsed',
+              'role', 'serviceTenureYears', 'annualQuota', 'annualCarryOver', 'annualUsed',
               'sickQuota', 'sickUsed', 'personalQuota', 'personalUsed',
+              'trainingUsed', 'maternityUsed', 'ordinationUsed',
               'authorizedReviewerUids', 'updatedAt'
             ])
           ) ||
           (
             isSupervisorOrHr() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'annualUsed', 'sickUsed', 'personalUsed', 'updatedAt'
+              'annualUsed', 'sickUsed', 'personalUsed',
+              'trainingUsed', 'maternityUsed', 'ordinationUsed', 'updatedAt'
             ])
           )
         );
@@ -765,7 +773,7 @@ service cloud.firestore {
         (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'title', 'category', 'eventDate', 'description', 'imageUrl',
+            'title', 'category', 'eventDate', 'description', 'imageUrl', 'galleryImages',
             'photographer', 'isPinned', 'isPublished', 'updatedAt'
           ])
         );

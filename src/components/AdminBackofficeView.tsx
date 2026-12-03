@@ -70,10 +70,12 @@ import {
   DAY_PORTION_LABELS,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  getAnnualCarryOverCap,
   ITA_CATEGORY_LABELS,
   ITA_STATUS_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
+  MAX_ALBUM_GALLERY_PHOTOS,
   ROLE_LABELS,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
@@ -179,6 +181,7 @@ export function AdminBackofficeView({
     departmentGroup: 'nurse_anesthetist' as DepartmentGroup,
     employmentType: 'civil_servant' as EmploymentType,
     role: 'staff' as UserRole,
+    serviceTenureYears: 5,
     annualQuota: 10,
     annualCarryOver: 5,
     annualUsed: 0,
@@ -200,6 +203,7 @@ export function AdminBackofficeView({
     departmentGroup: 'nurse_anesthetist' as DepartmentGroup,
     employmentType: 'civil_servant' as EmploymentType,
     role: 'staff' as UserRole,
+    serviceTenureYears: 5,
     annualQuota: 10,
     annualCarryOver: 0,
     annualUsed: 0,
@@ -207,6 +211,9 @@ export function AdminBackofficeView({
     sickUsed: 0,
     personalQuota: 45,
     personalUsed: 0,
+    trainingUsed: 0,
+    maternityUsed: 0,
+    ordinationUsed: 0,
     email: '',
     phone: '',
     lineUserId: '',
@@ -279,6 +286,7 @@ export function AdminBackofficeView({
     eventDate: todayIso,
     description: '',
     imageUrl: '',
+    galleryImages: [] as string[],
     photographer: '',
     isPinned: false,
     isPublished: true,
@@ -295,6 +303,7 @@ export function AdminBackofficeView({
   const [savingHolidays, setSavingHolidays] = useState(false);
   const [syncingCounts, setSyncingCounts] = useState(false);
   const [rolloverCap, setRolloverCap] = useState(20);
+  const [useSeniorityCap, setUseSeniorityCap] = useState(true);
   const [confirmRollover, setConfirmRollover] = useState(false);
   const [runningRollover, setRunningRollover] = useState(false);
 
@@ -406,6 +415,7 @@ export function AdminBackofficeView({
         departmentGroup: 'nurse_anesthetist',
         employmentType: 'civil_servant',
         role: 'staff',
+        serviceTenureYears: 5,
         annualQuota: 10,
         annualCarryOver: 5,
         annualUsed: 0,
@@ -435,6 +445,7 @@ export function AdminBackofficeView({
       departmentGroup: user.departmentGroup,
       employmentType: user.employmentType,
       role: user.role,
+      serviceTenureYears: user.serviceTenureYears ?? 5,
       annualQuota: user.annualQuota,
       annualCarryOver: user.annualCarryOver,
       annualUsed: user.annualUsed,
@@ -442,6 +453,9 @@ export function AdminBackofficeView({
       sickUsed: user.sickUsed,
       personalQuota: user.personalQuota,
       personalUsed: user.personalUsed,
+      trainingUsed: user.trainingUsed ?? 0,
+      maternityUsed: user.maternityUsed ?? 0,
+      ordinationUsed: user.ordinationUsed ?? 0,
       email: '',
       phone: '',
       lineUserId: '',
@@ -483,6 +497,7 @@ export function AdminBackofficeView({
           departmentGroup: editStaffForm.departmentGroup,
           employmentType: editStaffForm.employmentType,
           role: editStaffForm.role,
+          serviceTenureYears: editStaffForm.serviceTenureYears,
           annualQuota: editStaffForm.annualQuota,
           annualCarryOver: editStaffForm.annualCarryOver,
           annualUsed: editStaffForm.annualUsed,
@@ -490,6 +505,9 @@ export function AdminBackofficeView({
           sickUsed: editStaffForm.sickUsed,
           personalQuota: editStaffForm.personalQuota,
           personalUsed: editStaffForm.personalUsed,
+          trainingUsed: editStaffForm.trainingUsed,
+          maternityUsed: editStaffForm.maternityUsed,
+          ordinationUsed: editStaffForm.ordinationUsed,
         },
         contactUpdates: {
           email: editStaffForm.email,
@@ -763,6 +781,7 @@ export function AdminBackofficeView({
       eventDate: todayIso,
       description: '',
       imageUrl: '',
+      galleryImages: [],
       photographer: currentUser.displayName,
       isPinned: false,
       isPublished: true,
@@ -772,12 +791,16 @@ export function AdminBackofficeView({
 
   function openEditAlbum(album: ActivityAlbumItem) {
     setEditingAlbum(album);
+    const mergedGallery = Array.from(
+      new Set([album.imageUrl, ...(album.galleryImages || [])].filter(Boolean))
+    );
     setAlbumForm({
       title: album.title,
       category: album.category,
       eventDate: album.eventDate,
       description: album.description,
       imageUrl: album.imageUrl,
+      galleryImages: mergedGallery,
       photographer: album.photographer,
       isPinned: album.isPinned,
       isPublished: album.isPublished,
@@ -786,13 +809,31 @@ export function AdminBackofficeView({
   }
 
   async function handleAdminAlbumImgUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
     setUploadingAlbumImg(true);
     try {
-      const res = await uploadPublicMediaImage(file);
-      setAlbumForm((p) => ({ ...p, imageUrl: res.url }));
-      setFeedback({ type: 'ok', text: `อัปโหลดภาพกิจกรรม "${res.name}" สำเร็จ` });
+      const remainingSlots = Math.max(0, MAX_ALBUM_GALLERY_PHOTOS - albumForm.galleryImages.length);
+      const batch = files.slice(0, Math.max(1, remainingSlots));
+      const uploadedUrls: string[] = [];
+      for (const file of batch) {
+        const res = await uploadPublicMediaImage(file);
+        uploadedUrls.push(res.url);
+      }
+      setAlbumForm((p) => {
+        const nextGallery = Array.from(
+          new Set([...p.galleryImages, ...uploadedUrls])
+        ).slice(0, MAX_ALBUM_GALLERY_PHOTOS);
+        return {
+          ...p,
+          imageUrl: p.imageUrl || uploadedUrls[0] || '',
+          galleryImages: nextGallery,
+        };
+      });
+      setFeedback({
+        type: 'ok',
+        text: `อัปโหลดภาพกิจกรรม ${uploadedUrls.length} ภาพสำเร็จ`,
+      });
     } catch (err) {
       setFeedback({
         type: 'err',
@@ -806,17 +847,27 @@ export function AdminBackofficeView({
 
   async function handleSaveAlbum(e: React.FormEvent) {
     e.preventDefault();
-    if (!albumForm.title.trim() || !albumForm.imageUrl.trim()) return;
+    const coverUrl = albumForm.imageUrl.trim() || albumForm.galleryImages[0] || '';
+    if (!albumForm.title.trim() || !coverUrl) return;
     setSavingAlbum(true);
     setFeedback(null);
+    const mergedGallery = Array.from(
+      new Set([coverUrl, ...albumForm.galleryImages].filter(Boolean))
+    ).slice(0, MAX_ALBUM_GALLERY_PHOTOS);
     try {
       if (editingAlbum) {
-        await updateActivityAlbum(editingAlbum, albumForm);
+        await updateActivityAlbum(editingAlbum, {
+          ...albumForm,
+          imageUrl: coverUrl,
+          galleryImages: mergedGallery,
+        });
         setFeedback({ type: 'ok', text: `แก้ไขอัลบั้ม "${albumForm.title}" เรียบร้อยแล้ว` });
       } else {
         await createActivityAlbum({
           author: currentUser,
           ...albumForm,
+          imageUrl: coverUrl,
+          galleryImages: mergedGallery,
         });
         setFeedback({ type: 'ok', text: `เพิ่มภาพกิจกรรม "${albumForm.title}" เรียบร้อยแล้ว` });
       }
@@ -1027,6 +1078,7 @@ export function AdminBackofficeView({
       const res = await runFiscalYearEndRollover({
         allUsers,
         maxCarryOverCap: rolloverCap,
+        useSeniorityCap,
         actor: currentUser,
       });
       setConfirmRollover(false);
@@ -2086,45 +2138,60 @@ export function AdminBackofficeView({
                   </p>
                 </div>
               </div>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <label className="text-xs font-medium text-slate-700">เพดานสะสม (วัน):</label>
+              <div className="space-y-3">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
                   <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={rolloverCap}
-                    onChange={(e) => setRolloverCap(Number(e.target.value))}
-                    className="w-20 min-h-[38px] px-2.5 py-1 border border-slate-200 rounded-xl text-sm font-mono-nums text-right"
+                    type="checkbox"
+                    checked={useSeniorityCap}
+                    onChange={(e) => setUseSeniorityCap(e.target.checked)}
+                    className="w-4 h-4 accent-violet-900"
                   />
-                </div>
-                {!confirmRollover ? (
-                  <button
-                    type="button"
-                    onClick={() => setConfirmRollover(true)}
-                    className="min-h-[40px] px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 cursor-pointer"
-                  >
-                    เตรียมยกยอดปีงบประมาณใหม่
-                  </button>
-                ) : (
+                  <span>
+                    คำนวณเพดานสะสมตามอายุราชการอัตโนมัติ (&lt; 10 ปี รวมไม่เกิน 20 วัน / ≥ 10 ปี รวมไม่เกิน 30 วัน)
+                  </span>
+                </label>
+
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmRollover(false)}
-                      className="min-h-[38px] px-3 py-1.5 text-xs text-slate-600 cursor-pointer"
-                    >
-                      ยกเลิก
-                    </button>
-                    <button
-                      type="button"
-                      disabled={runningRollover}
-                      onClick={handleAdminFiscalRollover}
-                      className="min-h-[38px] px-4 py-1.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
-                    >
-                      {runningRollover ? 'กำลังประมวลผล...' : 'ยืนยันยกยอดทั้งกลุ่มงาน'}
-                    </button>
+                    <label className="text-xs font-medium text-slate-700">เพดานสะสมกำหนดเอง (วัน):</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      disabled={useSeniorityCap}
+                      value={rolloverCap}
+                      onChange={(e) => setRolloverCap(Number(e.target.value))}
+                      className="w-20 min-h-[38px] px-2.5 py-1 border border-slate-200 rounded-xl text-sm font-mono-nums text-right disabled:bg-slate-100 disabled:text-slate-400"
+                    />
                   </div>
-                )}
+                  {!confirmRollover ? (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmRollover(true)}
+                      className="min-h-[40px] px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 cursor-pointer"
+                    >
+                      เตรียมยกยอดปีงบประมาณใหม่
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmRollover(false)}
+                        className="min-h-[38px] px-3 py-1.5 text-xs text-slate-600 cursor-pointer"
+                      >
+                        ยกเลิก
+                      </button>
+                      <button
+                        type="button"
+                        disabled={runningRollover}
+                        onClick={handleAdminFiscalRollover}
+                        className="min-h-[38px] px-4 py-1.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
+                      >
+                        {runningRollover ? 'กำลังประมวลผล...' : 'ยืนยันยกยอดทั้งกลุ่มงาน'}
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
             </div>
           </section>
@@ -2534,6 +2601,30 @@ export function AdminBackofficeView({
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
                     />
                   </div>
+                  <div className="sm:col-span-2">
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      อายุราชการ / อายุงาน (ปี)
+                    </label>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <input
+                        type="number"
+                        min={0}
+                        max={50}
+                        value={newStaffForm.serviceTenureYears}
+                        onChange={(e) =>
+                          setNewStaffForm((p) => ({ ...p, serviceTenureYears: Number(e.target.value) }))
+                        }
+                        className="w-28 min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                      />
+                      <span className="text-xs text-violet-800">
+                        เพดานสะสมรวมตามเกณฑ์ราชการ: สูงสุด{' '}
+                        <strong className="font-mono-nums">
+                          {getAnnualCarryOverCap(newStaffForm.serviceTenureYears)}
+                        </strong>{' '}
+                        วัน
+                      </span>
+                    </div>
+                  </div>
                 </div>
                 <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                   <button
@@ -2682,6 +2773,22 @@ export function AdminBackofficeView({
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
                   <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">อายุราชการ (ปี)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={editStaffForm.serviceTenureYears}
+                      onChange={(e) =>
+                        setEditStaffForm((p) => ({ ...p, serviceTenureYears: Number(e.target.value) }))
+                      }
+                      className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                    <span className="block text-[10px] text-violet-800 mt-0.5 tabular-nums">
+                      เพดานรวม {getAnnualCarryOverCap(editStaffForm.serviceTenureYears)} วัน
+                    </span>
+                  </div>
+                  <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">พักผ่อน/ปี</label>
                     <input
                       type="number"
@@ -2755,6 +2862,39 @@ export function AdminBackofficeView({
                       max={60}
                       value={editStaffForm.personalUsed}
                       onChange={(e) => setEditStaffForm((p) => ({ ...p, personalUsed: Number(e.target.value) }))}
+                      className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">อบรม/ศึกษา (วัน)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={365}
+                      value={editStaffForm.trainingUsed}
+                      onChange={(e) => setEditStaffForm((p) => ({ ...p, trainingUsed: Number(e.target.value) }))}
+                      className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">ลาคลอด (วัน)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={180}
+                      value={editStaffForm.maternityUsed}
+                      onChange={(e) => setEditStaffForm((p) => ({ ...p, maternityUsed: Number(e.target.value) }))}
+                      className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">อุปสมบท/ฮัจญ์ (วัน)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={120}
+                      value={editStaffForm.ordinationUsed}
+                      onChange={(e) => setEditStaffForm((p) => ({ ...p, ordinationUsed: Number(e.target.value) }))}
                       className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums"
                     />
                   </div>
@@ -3479,30 +3619,91 @@ export function AdminBackofficeView({
                     className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">อัปโหลดรูปภาพกิจกรรม *</label>
+                <div className="space-y-2.5">
+                  <label className="block text-xs font-medium text-slate-700">
+                    อัปโหลดรูปภาพกิจกรรม (เลือกได้หลายภาพ สูงสุด {MAX_ALBUM_GALLERY_PHOTOS} ภาพ) *
+                  </label>
                   <div className="flex flex-col sm:flex-row gap-2">
                     <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-violet-50 border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap shrink-0">
                       <Upload className="w-3.5 h-3.5" />
-                      {uploadingAlbumImg ? 'กำลังอัปโหลด...' : 'เลือกไฟล์รูป'}
+                      {uploadingAlbumImg ? 'กำลังอัปโหลด...' : 'เลือกไฟล์รูป (หลายภาพ)'}
                       <input
                         type="file"
+                        multiple
                         accept="image/png,image/jpeg,image/webp"
-                        disabled={uploadingAlbumImg}
+                        disabled={uploadingAlbumImg || albumForm.galleryImages.length >= MAX_ALBUM_GALLERY_PHOTOS}
                         onChange={handleAdminAlbumImgUpload}
                         className="hidden"
                       />
                     </label>
                     <input
                       type="text"
-                      required
                       maxLength={SCHEMA_LIMITS.ATTACHMENT_URL_MAX}
                       value={albumForm.imageUrl}
-                      onChange={(e) => setAlbumForm((p) => ({ ...p, imageUrl: e.target.value }))}
-                      placeholder="/media/... หรือ URL รูปภาพ"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setAlbumForm((p) => ({
+                          ...p,
+                          imageUrl: val,
+                          galleryImages: val.trim()
+                            ? Array.from(new Set([val.trim(), ...p.galleryImages])).slice(
+                                0,
+                                MAX_ALBUM_GALLERY_PHOTOS
+                              )
+                            : p.galleryImages,
+                        }));
+                      }}
+                      placeholder="/media/... หรือ URL ภาพปก"
                       className="flex-1 min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs font-mono"
                     />
                   </div>
+                  {albumForm.galleryImages.length > 0 && (
+                    <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 pt-1">
+                      {albumForm.galleryImages.map((imgUrl, idx) => {
+                        const isCover = imgUrl === albumForm.imageUrl;
+                        return (
+                          <div
+                            key={`${imgUrl}-${idx}`}
+                            className={`relative aspect-square rounded-xl overflow-hidden border ${
+                              isCover ? 'border-violet-700 ring-2 ring-violet-500/30' : 'border-slate-200'
+                            }`}
+                          >
+                            <ResilientImage
+                              src={imgUrl}
+                              alt={`ภาพกิจกรรมที่ ${idx + 1}`}
+                              className="w-full h-full object-cover"
+                            />
+                            <div className="absolute inset-x-0 bottom-0 p-1 bg-slate-950/65 flex items-center justify-between gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setAlbumForm((p) => ({ ...p, imageUrl: imgUrl }))}
+                                className="text-[10px] font-semibold text-white hover:text-violet-200 cursor-pointer"
+                              >
+                                {isCover ? 'ภาพปก' : 'ตั้งปก'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setAlbumForm((p) => {
+                                    const filtered = p.galleryImages.filter((u) => u !== imgUrl);
+                                    return {
+                                      ...p,
+                                      galleryImages: filtered,
+                                      imageUrl:
+                                        p.imageUrl === imgUrl ? filtered[0] || '' : p.imageUrl,
+                                    };
+                                  })
+                                }
+                                className="text-[10px] text-red-200 hover:text-white cursor-pointer"
+                              >
+                                ลบ
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-700 mb-1">คำบรรยายกิจกรรม</label>

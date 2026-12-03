@@ -44,6 +44,7 @@
           "description": "Access control role within the leave management system.",
           "enum": ["staff", "supervisor", "hr", "admin"]
         },
+        "serviceTenureYears": { "type": "number" },
         "annualQuota": { "type": "number" },
         "annualCarryOver": { "type": "number" },
         "annualUsed": { "type": "number" },
@@ -51,6 +52,9 @@
         "sickUsed": { "type": "number" },
         "personalQuota": { "type": "number" },
         "personalUsed": { "type": "number" },
+        "trainingUsed": { "type": "number" },
+        "maternityUsed": { "type": "number" },
+        "ordinationUsed": { "type": "number" },
         "authorizedReviewerUids": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -330,6 +334,7 @@
         "eventDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "description": { "type": "string", "minLength": 1, "maxLength": 800 },
         "imageUrl": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "galleryImages": { "type": "array" },
         "photographer": { "type": "string", "maxLength": 120 },
         "isPinned": { "type": "boolean" },
         "isPublished": { "type": "boolean" },

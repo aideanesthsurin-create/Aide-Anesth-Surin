@@ -1,5 +1,8 @@
-import { Printer, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import { CalendarPlus, Printer, QrCode, X } from 'lucide-react';
 import { motion } from 'motion/react';
+import { downloadSingleLeaveIcs } from '../lib/calendarExport';
 import {
   DAY_PORTION_LABELS,
   DEPARTMENT_GROUP_LABELS,
@@ -41,6 +44,8 @@ export function OfficialLeavePrintModal({
   applicantProfile,
   onClose,
 }: OfficialLeavePrintModalProps) {
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+
   const isVacation = request.leaveType === 'annual';
   const formTitle = isVacation
     ? 'แบบใบลาพักผ่อนประจำปี'
@@ -53,11 +58,47 @@ export function OfficialLeavePrintModal({
       ? applicantProfile?.sickUsed ?? 0
       : request.leaveType === 'personal'
       ? applicantProfile?.personalUsed ?? 0
-      : 0;
+      : request.leaveType === 'training'
+      ? applicantProfile?.trainingUsed ?? 0
+      : request.leaveType === 'maternity'
+      ? applicantProfile?.maternityUsed ?? 0
+      : applicantProfile?.ordinationUsed ?? 0;
 
   const adjustedPrior =
     request.status === 'approved' ? Math.max(0, usedBefore - request.totalDays) : usedBefore;
   const totalWithThis = adjustedPrior + request.totalDays;
+  const docRefCode = `REF-${request.requestId.slice(-8).toUpperCase()}`;
+
+  useEffect(() => {
+    let active = true;
+    const verificationPayload = [
+      `SURIN-ANESTH-DOC:${request.requestId}`,
+      `STAFF:${request.applicantName}`,
+      `TYPE:${LEAVE_TYPE_LABELS[request.leaveType]}`,
+      `DATE:${request.startDate}..${request.endDate} (${request.totalDays}d)`,
+      `STATUS:${LEAVE_STATUS_LABELS[request.status]}`,
+      request.reviewedByName ? `APPROVER:${request.reviewedByName}` : '',
+      `ORIGIN:${window.location.origin}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    QRCode.toDataURL(verificationPayload, {
+      width: 144,
+      margin: 1,
+      color: { dark: '#1e1b4b', light: '#ffffff' },
+    })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl('');
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [request]);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-start justify-center p-4 overflow-y-auto">
@@ -68,12 +109,20 @@ export function OfficialLeavePrintModal({
         className="bg-white border border-slate-200 rounded-2xl max-w-3xl w-full p-6 sm:p-10 my-4 print-sheet shadow-xl"
       >
         {/* Top Action Bar (Hidden when printing) */}
-        <div className="flex items-center justify-between gap-4 pb-4 mb-6 border-b border-slate-200 no-print">
+        <div className="flex flex-wrap items-center justify-between gap-4 pb-4 mb-6 border-b border-slate-200 no-print">
           <div>
             <p className="text-xs font-medium text-violet-900">เอกสารราชการอิเล็กทรอนิกส์</p>
             <h2 className="text-base font-bold text-slate-900">ตัวอย่างก่อนพิมพ์แบบฟอร์มใบลา</h2>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => downloadSingleLeaveIcs(request)}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 border border-violet-200 bg-violet-50 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer"
+            >
+              <CalendarPlus className="w-4 h-4" />
+              เพิ่มลงปฏิทิน (.ics)
+            </button>
             <button
               type="button"
               onClick={() => window.print()}
@@ -95,11 +144,24 @@ export function OfficialLeavePrintModal({
 
         {/* Authentic Thai Government Leave Sheet */}
         <div className="text-slate-900 space-y-5 text-sm leading-relaxed">
-          <div className="text-center space-y-1">
-            <p className="text-base font-bold">{formTitle}</p>
-            <p className="text-xs text-slate-600">
-              กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์ · เลขที่คำขอ {request.requestId}
-            </p>
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex-1 text-center sm:text-left space-y-1">
+              <p className="text-base font-bold">{formTitle}</p>
+              <p className="text-xs text-slate-600">
+                กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์ · เลขที่คำขอ{' '}
+                <span className="font-mono">{request.requestId}</span>
+              </p>
+            </div>
+            {qrDataUrl && (
+              <div className="hidden sm:flex flex-col items-center border border-slate-200 rounded-lg p-1.5 bg-white shrink-0">
+                <img
+                  src={qrDataUrl}
+                  alt="QR Code ตรวจสอบเอกสารใบลา"
+                  className="w-16 h-16"
+                />
+                <span className="text-[9px] font-mono text-slate-600 mt-0.5">{docRefCode}</span>
+              </div>
+            )}
           </div>
 
           <div className="flex justify-end text-xs text-slate-700">
@@ -122,7 +184,9 @@ export function OfficialLeavePrintModal({
             ข้าพเจ้า <strong>{request.applicantName}</strong> ตำแหน่ง{' '}
             <strong>{request.applicantPosition}</strong> สังกัด{' '}
             {DEPARTMENT_GROUP_LABELS[request.departmentGroup]} (
-            {applicantProfile ? EMPLOYMENT_TYPE_LABELS[applicantProfile.employmentType] : 'บุคลากรโรงพยาบาลสุรินทร์'}
+            {applicantProfile
+              ? EMPLOYMENT_TYPE_LABELS[applicantProfile.employmentType]
+              : 'บุคลากรโรงพยาบาลสุรินทร์'}
             ) มีความประสงค์ขออนุญาต <strong>{LEAVE_TYPE_LABELS[request.leaveType]}</strong>{' '}
             เนื่องจาก {request.reason}
           </p>
@@ -150,7 +214,9 @@ export function OfficialLeavePrintModal({
 
           {/* Leave Statistics Table */}
           <div className="pt-2">
-            <p className="text-xs font-bold mb-2">สถิติการลาในปีงบประมาณนี้ ({LEAVE_TYPE_LABELS[request.leaveType]})</p>
+            <p className="text-xs font-bold mb-2">
+              สถิติการลาในปีงบประมาณนี้ ({LEAVE_TYPE_LABELS[request.leaveType]})
+            </p>
             <table className="w-full border-collapse border border-slate-400 text-xs text-center">
               <thead>
                 <tr className="bg-slate-100">
@@ -165,8 +231,12 @@ export function OfficialLeavePrintModal({
                   <td className="border border-slate-400 py-2 px-3 text-left">
                     {LEAVE_TYPE_LABELS[request.leaveType]}
                   </td>
-                  <td className="border border-slate-400 py-2 px-3 font-mono-nums">{adjustedPrior}</td>
-                  <td className="border border-slate-400 py-2 px-3 font-mono-nums">{request.totalDays}</td>
+                  <td className="border border-slate-400 py-2 px-3 font-mono-nums">
+                    {adjustedPrior}
+                  </td>
+                  <td className="border border-slate-400 py-2 px-3 font-mono-nums">
+                    {request.totalDays}
+                  </td>
                   <td className="border border-slate-400 py-2 px-3 font-mono-nums font-bold">
                     {totalWithThis}
                   </td>
@@ -198,6 +268,23 @@ export function OfficialLeavePrintModal({
                 <p>({request.reviewedByName || 'ผู้อำนวยการ / ผู้รับมอบอำนาจ'})</p>
               </div>
             </div>
+          </div>
+
+          {/* Document Verification Footer Strip */}
+          <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-4 text-[11px] text-slate-600">
+            <div className="flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-violet-900 shrink-0" />
+              <span>
+                รหัสตรวจสอบความถูกต้องอิเล็กทรอนิกส์: <strong className="font-mono text-slate-900">{docRefCode}</strong> · ออกโดยระบบสารสนเทศกลุ่มงานวิสัญญีวิทยา รพ.สุรินทร์
+              </span>
+            </div>
+            {qrDataUrl && (
+              <img
+                src={qrDataUrl}
+                alt="QR Verification Mobile"
+                className="w-12 h-12 sm:hidden border border-slate-200 rounded"
+              />
+            )}
           </div>
         </div>
       </motion.div>
