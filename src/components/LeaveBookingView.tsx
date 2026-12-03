@@ -1,0 +1,2221 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeftRight,
+  Bell,
+  Calendar,
+  CalendarClock,
+  CalendarPlus,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Copy,
+  Download,
+  FileText,
+  Info,
+  Lock,
+  Mail,
+  MessageSquare,
+  Paperclip,
+  Printer,
+  Save,
+  Trash2,
+  Upload,
+  UserCheck,
+  UserCog,
+  XCircle,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import { AnimatedNumber } from './AnimatedNumber';
+import { LeavePlannerTools } from './LeavePlannerTools';
+import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
+import {
+  calculateWorkingDaysWithHolidays,
+  DEFAULT_THAI_HOLIDAYS,
+} from '../data/thaiHolidays';
+import {
+  cancelOwnLeaveRequest,
+  cancelOwnShiftSwapRequest,
+  claimOwnUsername,
+  createShiftSwapRequest,
+  enumerateDateSpan,
+  openAuthenticatedAttachment,
+  respondToShiftSwapTarget,
+  respondToSubstituteRequest,
+  submitLeaveRequest,
+  updateOwnContactSettings,
+  updateOwnProfileInfo,
+  uploadLeaveAttachment,
+} from '../lib/leaveService';
+import {
+  DAILY_LEAVE_HARD_CAP,
+  DAY_PORTION_LABELS,
+  DEPARTMENT_GROUP_LABELS,
+  EMPLOYMENT_TYPE_LABELS,
+  LEAVE_STATUS_LABELS,
+  LEAVE_TYPE_LABELS,
+  NOTIFICATION_STATUS_LABELS,
+  SCHEMA_LIMITS,
+  SHIFT_TYPE_LABELS,
+  SUBSTITUTE_STATUS_LABELS,
+  SWAP_SUPERVISOR_STATUS_LABELS,
+  SWAP_TARGET_STATUS_LABELS,
+  type DailyLeaveCount,
+  type DayPortion,
+  type DepartmentGroup,
+  type EmploymentType,
+  type HolidayItem,
+  type LeaveCoverageSlot,
+  type LeaveRequest,
+  type LeaveStatus,
+  type LeaveType,
+  type ShiftAssignment,
+  type ShiftSwapRequest,
+  type UserPrivateContact,
+  type UserProfile,
+} from '../types/anesthesiology';
+
+interface LeaveBookingViewProps {
+  profile: UserProfile;
+  contact: UserPrivateContact;
+  myRequests: LeaveRequest[];
+  substituteRequests: LeaveRequest[];
+  customHolidays: HolidayItem[];
+  dailyLeaveCounts: DailyLeaveCount[];
+  teamLeaveSlots: LeaveCoverageSlot[];
+  myShifts: ShiftAssignment[];
+  myShiftSwaps: ShiftSwapRequest[];
+}
+
+const EASE_OUT = [0.16, 1, 0.3, 1] as const;
+
+function getTodayIso(): string {
+  const now = new Date();
+  const tzOffset = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - tzOffset).toISOString().slice(0, 10);
+}
+
+function StatusBadgeText({ status }: { status: LeaveStatus }) {
+  if (status === 'approved') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
+        <CheckCircle2 className="w-4 h-4 shrink-0" />
+        {LEAVE_STATUS_LABELS[status]}
+      </span>
+    );
+  }
+  if (status === 'rejected') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-700">
+        <XCircle className="w-4 h-4 shrink-0" />
+        {LEAVE_STATUS_LABELS[status]}
+      </span>
+    );
+  }
+  if (status === 'cancelled') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
+        <XCircle className="w-4 h-4 shrink-0" />
+        {LEAVE_STATUS_LABELS[status]}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
+      <Clock className="w-4 h-4 shrink-0" />
+      {LEAVE_STATUS_LABELS[status]}
+    </span>
+  );
+}
+
+function QuotaRing({
+  remaining,
+  total,
+  strokeColor,
+}: {
+  remaining: number;
+  total: number;
+  strokeColor: string;
+}) {
+  const radius = 24;
+  const circumference = 2 * Math.PI * radius;
+  const ratio = total > 0 ? Math.max(0, Math.min(1, remaining / total)) : 0;
+  const targetOffset = circumference * (1 - ratio);
+
+  return (
+    <svg width="60" height="60" viewBox="0 0 60 60" className="shrink-0 -rotate-90">
+      <circle
+        cx="30"
+        cy="30"
+        r={radius}
+        fill="none"
+        stroke="#e2e8f0"
+        strokeWidth="5"
+      />
+      <motion.circle
+        cx="30"
+        cy="30"
+        r={radius}
+        fill="none"
+        stroke={strokeColor}
+        strokeWidth="5"
+        strokeLinecap="round"
+        strokeDasharray={circumference}
+        initial={{ strokeDashoffset: circumference }}
+        animate={{ strokeDashoffset: targetOffset }}
+        transition={{ duration: 0.65, ease: EASE_OUT }}
+      />
+    </svg>
+  );
+}
+
+export function LeaveBookingView({
+  profile,
+  contact,
+  myRequests,
+  substituteRequests,
+  customHolidays,
+  dailyLeaveCounts,
+  teamLeaveSlots,
+  myShifts,
+  myShiftSwaps,
+}: LeaveBookingViewProps) {
+  const today = getTodayIso();
+  const nowObj = new Date();
+
+  const [leaveType, setLeaveType] = useState<LeaveType>('annual');
+  const [startDate, setStartDate] = useState<string>(today);
+  const [endDate, setEndDate] = useState<string>(today);
+  const [selectedInspectorDate, setSelectedInspectorDate] = useState<string>(today);
+  const [dayPortion, setDayPortion] = useState<DayPortion>('full');
+  const [calYear, setCalYear] = useState<number>(nowObj.getFullYear());
+  const [calMonth, setCalMonth] = useState<number>(nowObj.getMonth());
+  const [includeWeekends, setIncludeWeekends] = useState<boolean>(false);
+  const [reason, setReason] = useState<string>('');
+  const [substituteName, setSubstituteName] = useState<string>('');
+  const [contactDuringLeave, setContactDuringLeave] = useState<string>(contact.phone || '');
+  const [attachmentName, setAttachmentName] = useState<string>('');
+  const [attachmentUrl, setAttachmentUrl] = useState<string>('');
+  const [uploadingFile, setUploadingFile] = useState<boolean>(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [notifyEmail, setNotifyEmail] = useState<boolean>(contact.emailNotifyEnabled);
+  const [notifyLine, setNotifyLine] = useState<boolean>(contact.lineNotifyEnabled);
+  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [submitMessage, setSubmitMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [statusFilter, setStatusFilter] = useState<'all' | LeaveStatus>('all');
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
+  const [respondingSubId, setRespondingSubId] = useState<string | null>(null);
+  const [printingRequest, setPrintingRequest] = useState<LeaveRequest | null>(null);
+
+  const [showProfileSettings, setShowProfileSettings] = useState<boolean>(false);
+  const [editName, setEditName] = useState<string>(profile.displayName);
+  const [editPosition, setEditPosition] = useState<string>(profile.position);
+  const [editGroup, setEditGroup] = useState<DepartmentGroup>(profile.departmentGroup);
+  const [editEmpType, setEditEmpType] = useState<EmploymentType>(profile.employmentType);
+  const [editUsername, setEditUsername] = useState<string>(profile.username || '');
+  const [claimingUsername, setClaimingUsername] = useState<boolean>(false);
+  const [editEmail, setEditEmail] = useState<string>(contact.email);
+  const [editPhone, setEditPhone] = useState<string>(contact.phone);
+  const [editLineId, setEditLineId] = useState<string>(contact.lineUserId);
+  const [editEmailEnabled, setEditEmailEnabled] = useState<boolean>(contact.emailNotifyEnabled);
+  const [editLineEnabled, setEditLineEnabled] = useState<boolean>(contact.lineNotifyEnabled);
+  const [savingSettings, setSavingSettings] = useState<boolean>(false);
+  const [settingsFeedback, setSettingsFeedback] = useState<string | null>(null);
+
+  // Shift & Swap Board state
+  const [swapShiftId, setSwapShiftId] = useState<string>('');
+  const [swapTargetName, setSwapTargetName] = useState<string>('');
+  const [swapTargetUid, setSwapTargetUid] = useState<string>('');
+  const [swapReason, setSwapReason] = useState<string>('');
+  const [submittingSwap, setSubmittingSwap] = useState<boolean>(false);
+  const [swapMessage, setSwapMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [respondingSwapId, setRespondingSwapId] = useState<string | null>(null);
+  const [cancellingSwapId, setCancellingSwapId] = useState<string | null>(null);
+  const [copiedUid, setCopiedUid] = useState<boolean>(false);
+
+  useEffect(() => {
+    setEditName(profile.displayName);
+    setEditPosition(profile.position);
+    setEditGroup(profile.departmentGroup);
+    setEditEmpType(profile.employmentType);
+    setEditUsername(profile.username || '');
+  }, [profile]);
+
+  useEffect(() => {
+    setEditEmail(contact.email);
+    setEditPhone(contact.phone);
+    setEditLineId(contact.lineUserId);
+    setEditEmailEnabled(contact.emailNotifyEnabled);
+    setEditLineEnabled(contact.lineNotifyEnabled);
+    if (!contactDuringLeave && contact.phone) {
+      setContactDuringLeave(contact.phone);
+    }
+  }, [contact]);
+
+  useEffect(() => {
+    if (startDate !== endDate && dayPortion !== 'full') {
+      setDayPortion('full');
+    }
+  }, [startDate, endDate, dayPortion]);
+
+  useEffect(() => {
+    if (!swapShiftId && myShifts.length > 0) {
+      setSwapShiftId(myShifts[0].shiftId);
+    }
+  }, [myShifts, swapShiftId]);
+
+  const totalAnnualAllowance = (profile.annualQuota || 0) + (profile.annualCarryOver || 0);
+  const remainingAnnual = Math.max(0, totalAnnualAllowance - (profile.annualUsed || 0));
+  const remainingSick = Math.max(0, (profile.sickQuota || 0) - (profile.sickUsed || 0));
+  const remainingPersonal = Math.max(0, (profile.personalQuota || 0) - (profile.personalUsed || 0));
+
+  const mergedHolidays = useMemo(
+    () => [...DEFAULT_THAI_HOLIDAYS, ...customHolidays],
+    [customHolidays]
+  );
+
+  const daysBreakdown = useMemo(
+    () =>
+      calculateWorkingDaysWithHolidays(
+        startDate,
+        endDate,
+        mergedHolidays,
+        includeWeekends
+      ),
+    [startDate, endDate, mergedHolidays, includeWeekends]
+  );
+
+  const isSingleDay = startDate === endDate;
+  const effectivePortion: DayPortion = isSingleDay ? dayPortion : 'full';
+  const computedDays =
+    daysBreakdown.workingDays > 0 && effectivePortion !== 'full'
+      ? 0.5
+      : daysBreakdown.workingDays;
+
+  const selectedQuotaRemaining = useMemo(() => {
+    if (leaveType === 'annual') return remainingAnnual;
+    if (leaveType === 'sick') return remainingSick;
+    if (leaveType === 'personal') return remainingPersonal;
+    return null;
+  }, [leaveType, remainingAnnual, remainingSick, remainingPersonal]);
+
+  const exceedsBalance =
+    selectedQuotaRemaining !== null && computedDays > selectedQuotaRemaining;
+
+  const dailyCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    dailyLeaveCounts.forEach((d) => map.set(d.date, d.count));
+    return map;
+  }, [dailyLeaveCounts]);
+
+  const holidayMap = useMemo(() => {
+    const map = new Map<string, string>();
+    mergedHolidays.forEach((h) => map.set(h.date, h.name));
+    return map;
+  }, [mergedHolidays]);
+
+  const blockedDatesInSelection = useMemo(() => {
+    const span = enumerateDateSpan(startDate, endDate, 90);
+    return span.filter((d) => (dailyCountMap.get(d) || 0) >= DAILY_LEAVE_HARD_CAP);
+  }, [startDate, endDate, dailyCountMap]);
+
+  const colleaguesByDate = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{
+        requestId: string;
+        applicantName: string;
+        departmentGroup: DepartmentGroup;
+        dayPortion?: DayPortion;
+        status: LeaveStatus;
+      }>
+    >();
+
+    const addEntry = (
+      iso: string,
+      entry: {
+        requestId: string;
+        applicantName: string;
+        departmentGroup: DepartmentGroup;
+        dayPortion?: DayPortion;
+        status: LeaveStatus;
+      }
+    ) => {
+      const existing = map.get(iso) || [];
+      if (existing.some((x) => x.requestId === entry.requestId)) return;
+      map.set(iso, [...existing, entry]);
+    };
+
+    teamLeaveSlots.forEach((slot) => {
+      if (slot.status !== 'pending' && slot.status !== 'approved') return;
+      const resolvedName =
+        slot.applicantName?.trim() ||
+        (slot.createdByUid === profile.uid ? profile.displayName : 'บุคลากรในระบบ');
+      const span = enumerateDateSpan(slot.startDate, slot.endDate, 90);
+      span.forEach((iso) => {
+        addEntry(iso, {
+          requestId: slot.requestId,
+          applicantName: resolvedName,
+          departmentGroup: slot.departmentGroup,
+          dayPortion: slot.dayPortion,
+          status: slot.status,
+        });
+      });
+    });
+
+    myRequests.forEach((req) => {
+      if (req.status !== 'pending' && req.status !== 'approved') return;
+      const span = enumerateDateSpan(req.startDate, req.endDate, 90);
+      span.forEach((iso) => {
+        addEntry(iso, {
+          requestId: req.requestId,
+          applicantName: req.applicantName || profile.displayName,
+          departmentGroup: req.departmentGroup,
+          dayPortion: req.dayPortion,
+          status: req.status,
+        });
+      });
+    });
+
+    return map;
+  }, [teamLeaveSlots, myRequests, profile.uid, profile.displayName]);
+
+  const calendarCells = useMemo(() => {
+    const firstDay = new Date(calYear, calMonth, 1).getDay();
+    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
+    const mm = String(calMonth + 1).padStart(2, '0');
+    const cells: Array<{
+      day: number | null;
+      iso: string;
+      count: number;
+      isFull: boolean;
+      holidayName?: string;
+      colleagues: Array<{
+        requestId: string;
+        applicantName: string;
+        departmentGroup: DepartmentGroup;
+        dayPortion?: DayPortion;
+        status: LeaveStatus;
+      }>;
+    }> = [];
+    for (let i = 0; i < firstDay; i += 1) {
+      cells.push({ day: null, iso: `pad-${i}`, count: 0, isFull: false, colleagues: [] });
+    }
+    for (let d = 1; d <= daysInMonth; d += 1) {
+      const dd = String(d).padStart(2, '0');
+      const iso = `${calYear}-${mm}-${dd}`;
+      const colleagues = colleaguesByDate.get(iso) || [];
+      const count = Math.max(dailyCountMap.get(iso) || 0, colleagues.length);
+      cells.push({
+        day: d,
+        iso,
+        count,
+        isFull: count >= DAILY_LEAVE_HARD_CAP,
+        holidayName: holidayMap.get(iso),
+        colleagues,
+      });
+    }
+    return cells;
+  }, [calYear, calMonth, dailyCountMap, holidayMap, colleaguesByDate]);
+
+  const inspectorColleagues = useMemo(
+    () => colleaguesByDate.get(selectedInspectorDate) || [],
+    [colleaguesByDate, selectedInspectorDate]
+  );
+
+  const conflictingShiftsInSelection = useMemo(
+    () => myShifts.filter((s) => s.date >= startDate && s.date <= endDate),
+    [myShifts, startDate, endDate]
+  );
+
+  const incomingPendingSwaps = useMemo(
+    () =>
+      myShiftSwaps.filter(
+        (s) =>
+          s.targetUid === profile.uid &&
+          s.targetStatus === 'pending' &&
+          s.supervisorStatus === 'pending'
+      ),
+    [myShiftSwaps, profile.uid]
+  );
+
+  const myRequestedSwaps = useMemo(
+    () => myShiftSwaps.filter((s) => s.requesterUid === profile.uid),
+    [myShiftSwaps, profile.uid]
+  );
+
+  const pendingSubstituteInbox = useMemo(
+    () =>
+      substituteRequests.filter(
+        (r) => r.status === 'pending' && r.substituteStatus === 'pending_acceptance'
+      ),
+    [substituteRequests]
+  );
+
+  const filteredRequests = useMemo(() => {
+    if (statusFilter === 'all') return myRequests;
+    return myRequests.filter((r) => r.status === statusFilter);
+  }, [myRequests, statusFilter]);
+
+  const pendingCount = useMemo(
+    () => myRequests.filter((r) => r.status === 'pending').length,
+    [myRequests]
+  );
+  const approvedCount = useMemo(
+    () => myRequests.filter((r) => r.status === 'approved').length,
+    [myRequests]
+  );
+
+  async function handleFileSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadError(null);
+    setUploadingFile(true);
+    try {
+      const uploaded = await uploadLeaveAttachment(file);
+      setAttachmentName(uploaded.name);
+      setAttachmentUrl(uploaded.url);
+    } catch (err) {
+      setUploadError(
+        err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดไฟล์แนบได้'
+      );
+    } finally {
+      setUploadingFile(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleSubmitLeave(e: React.FormEvent) {
+    e.preventDefault();
+    setSubmitMessage(null);
+
+    if (computedDays <= 0) {
+      setSubmitMessage({
+        type: 'err',
+        text: 'ช่วงวันที่ที่เลือกตรงกับวันหยุดราชการ/วันหยุดสุดสัปดาห์ทั้งหมด กรุณาเลือกวันทำการอย่างน้อย 1 วัน',
+      });
+      return;
+    }
+    if (!reason.trim()) {
+      setSubmitMessage({ type: 'err', text: 'กรุณาระบุเหตุผลการลา' });
+      return;
+    }
+
+    if (blockedDatesInSelection.length > 0) {
+      setSubmitMessage({
+        type: 'err',
+        text: `ไม่สามารถจองได้ เนื่องจากวันที่ ${blockedDatesInSelection.join(', ')} มีผู้จองวันลาครบ ${DAILY_LEAVE_HARD_CAP} คนแล้ว`,
+      });
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await submitLeaveRequest({
+        profile,
+        leaveType,
+        startDate,
+        endDate,
+        totalDays: computedDays,
+        dayPortion: effectivePortion,
+        reason,
+        substituteUid: '',
+        substituteName: substituteName.trim(),
+        contactDuringLeave,
+        attachmentName,
+        attachmentUrl,
+        notifyEmail,
+        notifyLine,
+      });
+      setReason('');
+      setDayPortion('full');
+      setSubstituteName('');
+      setAttachmentName('');
+      setAttachmentUrl('');
+      setSubmitMessage({
+        type: 'ok',
+        text: 'ส่งคำขอลาเรียบร้อยแล้ว คำขอถูกส่งไปยังหัวหน้างานและฝ่ายบุคคลแบบเรียลไทม์',
+      });
+    } catch (err) {
+      setSubmitMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถส่งคำขอได้ กรุณาลองใหม่อีกครั้ง',
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleCancelRequest(requestId: string) {
+    setCancellingId(requestId);
+    try {
+      await cancelOwnLeaveRequest(requestId);
+    } finally {
+      setCancellingId(null);
+    }
+  }
+
+  async function handleRespondSubstitute(requestId: string, decision: 'accepted' | 'declined') {
+    setRespondingSubId(requestId);
+    try {
+      await respondToSubstituteRequest(requestId, decision);
+    } finally {
+      setRespondingSubId(null);
+    }
+  }
+
+  async function handleCreateSwapRequest(e: React.FormEvent) {
+    e.preventDefault();
+    setSwapMessage(null);
+    const shift = myShifts.find((s) => s.shiftId === swapShiftId);
+    if (!shift) {
+      setSwapMessage({ type: 'err', text: 'กรุณาเลือกเวรที่ต้องการขอสลับ' });
+      return;
+    }
+    if (!swapTargetName.trim()) {
+      setSwapMessage({ type: 'err', text: 'กรุณาระบุชื่อเพื่อนร่วมงานที่ต้องการแลกเวรด้วย' });
+      return;
+    }
+    setSubmittingSwap(true);
+    try {
+      await createShiftSwapRequest({
+        shift,
+        requester: profile,
+        targetUid: swapTargetUid.trim(),
+        targetName: swapTargetName.trim(),
+        reason: swapReason.trim() || 'ขอแลกเวรปฏิบัติงาน',
+      });
+      setSwapTargetName('');
+      setSwapTargetUid('');
+      setSwapReason('');
+      setSwapMessage({
+        type: 'ok',
+        text: 'ส่งคำขอสลับเวรเรียบร้อยแล้ว รอการยืนยันจากเพื่อนร่วมงานและหัวหน้างาน',
+      });
+    } catch (err) {
+      setSwapMessage({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถส่งคำขอสลับเวรได้',
+      });
+    } finally {
+      setSubmittingSwap(false);
+    }
+  }
+
+  async function handleRespondSwap(swapId: string, decision: 'accepted' | 'declined') {
+    setRespondingSwapId(swapId);
+    try {
+      await respondToShiftSwapTarget(swapId, decision);
+    } finally {
+      setRespondingSwapId(null);
+    }
+  }
+
+  async function handleCancelSwap(swapId: string) {
+    setCancellingSwapId(swapId);
+    try {
+      await cancelOwnShiftSwapRequest(swapId);
+    } finally {
+      setCancellingSwapId(null);
+    }
+  }
+
+  async function handleClaimUsername() {
+    if (!editUsername.trim()) return;
+    setClaimingUsername(true);
+    setSettingsFeedback(null);
+    try {
+      const clean = await claimOwnUsername(profile, editUsername);
+      setEditUsername(clean);
+      setSettingsFeedback(`ผูกชื่อผู้ใช้งาน @${clean} เรียบร้อยแล้ว`);
+    } catch (err) {
+      setSettingsFeedback(
+        err instanceof Error ? err.message : 'ไม่สามารถผูกชื่อผู้ใช้งานได้'
+      );
+    } finally {
+      setClaimingUsername(false);
+    }
+  }
+
+  async function handleSaveSettings(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingSettings(true);
+    setSettingsFeedback(null);
+    try {
+      await updateOwnProfileInfo(profile.uid, {
+        displayName: editName,
+        position: editPosition,
+        departmentGroup: editGroup,
+        employmentType: editEmpType,
+      });
+      await updateOwnContactSettings(profile.uid, {
+        email: editEmail,
+        phone: editPhone,
+        lineUserId: editLineId,
+        emailNotifyEnabled: editEmailEnabled,
+        lineNotifyEnabled: editLineEnabled,
+      });
+      setSettingsFeedback('บันทึกข้อมูลส่วนตัวและช่องทางแจ้งเตือน Email / LINE สำเร็จ');
+    } catch (err) {
+      setSettingsFeedback(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกการตั้งค่าได้'
+      );
+    } finally {
+      setSavingSettings(false);
+    }
+  }
+
+  function handleExportMyCsv() {
+    const header = ['รหัสคำขอ', 'ประเภทการลา', 'ช่วงเวลา', 'วันเริ่มต้น', 'วันสิ้นสุด', 'จำนวนวันทำการ', 'สถานะ', 'เหตุผล', 'ผู้ปฏิบัติงานแทน', 'ผู้พิจารณา'];
+    const rows = myRequests.map((r) => [
+      r.requestId,
+      LEAVE_TYPE_LABELS[r.leaveType],
+      DAY_PORTION_LABELS[r.dayPortion || 'full'],
+      r.startDate,
+      r.endDate,
+      String(r.totalDays),
+      LEAVE_STATUS_LABELS[r.status],
+      r.reason,
+      r.substituteName || '-',
+      r.reviewedByName || '-',
+    ]);
+    const csvContent =
+      '\uFEFF' +
+      [header, ...rows]
+        .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
+        .join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `my-leave-history-${today}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const quickLeaveOptions: Array<{
+    type: LeaveType;
+    label: string;
+    sub: string;
+  }> = [
+    { type: 'annual', label: 'ลาพักผ่อน', sub: `เหลือ ${remainingAnnual} วัน` },
+    { type: 'sick', label: 'ลาป่วย', sub: `เหลือ ${remainingSick} วัน` },
+    { type: 'personal', label: 'ลากิจส่วนตัว', sub: `เหลือ ${remainingPersonal} วัน` },
+    { type: 'training', label: 'อบรม / ศึกษา', sub: 'ตามสิทธิราชการ' },
+  ];
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+      {/* Soft Obsidian Command Banner */}
+      <section className="surface-obsidian-soft purple-sparkle-sheen text-white rounded-3xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <div className="space-y-1.5">
+          <p className="inline-flex items-center gap-1.5 text-xs font-medium text-purple-200">
+            <Lock className="w-3.5 h-3.5" />
+            บัญชีผู้ใช้งานส่วนบุคคล · แสดงเฉพาะข้อมูลและประวัติการลาของคุณเท่านั้น
+          </p>
+          <h1 className="text-2xl sm:text-3xl font-bold text-white">
+            สวัสดีคุณ {profile.displayName}
+          </h1>
+          <p className="text-sm text-purple-100/85">
+            {profile.position} · {DEPARTMENT_GROUP_LABELS[profile.departmentGroup]} ·{' '}
+            {EMPLOYMENT_TYPE_LABELS[profile.employmentType]}
+            {profile.username ? ` · @${profile.username}` : ''}
+          </p>
+          <div className="pt-1 flex flex-wrap items-center gap-2 text-[11px] text-purple-200/75">
+            <span>รหัสประจำตัวระบบ (สำหรับระบุแลกเวร):</span>
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(profile.uid);
+                setCopiedUid(true);
+                setTimeout(() => setCopiedUid(false), 2000);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 bg-purple-950/75 hover:bg-purple-900 border border-purple-700/60 rounded-md text-purple-200 font-mono-nums cursor-pointer"
+            >
+              <Copy className="w-3 h-3" />
+              {copiedUid ? 'คัดลอกรหัสแล้ว' : profile.uid}
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-4">
+          <div className="flex items-center gap-5 px-4 py-2.5 bg-purple-950/65 border border-purple-700/50 rounded-2xl text-xs">
+            <div>
+              <span className="block text-purple-200/75">รออนุมัติ</span>
+              <span className="text-lg font-bold text-amber-300 font-mono-nums">
+                <AnimatedNumber value={pendingCount} />
+              </span>
+            </div>
+            <div className="h-7 w-px bg-purple-700/50" />
+            <div>
+              <span className="block text-purple-200/75">อนุมัติแล้ว</span>
+              <span className="text-lg font-bold text-purple-200 font-mono-nums">
+                <AnimatedNumber value={approvedCount} />
+              </span>
+            </div>
+          </div>
+
+          <motion.button
+            whileTap={{ scale: 0.98 }}
+            type="button"
+            onClick={() => setShowProfileSettings((prev) => !prev)}
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-white text-violet-950 text-sm font-semibold rounded-xl hover:bg-violet-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <UserCog className="w-4 h-4 text-violet-900" />
+            {showProfileSettings ? 'ซ่อนการตั้งค่าแจ้งเตือน' : 'ตั้งค่าโปรไฟล์และ LINE / Email'}
+          </motion.button>
+        </div>
+      </section>
+
+      {/* Collapsible Personal Profile & LINE/Email Settings */}
+      <AnimatePresence>
+        {showProfileSettings && (
+          <motion.form
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -8 }}
+            transition={{ duration: 0.2, ease: EASE_OUT }}
+            onSubmit={handleSaveSettings}
+            className="surface-soft rounded-3xl p-6 sm:p-8 space-y-6"
+          >
+            <div className="flex items-center justify-between gap-4 border-b border-slate-100 pb-4">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">
+                  ข้อมูลบุคลากร ชื่อผู้ใช้งาน และช่องทางแจ้งเตือน (Email & LINE)
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  ข้อมูลอีเมล เบอร์โทร และ LINE User ID ถูกจัดเก็บแยกในคอลเลกชันส่วนตัวที่ปลอดภัยสูงสุด
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  ชื่อ-นามสกุล
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={SCHEMA_LIMITS.NAME_MAX}
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  ตำแหน่ง
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={SCHEMA_LIMITS.POSITION_MAX}
+                  value={editPosition}
+                  onChange={(e) => setEditPosition(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  สายงานในกลุ่มงาน
+                </label>
+                <select
+                  value={editGroup}
+                  onChange={(e) => setEditGroup(e.target.value as DepartmentGroup)}
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                >
+                  <option value="anesthesiologist">วิสัญญีแพทย์</option>
+                  <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
+                  <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  ประเภทบุคลากรภาครัฐ
+                </label>
+                <select
+                  value={editEmpType}
+                  onChange={(e) => setEditEmpType(e.target.value as EmploymentType)}
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                >
+                  <option value="civil_servant">ข้าราชการ</option>
+                  <option value="government_employee">พนักงานราชการ</option>
+                  <option value="ministry_staff">พนักงานกระทรวงสาธารณสุข (พกส.)</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  อีเมลสำหรับรับแจ้งเตือน
+                </label>
+                <input
+                  type="email"
+                  maxLength={SCHEMA_LIMITS.EMAIL_MAX}
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  placeholder="name@surinhospital.go.th"
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  เบอร์โทรศัพท์ติดต่อ
+                </label>
+                <input
+                  type="tel"
+                  maxLength={SCHEMA_LIMITS.PHONE_MAX}
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="08X-XXX-XXXX"
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  LINE User ID (LINE Push)
+                </label>
+                <input
+                  type="text"
+                  maxLength={SCHEMA_LIMITS.LINE_ID_MAX}
+                  value={editLineId}
+                  onChange={(e) => setEditLineId(e.target.value)}
+                  placeholder="เช่น U1234567890..."
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  ชื่อผู้ใช้งาน (Username)
+                </label>
+                {profile.username ? (
+                  <div className="min-h-[44px] px-3.5 py-2 bg-violet-50 border border-violet-200 rounded-xl text-sm font-mono text-violet-900 flex items-center justify-between">
+                    <span>@{profile.username}</span>
+                    <span className="text-[11px] font-sans text-violet-700">ลงทะเบียนแล้ว</span>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={SCHEMA_LIMITS.USERNAME_MAX}
+                      value={editUsername}
+                      onChange={(e) => setEditUsername(e.target.value)}
+                      placeholder="เช่น nurse01"
+                      className="flex-1 min-h-[44px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                    />
+                    <button
+                      type="button"
+                      disabled={claimingUsername || !editUsername.trim()}
+                      onClick={handleClaimUsername}
+                      className="min-h-[44px] px-3 py-2 bg-violet-100 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-200 disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      {claimingUsername ? '...' : 'ตั้งชื่อ'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-6 pt-2">
+              <label className="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={editEmailEnabled}
+                  onChange={(e) => setEditEmailEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-violet-900"
+                />
+                เปิดรับแจ้งเตือนผลอนุมัติทาง Email
+              </label>
+              <label className="inline-flex items-center gap-2.5 text-sm text-slate-700 cursor-pointer min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={editLineEnabled}
+                  onChange={(e) => setEditLineEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-violet-900"
+                />
+                เปิดรับแจ้งเตือนผลอนุมัติทาง LINE
+              </label>
+            </div>
+
+            {settingsFeedback && (
+              <p className="text-sm font-medium text-violet-900">{settingsFeedback}</p>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingSettings}
+                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
+              >
+                <Save className="w-4 h-4" />
+                {savingSettings ? 'กำลังบันทึก...' : 'บันทึกการตั้งค่า'}
+              </button>
+            </div>
+          </motion.form>
+        )}
+      </AnimatePresence>
+
+      {/* Substitute Handover Confirmation Inbox */}
+      <AnimatePresence>
+        {pendingSubstituteInbox.length > 0 && (
+          <motion.section
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="bg-amber-50/90 border border-amber-200 rounded-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center gap-2 text-amber-950">
+              <UserCheck className="w-5 h-5 text-amber-800" />
+              <div>
+                <h2 className="text-base font-bold">
+                  คำขอรับรองการปฏิบัติงานแทนที่รอคุณยืนยัน ({pendingSubstituteInbox.length} รายการ)
+                </h2>
+                <p className="text-xs text-amber-900">
+                  เพื่อนร่วมงานระบุชื่อคุณเป็นผู้ปฏิบัติงานแทน กรุณากดยืนยันหรือปฏิเสธเพื่อแจ้งหัวหน้างาน
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {pendingSubstituteInbox.map((req) => (
+                <div
+                  key={req.requestId}
+                  className="bg-white border border-amber-200 rounded-xl p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-slate-900">{req.applicantName}</span>
+                      <span className="font-mono-nums font-semibold text-violet-900">
+                        {LEAVE_TYPE_LABELS[req.leaveType]} · {req.totalDays} วัน
+                      </span>
+                    </div>
+                    <p className="text-slate-600 font-mono-nums">
+                      ช่วงวันที่: {req.startDate} ถึง {req.endDate}
+                    </p>
+                    <p className="text-slate-700">เหตุผล: {req.reason}</p>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      disabled={respondingSubId === req.requestId}
+                      onClick={() => handleRespondSubstitute(req.requestId, 'accepted')}
+                      className="flex-1 min-h-[44px] px-3 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      ยืนยันรับเวรแทน
+                    </button>
+                    <button
+                      type="button"
+                      disabled={respondingSubId === req.requestId}
+                      onClick={() => handleRespondSubstitute(req.requestId, 'declined')}
+                      className="min-h-[44px] px-4 py-2 bg-white border border-red-200 text-red-700 text-xs font-semibold rounded-xl hover:bg-red-50 disabled:opacity-60 cursor-pointer"
+                    >
+                      ปฏิเสธ
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </motion.section>
+        )}
+      </AnimatePresence>
+
+      {/* Incoming Shift Swap Acceptance Inbox */}
+      <AnimatePresence>
+        {incomingPendingSwaps.length > 0 && (
+          <motion.section
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="bg-violet-50/90 border border-violet-200 rounded-2xl p-6 space-y-4"
+          >
+            <div className="flex items-center gap-2 text-violet-950">
+              <ArrowLeftRight className="w-5 h-5 text-violet-800" />
+              <div>
+                <h2 className="text-base font-bold">
+                  คำขอสลับเวรห้องผ่าตัดที่รอคุณตอบรับ ({incomingPendingSwaps.length} รายการ)
+                </h2>
+                <p className="text-xs text-violet-900">
+                  เพื่อนร่วมงานเสนอขอแลกเวรกับคุณ กรุณาตอบรับหรือปฏิเสธเพื่อส่งต่อหัวหน้างานอนุมัติ
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {incomingPendingSwaps.map((swp) => (
+                <div
+                  key={swp.swapId}
+                  className="bg-white border border-violet-200 rounded-xl p-4 flex flex-col justify-between gap-3"
+                >
+                  <div className="space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-slate-900">{swp.requesterName}</span>
+                      <span className="font-mono-nums font-semibold text-violet-900">
+                        {swp.shiftDate}
+                      </span>
+                    </div>
+                    <p className="text-slate-700 font-medium">{SHIFT_TYPE_LABELS[swp.shiftType]}</p>
+                    <p className="text-slate-600">เหตุผล: {swp.reason}</p>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      disabled={respondingSwapId === swp.swapId}
+                      onClick={() => handleRespondSwap(swp.swapId, 'accepted')}
+                      className="flex-1 min-h-[40px] px-3 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      ตกลงรับเวรแทน
+                    </button>
+                    <button
+                      type="button"
+                      disabled={respondingSwapId === swp.swapId}
+                      onClick={() => handleRespondSwap(swp.swapId, 'declined')}
+                      className="min-h-[40px] px-4 py-2 bg-white border border-red-200 text-red-700 text-xs font-semibold rounded-xl hover:bg-red-50 disabled:opacity-60 cursor-pointer"
+                    >
+                      ปฏิเสธ
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </motion.section>
+        )}
+      </AnimatePresence>
+
+      {/* Personal Leave Balance Cards with Animated SVG Donut Rings */}
+      <section aria-label="ยอดวันลาคงเหลือของคุณ">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <motion.div
+            whileHover={{ y: -2 }}
+            className="surface-soft rounded-3xl p-6 flex items-center justify-between gap-4"
+          >
+            <div>
+              <p className="text-sm font-semibold text-slate-900 mb-1">ลาพักผ่อนประจำปี</p>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-3xl font-bold text-violet-900 font-mono-nums">
+                  <AnimatedNumber value={remainingAnnual} />
+                </span>
+                <span className="text-sm text-slate-600">วันคงเหลือ</span>
+              </div>
+              <p className="text-xs text-slate-500 mt-2 tabular-nums">
+                สิทธิ {profile.annualQuota} + สะสม {profile.annualCarryOver} · ใช้ไป {profile.annualUsed} วัน
+              </p>
+            </div>
+            <QuotaRing
+              remaining={remainingAnnual}
+              total={totalAnnualAllowance}
+              strokeColor="#6d28d9"
+            />
+          </motion.div>
+
+          <motion.div
+            whileHover={{ y: -2 }}
+            className="surface-soft rounded-3xl p-6 flex items-center justify-between gap-4"
+          >
+            <div>
+              <p className="text-sm font-semibold text-slate-900 mb-1">ลาป่วย</p>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-3xl font-bold text-slate-900 font-mono-nums">
+                  <AnimatedNumber value={remainingSick} />
+                </span>
+                <span className="text-sm text-slate-600">วันคงเหลือ</span>
+              </div>
+              <p className="text-xs text-slate-500 mt-2 tabular-nums">
+                เพดาน {profile.sickQuota} วัน · ใช้ไป {profile.sickUsed} วัน
+              </p>
+            </div>
+            <QuotaRing
+              remaining={remainingSick}
+              total={profile.sickQuota}
+              strokeColor="#334155"
+            />
+          </motion.div>
+
+          <motion.div
+            whileHover={{ y: -2 }}
+            className="surface-soft rounded-3xl p-6 flex items-center justify-between gap-4"
+          >
+            <div>
+              <p className="text-sm font-semibold text-slate-900 mb-1">ลากิจส่วนตัว</p>
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-3xl font-bold text-slate-900 font-mono-nums">
+                  <AnimatedNumber value={remainingPersonal} />
+                </span>
+                <span className="text-sm text-slate-600">วันคงเหลือ</span>
+              </div>
+              <p className="text-xs text-slate-500 mt-2 tabular-nums">
+                เพดาน {profile.personalQuota} วัน · ใช้ไป {profile.personalUsed} วัน
+              </p>
+            </div>
+            <QuotaRing
+              remaining={remainingPersonal}
+              total={profile.personalQuota}
+              strokeColor="#475569"
+            />
+          </motion.div>
+        </div>
+      </section>
+
+      {/* Personal Analytics Dashboard & Smart Long-Weekend Planner */}
+      <LeavePlannerTools
+        profile={profile}
+        myRequests={myRequests}
+        customHolidays={customHolidays}
+        dailyCountMap={dailyCountMap}
+        onApplyDates={(startIso, endIso, note) => {
+          setLeaveType('annual');
+          setStartDate(startIso);
+          setEndDate(endIso);
+          setSelectedInspectorDate(startIso);
+          const parsed = new Date(`${startIso}T00:00:00`);
+          if (!Number.isNaN(parsed.getTime())) {
+            setCalYear(parsed.getFullYear());
+            setCalMonth(parsed.getMonth());
+          }
+          if (!reason.trim()) {
+            setReason(note);
+          }
+          setSubmitMessage({
+            type: 'ok',
+            text: `นำเข้าช่วงวันลาอัจฉริยะ (${startIso} ถึง ${endIso}) ลงแบบฟอร์มด้านล่างเรียบร้อยแล้ว`,
+          });
+        }}
+      />
+
+      {/* Main Split: Easy Leave Booking Form + Real-Time Request Status Tracker */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        {/* Leave Booking Form */}
+        <section className="lg:col-span-5 surface-soft rounded-3xl p-6 sm:p-8">
+          <div className="flex items-center gap-2.5 mb-2">
+            <CalendarPlus className="w-5 h-5 text-violet-900" />
+            <h2 className="text-lg font-bold text-slate-900">ยื่นคำขอจองวันลา</h2>
+          </div>
+          <p className="text-xs text-slate-500 mb-6">
+            ระบบคำนวณวันทำการโดยตัดวันเสาร์-อาทิตย์ และวันหยุดราชการไทยให้อัตโนมัติ
+          </p>
+
+          <form onSubmit={handleSubmitLeave} className="space-y-5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-2">
+                1. เลือกประเภทการลา
+              </label>
+              <div className="grid grid-cols-2 gap-2 mb-2.5">
+                {quickLeaveOptions.map((opt) => {
+                  const selected = leaveType === opt.type;
+                  return (
+                    <button
+                      key={opt.type}
+                      type="button"
+                      onClick={() => setLeaveType(opt.type)}
+                      className={`relative min-h-[52px] px-3 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                        selected
+                          ? 'border-violet-900 bg-violet-50/70 text-violet-950'
+                          : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                      }`}
+                    >
+                      <span className="block text-xs font-semibold">{opt.label}</span>
+                      <span className="block text-[11px] text-slate-500 tabular-nums mt-0.5">
+                        {opt.sub}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <select
+                value={leaveType}
+                onChange={(e) => setLeaveType(e.target.value as LeaveType)}
+                className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-xs bg-slate-50 text-slate-700 focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+              >
+                <option value="annual">ลาพักผ่อนประจำปี (คงเหลือ {remainingAnnual} วัน)</option>
+                <option value="sick">ลาป่วย (คงเหลือ {remainingSick} วัน)</option>
+                <option value="personal">ลากิจส่วนตัว (คงเหลือ {remainingPersonal} วัน)</option>
+                <option value="training">ลาไปศึกษา ฝึกอบรม ประชุมวิชาการ</option>
+                <option value="maternity">ลาคลอดบุตร</option>
+                <option value="ordination">ลาอุปสมบท / ประกอบพิธีฮัจญ์</option>
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  2. ตั้งแต่วันที่
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={startDate}
+                  onChange={(e) => {
+                    setStartDate(e.target.value);
+                    setSelectedInspectorDate(e.target.value);
+                    if (e.target.value > endDate) {
+                      setEndDate(e.target.value);
+                    }
+                  }}
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  ถึงวันที่
+                </label>
+                <input
+                  type="date"
+                  required
+                  min={startDate}
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+            </div>
+
+            {/* Half-Day Selector when single date is picked */}
+            <AnimatePresence>
+              {isSingleDay && (
+                <motion.div
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="space-y-1.5"
+                >
+                  <label className="block text-xs font-semibold text-slate-700">
+                    รูปแบบช่วงเวลา (ลาเต็มวัน หรือ ลาครึ่งวัน 0.5 วัน)
+                  </label>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['full', 'morning', 'afternoon'] as const).map((portion) => {
+                      const active = dayPortion === portion;
+                      return (
+                        <button
+                          key={portion}
+                          type="button"
+                          onClick={() => setDayPortion(portion)}
+                          className={`min-h-[40px] px-2.5 py-2 rounded-xl border text-xs font-medium transition-colors cursor-pointer ${
+                            active
+                              ? 'border-violet-900 bg-violet-50/70 text-violet-950 font-semibold'
+                              : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                          }`}
+                        >
+                          {portion === 'full'
+                            ? 'เต็มวัน (1.0)'
+                            : portion === 'morning'
+                              ? 'ครึ่งเช้า (0.5)'
+                              : 'ครึ่งบ่าย (0.5)'}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Working Days & Holiday Breakdown Card */}
+            <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs text-slate-500">จำนวนวันลาสุทธิ (หักวันหยุดแล้ว)</p>
+                  <p className="text-lg font-bold text-slate-900 font-mono-nums">
+                    {computedDays} วันทำการ
+                    {effectivePortion !== 'full' && (
+                      <span className="ml-2 text-xs font-medium text-violet-900">
+                        ({DAY_PORTION_LABELS[effectivePortion]})
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer min-h-[36px]">
+                  <input
+                    type="checkbox"
+                    checked={includeWeekends}
+                    onChange={(e) => setIncludeWeekends(e.target.checked)}
+                    className="w-4 h-4 accent-violet-900"
+                  />
+                  นับรวมวันหยุด (กรณีเวร/ลาต่อเนื่อง)
+                </label>
+              </div>
+
+              {!includeWeekends &&
+                (daysBreakdown.weekendDays > 0 || daysBreakdown.matchedHolidays.length > 0) && (
+                  <p className="text-[11px] text-slate-600 border-t border-slate-200/80 pt-2">
+                    รวมทั้งหมด {daysBreakdown.calendarDays} วันปฏิทิน
+                    {daysBreakdown.weekendDays > 0 &&
+                      ` · หักวันหยุดสุดสัปดาห์ ${daysBreakdown.weekendDays} วัน`}
+                    {daysBreakdown.matchedHolidays.length > 0 &&
+                      ` · หักวันหยุดราชการ ${daysBreakdown.matchedHolidays.length} วัน (${daysBreakdown.matchedHolidays
+                        .map((h) => h.name)
+                        .join(', ')})`}
+                  </p>
+                )}
+            </div>
+
+            {/* OR Shift Conflict Detector */}
+            <AnimatePresence>
+              {conflictingShiftsInSelection.length > 0 && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  className="flex items-start gap-2.5 p-3.5 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950"
+                >
+                  <CalendarClock className="w-4 h-4 shrink-0 mt-0.5 text-amber-800" />
+                  <div className="space-y-1.5 flex-1">
+                    <p className="font-bold">
+                      แจ้งเตือน: คุณมีตารางเวรห้องผ่าตัดตรงกับช่วงวันที่ขอลา ({conflictingShiftsInSelection.length} เวร)
+                    </p>
+                    <ul className="space-y-0.5 text-[11px] text-amber-900">
+                      {conflictingShiftsInSelection.map((sh) => (
+                        <li key={sh.shiftId}>
+                          · {sh.date}: {SHIFT_TYPE_LABELS[sh.shiftType]} ({sh.location})
+                        </li>
+                      ))}
+                    </ul>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSwapShiftId(conflictingShiftsInSelection[0].shiftId);
+                        document.getElementById('my-shifts-section')?.scrollIntoView({ behavior: 'smooth' });
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-violet-900 underline cursor-pointer"
+                    >
+                      ไปที่แบบฟอร์มขอสลับเวรออนไลน์ด้านล่าง
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Interactive Monthly Daily Slot Checker with Booked Colleague Names (Max 3/Day) */}
+            <div className="border border-violet-200/80 rounded-2xl p-3.5 bg-violet-50/35 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                  <Calendar className="w-4 h-4 text-violet-900" />
+                  <span>
+                    ปฏิทินเช็กโควต้า & รายชื่อผู้ลา ({['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'][calMonth]} {calYear + 543}) · ไม่เกิน {DAILY_LEAVE_HARD_CAP} คน/วัน
+                  </span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (calMonth === 0) {
+                        setCalMonth(11);
+                        setCalYear((y) => y - 1);
+                      } else {
+                        setCalMonth((m) => m - 1);
+                      }
+                    }}
+                    className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 cursor-pointer"
+                    aria-label="เดือนก่อนหน้า"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (calMonth === 11) {
+                        setCalMonth(0);
+                        setCalYear((y) => y + 1);
+                      } else {
+                        setCalMonth((m) => m + 1);
+                      }
+                    }}
+                    className="p-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 cursor-pointer"
+                    aria-label="เดือนถัดไป"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-slate-500">
+                {['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'].map((wd) => (
+                  <div key={wd}>{wd}</div>
+                ))}
+              </div>
+              <div className="grid grid-cols-7 gap-1">
+                {calendarCells.map((cell) =>
+                  cell.day === null ? (
+                    <div key={cell.iso} className="min-h-[68px]" />
+                  ) : (
+                    <button
+                      key={cell.iso}
+                      type="button"
+                      title={
+                        cell.colleagues.length > 0
+                          ? `${cell.iso} (${cell.count}/${DAILY_LEAVE_HARD_CAP}): ${cell.colleagues.map((c) => c.applicantName).join(', ')}`
+                          : `${cell.iso}: ว่าง (${cell.count}/${DAILY_LEAVE_HARD_CAP})${cell.holidayName ? ` · ${cell.holidayName}` : ''}`
+                      }
+                      onClick={() => {
+                        setSelectedInspectorDate(cell.iso);
+                        if (!cell.isFull) {
+                          setStartDate(cell.iso);
+                          setEndDate(cell.iso);
+                        }
+                      }}
+                      className={`min-h-[68px] p-1 rounded-lg border text-left flex flex-col justify-between transition-colors cursor-pointer ${
+                        cell.isFull
+                          ? selectedInspectorDate === cell.iso
+                            ? 'bg-red-100 border-red-400 text-red-900 ring-1 ring-red-400'
+                            : 'bg-red-50 border-red-200 text-red-700 hover:border-red-400'
+                          : cell.iso >= startDate && cell.iso <= endDate
+                          ? 'bg-violet-900 border-violet-900 text-white'
+                          : selectedInspectorDate === cell.iso
+                          ? 'bg-violet-100/80 border-violet-600 text-violet-950'
+                          : cell.holidayName
+                          ? 'bg-rose-50/60 border-rose-200 text-rose-800 hover:border-violet-700'
+                          : 'bg-white border-slate-200 text-slate-800 hover:border-violet-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-0.5 w-full">
+                        <span className="text-[11px] font-bold font-mono-nums leading-none">
+                          {cell.day}
+                        </span>
+                        <span
+                          className={`text-[9px] font-mono-nums leading-none ${
+                            cell.isFull
+                              ? 'text-red-700 font-bold'
+                              : cell.iso >= startDate && cell.iso <= endDate
+                              ? 'text-purple-200'
+                              : cell.count > 0
+                              ? 'text-violet-800 font-semibold'
+                              : 'text-slate-400'
+                          }`}
+                        >
+                          {cell.isFull ? '3/3' : `${cell.count}/${DAILY_LEAVE_HARD_CAP}`}
+                        </span>
+                      </div>
+                      <div className="w-full space-y-0.5 mt-1 overflow-hidden">
+                        {cell.colleagues.slice(0, 2).map((col) => {
+                          const shortName = col.applicantName.split(' ')[0] || col.applicantName;
+                          const isSelectedRange = !cell.isFull && cell.iso >= startDate && cell.iso <= endDate;
+                          return (
+                            <span
+                              key={col.requestId}
+                              className={`block text-[9px] leading-tight truncate rounded px-1 py-[1px] font-medium ${
+                                isSelectedRange
+                                  ? 'bg-purple-800/80 text-purple-100'
+                                  : cell.isFull
+                                  ? 'bg-red-100/80 text-red-900'
+                                  : 'bg-violet-100/80 text-violet-950'
+                              }`}
+                            >
+                              {shortName}
+                            </span>
+                          );
+                        })}
+                        {cell.colleagues.length > 2 && (
+                          <span
+                            className={`block text-[8px] font-mono-nums leading-none px-0.5 ${
+                              !cell.isFull && cell.iso >= startDate && cell.iso <= endDate
+                                ? 'text-purple-200'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            +{cell.colleagues.length - 2} คน
+                          </span>
+                        )}
+                      </div>
+                    </button>
+                  )
+                )}
+              </div>
+
+              {/* Selected Date Booked Colleagues Inspector */}
+              <div className="bg-white border border-violet-200/80 rounded-xl p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-bold text-slate-900 font-mono-nums">
+                    รายชื่อผู้จองวันลาวันที่ {selectedInspectorDate} ({inspectorColleagues.length}/{DAILY_LEAVE_HARD_CAP} คน)
+                  </span>
+                  {holidayMap.get(selectedInspectorDate) && (
+                    <span className="text-[11px] font-medium text-rose-700">
+                      {holidayMap.get(selectedInspectorDate)}
+                    </span>
+                  )}
+                </div>
+
+                {inspectorColleagues.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    ยังไม่มีผู้จองวันลาในวันนี้ (ว่างจองได้สูงสุด {DAILY_LEAVE_HARD_CAP} คน)
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {inspectorColleagues.map((col) => (
+                      <div
+                        key={col.requestId}
+                        className="flex flex-wrap items-center justify-between gap-2 text-xs py-1 px-2.5 bg-violet-50/55 border border-violet-100 rounded-lg"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-slate-900">{col.applicantName}</span>
+                          <span className="text-[11px] text-slate-500 ml-1.5">
+                            · {DEPARTMENT_GROUP_LABELS[col.departmentGroup]}
+                            {col.dayPortion && col.dayPortion !== 'full'
+                              ? ` · ${DAY_PORTION_LABELS[col.dayPortion]}`
+                              : ''}
+                          </span>
+                        </div>
+                        <span
+                          className={`text-[11px] font-semibold shrink-0 ${
+                            col.status === 'approved' ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {col.status === 'approved' ? 'อนุมัติแล้ว' : 'รอพิจารณา'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Hard Daily Cap 3-Person Blocker */}
+            <AnimatePresence>
+              {blockedDatesInSelection.length > 0 && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  className="flex items-start gap-2.5 p-3.5 bg-red-50 border border-red-300 rounded-xl text-xs text-red-900"
+                >
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-700" />
+                  <div>
+                    <p className="font-bold">
+                      ไม่สามารถจองวันลาได้ (ครบโควต้า {DAILY_LEAVE_HARD_CAP} คน/วันแล้ว)
+                    </p>
+                    <p className="mt-0.5 font-mono-nums">
+                      วันที่เต็มแล้ว: {blockedDatesInSelection.join(', ')} กรุณาเลือกวันอื่นที่ยังมีโควต้าว่าง
+                    </p>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <AnimatePresence>
+              {exceedsBalance && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  className="flex items-start gap-2.5 p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900"
+                >
+                  <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    จำนวนวันที่ขอ ({computedDays} วัน) เกินยอดวันลาคงเหลือปัจจุบัน ({selectedQuotaRemaining}{' '}
+                    วัน) หัวหน้างานจะพิจารณาเป็นกรณีพิเศษ
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                3. เหตุผลการลา
+              </label>
+              <textarea
+                rows={3}
+                required
+                maxLength={SCHEMA_LIMITS.REASON_MAX}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="ระบุเหตุผลสั้นๆ เพื่อประกอบการพิจารณาของหัวหน้างาน"
+                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+              />
+            </div>
+
+            {/* Substitute Name & Contact */}
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  4. ผู้ปฏิบัติงานแทน / ผู้รับแลกเวร (ระบุชื่อถ้ามี)
+                </label>
+                <input
+                  type="text"
+                  maxLength={SCHEMA_LIMITS.NAME_MAX}
+                  value={substituteName}
+                  onChange={(e) => setSubstituteName(e.target.value)}
+                  placeholder="ระบุชื่อ-นามสกุลผู้ปฏิบัติงานแทน (เพื่อรักษาความเป็นส่วนตัวของบุคลากร)"
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  เบอร์ติดต่อระหว่างลา
+                </label>
+                <input
+                  type="text"
+                  maxLength={SCHEMA_LIMITS.CONTACT_LEAVE_MAX}
+                  value={contactDuringLeave}
+                  onChange={(e) => setContactDuringLeave(e.target.value)}
+                  placeholder="08X-XXX-XXXX"
+                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                />
+              </div>
+            </div>
+
+            {/* Medical Certificate / Document Attachment */}
+            <div className="space-y-2">
+              <label className="block text-xs font-semibold text-slate-700">
+                5. แนบเอกสารประกอบ / ใบรับรองแพทย์ (ไม่บังคับ · JPG, PNG, PDF ไม่เกิน 2 MB)
+              </label>
+              {!attachmentUrl ? (
+                <label className="flex items-center justify-center gap-2 min-h-[48px] px-4 py-2.5 border border-dashed border-slate-300 rounded-xl text-xs font-medium text-slate-700 bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer">
+                  <Upload className="w-4 h-4 text-violet-900" />
+                  <span>{uploadingFile ? 'กำลังอัปโหลดเอกสารขึ้นระบบ...' : 'เลือกไฟล์เอกสารแนบ'}</span>
+                  <input
+                    type="file"
+                    accept=".jpg,.jpeg,.png,.pdf,image/jpeg,image/png,application/pdf"
+                    disabled={uploadingFile}
+                    onChange={handleFileSelected}
+                    className="sr-only"
+                  />
+                </label>
+              ) : (
+                <div className="flex items-center justify-between gap-3 px-3.5 py-2.5 bg-violet-50 border border-violet-200 rounded-xl text-xs">
+                  <button
+                    type="button"
+                    onClick={() => openAuthenticatedAttachment(attachmentUrl)}
+                    className="inline-flex items-center gap-1.5 font-medium text-violet-900 hover:underline truncate cursor-pointer"
+                  >
+                    <Paperclip className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{attachmentName}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAttachmentName('');
+                      setAttachmentUrl('');
+                    }}
+                    className="p-1.5 text-red-700 hover:bg-red-100 rounded-lg cursor-pointer shrink-0"
+                    aria-label="ลบไฟล์แนบ"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+              {uploadError && <p className="text-xs text-red-700">{uploadError}</p>}
+            </div>
+
+            <div className="border-t border-slate-100 pt-4 space-y-2">
+              <p className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                <Bell className="w-3.5 h-3.5 text-violet-900" />
+                ช่องทางแจ้งเตือนอัตโนมัติเมื่ออนุมัติ
+              </p>
+              <div className="flex flex-wrap gap-4">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer min-h-[36px]">
+                  <input
+                    type="checkbox"
+                    checked={notifyEmail}
+                    onChange={(e) => setNotifyEmail(e.target.checked)}
+                    className="w-4 h-4 accent-violet-900"
+                  />
+                  แจ้งเตือนผ่าน Email ({contact.email || 'ยังไม่ได้ระบุ'})
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer min-h-[36px]">
+                  <input
+                    type="checkbox"
+                    checked={notifyLine}
+                    onChange={(e) => setNotifyLine(e.target.checked)}
+                    className="w-4 h-4 accent-violet-900"
+                  />
+                  แจ้งเตือนผ่าน LINE
+                </label>
+              </div>
+            </div>
+
+            <AnimatePresence>
+              {submitMessage && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  className={`p-3.5 rounded-xl text-xs font-medium border ${
+                    submitMessage.type === 'ok'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-900'
+                  }`}
+                >
+                  {submitMessage.text}
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            <motion.button
+              whileTap={{ scale: 0.98 }}
+              type="submit"
+              disabled={submitting || uploadingFile || blockedDatesInSelection.length > 0}
+              className="w-full min-h-[48px] px-5 py-3 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
+            >
+              {blockedDatesInSelection.length > 0
+                ? `ไม่สามารถจองได้ (ครบโควต้า ${DAILY_LEAVE_HARD_CAP} คน/วัน)`
+                : submitting
+                ? 'กำลังส่งคำขอขึ้นระบบคลาวด์...'
+                : 'ยืนยันส่งคำขอจองวันลา'}
+            </motion.button>
+          </form>
+        </section>
+
+        {/* Real-Time Request Tracking List */}
+        <section className="lg:col-span-7 surface-soft rounded-3xl p-6 sm:p-8">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+            <div>
+              <h2 className="text-lg font-bold text-slate-900">
+                ติดตามสถานะคำขอลาของคุณ (เรียลไทม์)
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                อัปเดตสถานะการรับรองเวรแทน เอกสารแนบ และพิมพ์ใบลาราชการ PDF ได้ทันที
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {myRequests.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleExportMyCsv}
+                  className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-violet-900 bg-violet-50/80 border border-violet-200/80 rounded-xl hover:bg-violet-100/70 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  ส่งออก CSV
+                </button>
+              )}
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
+              {(
+                [
+                  { id: 'all', label: 'ทั้งหมด' },
+                  { id: 'pending', label: 'รอพิจารณา' },
+                  { id: 'approved', label: 'อนุมัติแล้ว' },
+                  { id: 'rejected', label: 'ไม่อนุมัติ' },
+                ] as const
+              ).map((tab) => {
+                const active = statusFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`relative min-h-[36px] px-3 py-1 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      active ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="myLeaveStatusPill"
+                        transition={{ duration: 0.18, ease: EASE_OUT }}
+                        className="absolute inset-0 bg-white rounded-lg shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
+              </div>
+            </div>
+          </div>
+
+          {filteredRequests.length === 0 ? (
+            <div className="border border-dashed border-slate-200 rounded-xl p-10 text-center">
+              <p className="text-sm font-medium text-slate-700 mb-1">
+                ยังไม่มีรายการคำขอลาในหมวดหมู่นี้
+              </p>
+              <p className="text-xs text-slate-500">
+                เมื่อคุณส่งคำขอลาจากแบบฟอร์มด้านซ้าย สถานะและการแจ้งเตือนจะปรากฏที่นี่ทันที
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100">
+              <AnimatePresence mode="popLayout">
+                {filteredRequests.map((req) => (
+                  <motion.div
+                    layout
+                    key={req.requestId}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    transition={{ duration: 0.2, ease: EASE_OUT }}
+                    className="py-5 first:pt-0 last:pb-0 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                        <span className="font-semibold text-slate-900 text-sm">
+                          {LEAVE_TYPE_LABELS[req.leaveType]}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono-nums text-slate-700">
+                          {req.startDate} ถึง {req.endDate} ({req.totalDays} วัน
+                          {req.dayPortion && req.dayPortion !== 'full'
+                            ? ` · ${req.dayPortion === 'morning' ? 'ครึ่งวันเช้า' : 'ครึ่งวันบ่าย'}`
+                            : ''})
+                        </span>
+                      </div>
+                      <StatusBadgeText status={req.status} />
+                    </div>
+
+                    <p className="text-sm text-slate-700">{req.reason}</p>
+
+                    {/* 3-Step Animated Approval Progress Stepper */}
+                    <div className="bg-slate-50/80 border border-slate-200/70 rounded-xl px-3.5 py-2.5 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-medium">
+                        <span className="text-violet-900">1. ยื่นคำขอแล้ว</span>
+                        <span
+                          className={
+                            req.status === 'approved'
+                              ? 'text-emerald-700 font-semibold'
+                              : req.status === 'rejected'
+                              ? 'text-red-700 font-semibold'
+                              : req.status === 'cancelled'
+                              ? 'text-slate-500'
+                              : 'text-amber-700 font-semibold'
+                          }
+                        >
+                          2. {req.status === 'pending' ? 'รอหัวหน้างานพิจารณา' : LEAVE_STATUS_LABELS[req.status]}
+                        </span>
+                        <span
+                          className={
+                            req.status === 'approved' || req.status === 'rejected'
+                              ? 'text-violet-900 font-semibold'
+                              : 'text-slate-400'
+                          }
+                        >
+                          3. แจ้งผล Email / LINE
+                        </span>
+                      </div>
+                      <div className="h-1.5 bg-slate-200/80 rounded-full overflow-hidden">
+                        <motion.div
+                          initial={{ scaleX: 0 }}
+                          animate={{
+                            scaleX:
+                              req.status === 'approved' || req.status === 'rejected'
+                                ? 1
+                                : req.status === 'cancelled'
+                                ? 0.35
+                                : 0.56,
+                          }}
+                          transition={{ duration: 0.45, ease: EASE_OUT }}
+                          style={{ originX: 0 }}
+                          className={`h-full rounded-full ${
+                            req.status === 'approved'
+                              ? 'bg-emerald-600'
+                              : req.status === 'rejected'
+                              ? 'bg-red-600'
+                              : req.status === 'cancelled'
+                              ? 'bg-slate-400'
+                              : 'bg-amber-500'
+                          }`}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
+                      {req.substituteName && (
+                        <span>
+                          ผู้ปฏิบัติงานแทน: <strong className="text-slate-700">{req.substituteName}</strong> ·{' '}
+                          <span
+                            className={
+                              req.substituteStatus === 'accepted'
+                                ? 'text-emerald-700 font-semibold'
+                                : req.substituteStatus === 'declined'
+                                ? 'text-red-700 font-semibold'
+                                : 'text-amber-700 font-medium'
+                            }
+                          >
+                            {SUBSTITUTE_STATUS_LABELS[req.substituteStatus]}
+                          </span>
+                        </span>
+                      )}
+                      {req.reviewedByName && <span>ผู้พิจารณา: {req.reviewedByName}</span>}
+                      {req.supervisorNote && (
+                        <span className="text-slate-700 font-medium">
+                          ความเห็นหัวหน้างาน: {req.supervisorNote}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <div className="flex flex-wrap items-center gap-3 text-xs text-slate-500">
+                        <span className="inline-flex items-center gap-1">
+                          <Mail className="w-3.5 h-3.5" />
+                          {req.notifyEmail ? 'Email เปิด' : 'Email ปิด'}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <MessageSquare className="w-3.5 h-3.5" />
+                          {req.notifyLine ? 'LINE เปิด' : 'LINE ปิด'}
+                        </span>
+                        {req.attachmentUrl && (
+                          <button
+                            type="button"
+                            onClick={() => openAuthenticatedAttachment(req.attachmentUrl)}
+                            className="inline-flex items-center gap-1 text-violet-900 font-medium hover:underline cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            ดูเอกสารแนบ ({req.attachmentName || 'ไฟล์แนบ'})
+                          </button>
+                        )}
+                        {req.status !== 'pending' && req.status !== 'cancelled' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-violet-900 font-medium">
+                              {NOTIFICATION_STATUS_LABELS[req.notificationStatus]}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setPrintingRequest(req)}
+                          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <Printer className="w-3.5 h-3.5" />
+                          พิมพ์ใบลา
+                        </button>
+                        {req.status === 'pending' && (
+                          <button
+                            type="button"
+                            disabled={cancellingId === req.requestId}
+                            onClick={() => handleCancelRequest(req.requestId)}
+                            className="min-h-[36px] px-3 py-1.5 text-xs font-medium text-red-700 border border-red-200 rounded-lg hover:bg-red-50 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            {cancellingId === req.requestId ? 'กำลังยกเลิก...' : 'ยกเลิกคำขอ'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </motion.div>
+                ))}
+              </AnimatePresence>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* OR Shift Schedule & Online Shift Swap Board */}
+      <section id="my-shifts-section" className="surface-soft rounded-3xl p-6 sm:p-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div>
+            <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+              <ArrowLeftRight className="w-5 h-5 text-violet-900" />
+              ตารางเวรปฏิบัติงานของฉัน & กระดานขอสลับเวรออนไลน์
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              ตรวจสอบตารางเวรห้องผ่าตัดที่ได้รับมอบหมาย และยื่นคำขอสลับเวรกับเพื่อนร่วมงานให้หัวหน้างานอนุมัติแบบเรียลไทม์
+            </p>
+          </div>
+          <span className="text-xs font-mono-nums font-semibold text-violet-900">
+            เวรของฉันทั้งหมด {myShifts.length} รายการ
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+          {/* Assigned Shifts List */}
+          <div className="lg:col-span-6 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">ตารางเวรที่ได้รับมอบหมาย</h3>
+            {myShifts.length === 0 ? (
+              <div className="border border-dashed border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500">
+                ยังไม่มีรายการจัดตารางเวรที่ได้รับมอบหมายในระบบ
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                {myShifts.map((sh) => {
+                  const selected = swapShiftId === sh.shiftId;
+                  return (
+                    <div
+                      key={sh.shiftId}
+                      className={`border rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 transition-colors ${
+                        selected
+                          ? 'border-violet-900 bg-violet-50/50'
+                          : 'border-slate-200 bg-white'
+                      }`}
+                    >
+                      <div className="space-y-1 text-xs">
+                        <p className="font-bold text-slate-900 font-mono-nums text-sm">
+                          {sh.date}
+                        </p>
+                        <p className="font-medium text-violet-900">
+                          {SHIFT_TYPE_LABELS[sh.shiftType]}
+                        </p>
+                        <p className="text-slate-500">สถานที่: {sh.location}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSwapShiftId(sh.shiftId)}
+                        className="min-h-[36px] px-3 py-1.5 text-xs font-semibold border border-violet-900/30 text-violet-900 rounded-lg hover:bg-violet-50 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {selected ? 'เลือกสลับเวรนี้อยู่' : 'ขอสลับเวรนี้'}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          {/* Swap Request Form & Submitted History */}
+          <div className="lg:col-span-6 space-y-6">
+            <form
+              onSubmit={handleCreateSwapRequest}
+              className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4"
+            >
+              <h3 className="text-sm font-bold text-slate-900">ยื่นคำขอสลับเวรปฏิบัติงาน</h3>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  เลือกเวรที่ต้องการขอสลับ
+                </label>
+                <select
+                  value={swapShiftId}
+                  onChange={(e) => setSwapShiftId(e.target.value)}
+                  disabled={myShifts.length === 0}
+                  className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white"
+                >
+                  {myShifts.length === 0 ? (
+                    <option value="">ไม่มีตารางเวรในระบบ</option>
+                  ) : (
+                    myShifts.map((sh) => (
+                      <option key={sh.shiftId} value={sh.shiftId}>
+                        {sh.date} · {SHIFT_TYPE_LABELS[sh.shiftType]} ({sh.location})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    ชื่อเพื่อนร่วมงานผู้รับเวรแทน *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={SCHEMA_LIMITS.NAME_MAX}
+                    value={swapTargetName}
+                    onChange={(e) => setSwapTargetName(e.target.value)}
+                    placeholder="ระบุชื่อ-นามสกุลผู้รับสลับเวร"
+                    className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    รหัสประจำตัวระบบผู้รับเวร (ไม่บังคับ)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={SCHEMA_LIMITS.ID_MAX}
+                    value={swapTargetUid}
+                    onChange={(e) => setSwapTargetUid(e.target.value)}
+                    placeholder="วาง UID เพื่อส่งให้เพื่อนกดรับโดยตรง"
+                    className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-xs font-mono-nums"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                  เหตุผลการขอสลับเวร
+                </label>
+                <input
+                  type="text"
+                  maxLength={SCHEMA_LIMITS.REASON_MAX}
+                  value={swapReason}
+                  onChange={(e) => setSwapReason(e.target.value)}
+                  placeholder="เช่น ติดภารกิจส่วนตัว / ขอสลับวันลาพักผ่อน"
+                  className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-xs"
+                />
+              </div>
+
+              {swapMessage && (
+                <p
+                  className={`text-xs rounded-xl px-3.5 py-2.5 ${
+                    swapMessage.type === 'ok'
+                      ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                      : 'bg-red-50 text-red-700 border border-red-200'
+                  }`}
+                >
+                  {swapMessage.text}
+                </p>
+              )}
+
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="submit"
+                disabled={submittingSwap || myShifts.length === 0}
+                className="w-full min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
+              >
+                {submittingSwap ? 'กำลังส่งคำขอ...' : 'ส่งคำขอสลับเวรให้หัวหน้างาน'}
+              </motion.button>
+            </form>
+
+            {myRequestedSwaps.length > 0 && (
+              <div className="space-y-2.5">
+                <h4 className="text-xs font-bold text-slate-700">
+                  ประวัติคำขอสลับเวรที่คุณส่ง ({myRequestedSwaps.length})
+                </h4>
+                {myRequestedSwaps.map((swp) => (
+                  <div
+                    key={swp.swapId}
+                    className="bg-white border border-slate-200 rounded-xl p-3.5 text-xs space-y-1.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-slate-900 font-mono-nums">
+                        {swp.shiftDate} · {SHIFT_TYPE_LABELS[swp.shiftType]}
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          swp.supervisorStatus === 'approved'
+                            ? 'text-emerald-700'
+                            : swp.supervisorStatus === 'rejected'
+                              ? 'text-red-700'
+                              : 'text-amber-700'
+                        }`}
+                      >
+                        {SWAP_SUPERVISOR_STATUS_LABELS[swp.supervisorStatus]}
+                      </span>
+                    </div>
+                    <p className="text-slate-600">
+                      ขอสลับกับ: <strong className="text-slate-900">{swp.targetName}</strong> ·{' '}
+                      <span>{SWAP_TARGET_STATUS_LABELS[swp.targetStatus]}</span>
+                    </p>
+                    {swp.supervisorStatus === 'pending' && (
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          disabled={cancellingSwapId === swp.swapId}
+                          onClick={() => handleCancelSwap(swp.swapId)}
+                          className="text-xs text-red-700 hover:underline cursor-pointer"
+                        >
+                          {cancellingSwapId === swp.swapId ? 'กำลังยกเลิก...' : 'ยกเลิกคำขอสลับเวร'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <AnimatePresence>
+        {printingRequest && (
+          <OfficialLeavePrintModal
+            request={printingRequest}
+            applicantProfile={profile}
+            onClose={() => setPrintingRequest(null)}
+          />
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

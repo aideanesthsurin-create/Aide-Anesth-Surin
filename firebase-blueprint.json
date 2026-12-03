@@ -1,0 +1,410 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Operational staff profile and annual leave quota balances without direct PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the staff member.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "description": "Optional unique username for staff login.",
+          "maxLength": 40
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Full Thai/English name of the staff member.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "position": {
+          "type": "string",
+          "description": "Official hospital job title.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "departmentGroup": {
+          "type": "string",
+          "description": "Clinical sub-unit within the Anesthesiology Department.",
+          "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"]
+        },
+        "employmentType": {
+          "type": "string",
+          "description": "Government hospital employment classification.",
+          "enum": ["civil_servant", "government_employee", "ministry_staff"]
+        },
+        "role": {
+          "type": "string",
+          "description": "Access control role within the leave management system.",
+          "enum": ["staff", "supervisor", "hr", "admin"]
+        },
+        "annualQuota": { "type": "number" },
+        "annualCarryOver": { "type": "number" },
+        "annualUsed": { "type": "number" },
+        "sickQuota": { "type": "number" },
+        "sickUsed": { "type": "number" },
+        "personalQuota": { "type": "number" },
+        "personalUsed": { "type": "number" },
+        "authorizedReviewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "displayName", "position", "departmentGroup", "employmentType",
+        "role", "annualQuota", "annualCarryOver", "annualUsed",
+        "sickQuota", "sickUsed", "personalQuota", "personalUsed",
+        "authorizedReviewerUids", "createdAt", "updatedAt"
+      ]
+    },
+    "UserPrivateContact": {
+      "title": "UserPrivateContact",
+      "description": "Isolated PII contact channels for automated email and LINE approval alerts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "lineUserId": { "type": "string", "maxLength": 128 },
+        "emailNotifyEnabled": { "type": "boolean" },
+        "lineNotifyEnabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "phone", "lineUserId", "emailNotifyEnabled", "lineNotifyEnabled", "updatedAt"]
+    },
+    "AdminRegistry": {
+      "title": "AdminRegistry",
+      "description": "Authoritative registry of department system administrators.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "grantedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedByUid", "createdAt"]
+    },
+    "LeaveRequest": {
+      "title": "LeaveRequest",
+      "description": "Staff leave booking application with substitute confirmation, attachment URL, and supervisor approval workflow.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "applicantPosition": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "leaveType": { "type": "string", "enum": ["annual", "sick", "personal", "maternity", "training", "ordination"] },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "totalDays": { "type": "number" },
+        "dayPortion": { "type": "string", "enum": ["full", "morning", "afternoon"] },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "substituteUid": { "type": "string", "maxLength": 128 },
+        "substituteName": { "type": "string", "maxLength": 120 },
+        "substituteStatus": { "type": "string", "enum": ["none", "pending_acceptance", "accepted", "declined"] },
+        "contactDuringLeave": { "type": "string", "maxLength": 80 },
+        "attachmentName": { "type": "string", "maxLength": 180 },
+        "attachmentUrl": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "supervisorNote": { "type": "string", "maxLength": 500 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "notifyEmail": { "type": "boolean" },
+        "notifyLine": { "type": "boolean" },
+        "notificationStatus": { "type": "string", "enum": ["pending", "sent", "partial", "skipped", "failed"] },
+        "authorizedReviewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId", "applicantUid", "applicantName", "applicantPosition",
+        "departmentGroup", "leaveType", "startDate", "endDate", "totalDays",
+        "reason", "substituteUid", "substituteName", "substituteStatus",
+        "contactDuringLeave", "attachmentName", "attachmentUrl", "status",
+        "supervisorNote", "reviewedByUid", "reviewedByName",
+        "notifyEmail", "notifyLine", "notificationStatus",
+        "authorizedReviewerUids", "createdAt", "updatedAt"
+      ]
+    },
+    "LeaveCoverageSlot": {
+      "title": "LeaveCoverageSlot",
+      "description": "Department leave slot showing colleague name and leave dates on shared booking calendar without exposing PII.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "dayPortion": { "type": "string", "enum": ["full", "morning", "afternoon"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "cancelled"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "createdByUid", "departmentGroup", "startDate", "endDate", "status", "updatedAt"]
+    },
+    "StaffDirectoryPublic": {
+      "title": "StaffDirectoryPublic",
+      "description": "Minimal non-PII colleague name list for selecting substitute staff on leave applications.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "position": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "position", "departmentGroup", "isActive", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Department circulars, ITA transparency updates, PR news, and clinical SOP notices.",
+      "type": "object",
+      "properties": {
+        "announcementId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "enum": ["circular", "ita", "sop", "schedule", "news"] },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "publishedDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "isPinned": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["announcementId", "title", "category", "summary", "publishedDate", "authorUid", "authorName", "isPinned", "isPublished", "createdAt", "updatedAt"]
+    },
+    "NotificationLog": {
+      "title": "NotificationLog",
+      "description": "Audit log for automated Email and LINE dispatch events upon leave approval.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "leaveRequestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "emailSent": { "type": "boolean" },
+        "lineSent": { "type": "boolean" },
+        "deliveryDetail": { "type": "string", "maxLength": 400 },
+        "dispatchedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedReviewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "leaveRequestId", "recipientUid", "recipientName", "emailSent", "lineSent", "deliveryDetail", "dispatchedByUid", "authorizedReviewerUids", "createdAt"]
+    },
+    "DailyLeaveCount": {
+      "title": "DailyLeaveCount",
+      "description": "Anonymized daily aggregate booking count capped at maximum 3 concurrent staff per calendar date.",
+      "type": "object",
+      "properties": {
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "count": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["date", "count", "updatedAt"]
+    },
+    "DepartmentConfig": {
+      "title": "DepartmentConfig",
+      "description": "Department operational configurations (reviewers, staffing_rules, holidays).",
+      "type": "object",
+      "properties": {
+        "reviewerUids": { "type": "array" },
+        "maxAnesthesiologist": { "type": "number" },
+        "maxNurseAnesthetist": { "type": "number" },
+        "maxSupportStaff": { "type": "number" },
+        "customHolidays": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updatedAt"]
+    },
+    "ShiftAssignment": {
+      "title": "ShiftAssignment",
+      "description": "Assigned OR clinical shifts per staff member.",
+      "type": "object",
+      "properties": {
+        "shiftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "shiftType": { "type": "string", "enum": ["morning", "afternoon", "night", "oncall"] },
+        "location": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorizedReviewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shiftId", "staffUid", "staffName", "departmentGroup", "date", "shiftType", "location", "createdByUid", "authorizedReviewerUids", "createdAt", "updatedAt"]
+    },
+    "ShiftSwapRequest": {
+      "title": "ShiftSwapRequest",
+      "description": "Online shift swap workflow between staff and supervisor approval.",
+      "type": "object",
+      "properties": {
+        "swapId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shiftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "shiftDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "shiftType": { "type": "string", "enum": ["morning", "afternoon", "night", "oncall"] },
+        "requesterUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requesterName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "targetStatus": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "supervisorStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "authorizedReviewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["swapId", "shiftId", "shiftDate", "shiftType", "requesterUid", "requesterName", "targetUid", "targetName", "reason", "targetStatus", "supervisorStatus", "reviewedByUid", "reviewedByName", "authorizedReviewerUids", "createdAt", "updatedAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable HR/Admin audit trail for approvals, quota edits, rollovers, and CRUD events.",
+      "type": "object",
+      "properties": {
+        "auditId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetType": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 400 },
+        "authorizedReviewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["auditId", "actorUid", "actorName", "action", "targetType", "targetId", "summary", "authorizedReviewerUids", "createdAt"]
+    },
+    "ItaFeedbackItem": {
+      "title": "ItaFeedbackItem",
+      "description": "Verified ITA transparency feedback and suggestion inbox with HR/Admin responses.",
+      "type": "object",
+      "properties": {
+        "feedbackId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["suggestion", "complaint", "compliment", "ita_inquiry"] },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["new", "in_review", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 500 },
+        "authorizedReviewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["feedbackId", "senderUid", "senderName", "category", "subject", "message", "status", "adminReply", "authorizedReviewerUids", "createdAt", "updatedAt"]
+    },
+    "UsernameLookup": {
+      "title": "UsernameLookup",
+      "description": "Non-PII username-to-synthetic-login-email lookup directory.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "authEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "authEmail", "uid", "displayName", "updatedAt"]
+    },
+    "ActivityAlbum": {
+      "title": "ActivityAlbum",
+      "description": "Department clinical conferences, workshops, outreach, and team activity photo albums.",
+      "type": "object",
+      "properties": {
+        "albumId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "category": { "type": "string", "enum": ["conference", "workshop", "outreach", "wellness"] },
+        "eventDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "description": { "type": "string", "minLength": 1, "maxLength": 800 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "photographer": { "type": "string", "maxLength": 120 },
+        "isPinned": { "type": "boolean" },
+        "isPublished": { "type": "boolean" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["albumId", "title", "category", "eventDate", "description", "imageUrl", "photographer", "isPinned", "isPublished", "authorUid", "authorName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Operational staff profiles and leave balance quotas."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateContact" },
+      "description": "Isolated PII contact channels (email, phone, LINE User ID)."
+    },
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRegistry" },
+      "description": "Department administrators registry."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameLookup" },
+      "description": "Username resolution registry mapping staff usernames to synthetic Firebase Auth emails."
+    },
+    "/department_config/{docId}": {
+      "schema": { "$ref": "#/entities/DepartmentConfig" },
+      "description": "Reviewers list, OR staffing thresholds, and custom hospital holidays."
+    },
+    "/staff_directory/{userId}": {
+      "schema": { "$ref": "#/entities/StaffDirectoryPublic" },
+      "description": "Supervisor/HR directory of active staff names and roles."
+    },
+    "/daily_leave_counts/{dateIso}": {
+      "schema": { "$ref": "#/entities/DailyLeaveCount" },
+      "description": "Anonymized per-date leave booking count (maximum 3 staff per day)."
+    },
+    "/leave_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/LeaveRequest" },
+      "description": "Staff leave booking applications and approval state."
+    },
+    "/leave_coverage/{requestId}": {
+      "schema": { "$ref": "#/entities/LeaveCoverageSlot" },
+      "description": "Shared department leave coverage slots displaying who has booked leave on each date."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Department announcements, PR news, ITA documents, and SOP bulletins."
+    },
+    "/activity_albums/{albumId}": {
+      "schema": { "$ref": "#/entities/ActivityAlbum" },
+      "description": "Department activity photo gallery albums."
+    },
+    "/notification_logs/{logId}": {
+      "schema": { "$ref": "#/entities/NotificationLog" },
+      "description": "Delivery audit logs for Email and LINE notifications."
+    },
+    "/shift_assignments/{shiftId}": {
+      "schema": { "$ref": "#/entities/ShiftAssignment" },
+      "description": "OR shift assignments per staff member."
+    },
+    "/shift_swaps/{swapId}": {
+      "schema": { "$ref": "#/entities/ShiftSwapRequest" },
+      "description": "Staff shift swap requests and supervisor approvals."
+    },
+    "/audit_logs/{auditId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable HR and Admin audit trail."
+    },
+    "/ita_feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/ItaFeedbackItem" },
+      "description": "ITA transparency suggestions and complaints inbox."
+    }
+  }
+}

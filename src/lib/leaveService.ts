@@ -1,0 +1,2459 @@
+import {
+  deleteDoc,
+  doc,
+  getDoc,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { signInWithEmailAndPassword, type User } from 'firebase/auth';
+import { auth, db, handleFirestoreError, OperationType, provisionAuthUser } from './firebase';
+import {
+  ACTIVITY_CATEGORY_LABELS,
+  ANNOUNCEMENT_CATEGORY_LABELS,
+  BOOTSTRAP_ADMIN_EMAIL,
+  DAILY_LEAVE_HARD_CAP,
+  SCHEMA_LIMITS,
+  STAFF_AUTH_EMAIL_DOMAIN,
+  type ActivityAlbumItem,
+  type ActivityCategory,
+  type Announcement,
+  type AnnouncementCategory,
+  type DailyLeaveCount,
+  type DayPortion,
+  type DepartmentGroup,
+  type EmploymentType,
+  type HolidayItem,
+  type ItaFeedbackCategory,
+  type ItaFeedbackItem,
+  type ItaFeedbackStatus,
+  type LeaveRequest,
+  type LeaveStatus,
+  type LeaveType,
+  type NotificationStatus,
+  type ShiftAssignment,
+  type ShiftSwapRequest,
+  type ShiftType,
+  type StaffingGuardrailConfig,
+  type SubstituteStatus,
+  type UserPrivateContact,
+  type UserProfile,
+  type UserRole,
+  type UsernameLookupRecord,
+} from '../types/anesthesiology';
+
+function clampString(value: string, maxLength: number): string {
+  return value.trim().slice(0, maxLength);
+}
+
+function generateSafeId(prefix: string): string {
+  const random = Math.random().toString(36).slice(2, 8);
+  const ts = Date.now().toString(36);
+  return `${prefix}_${ts}_${random}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+export function enumerateDateSpan(startDate: string, endDate: string, maxDays = 90): string[] {
+  if (!SCHEMA_LIMITS.DATE_PATTERN.test(startDate) || !SCHEMA_LIMITS.DATE_PATTERN.test(endDate)) {
+    return [];
+  }
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${endDate}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) {
+    return [];
+  }
+
+  const dates: string[] = [];
+  const cur = new Date(start);
+  while (cur <= end && dates.length <= maxDays) {
+    const yyyy = cur.getFullYear();
+    const mm = String(cur.getMonth() + 1).padStart(2, '0');
+    const dd = String(cur.getDate()).padStart(2, '0');
+    dates.push(`${yyyy}-${mm}-${dd}`);
+    cur.setDate(cur.getDate() + 1);
+  }
+  return dates;
+}
+
+export async function getActiveReviewerUids(): Promise<string[]> {
+  try {
+    const snap = await getDoc(doc(db, 'department_config', 'reviewers'));
+    if (snap.exists()) {
+      const data = snap.data() as { reviewerUids?: unknown };
+      if (Array.isArray(data.reviewerUids)) {
+        return data.reviewerUids
+          .filter((id): id is string => typeof id === 'string' && SCHEMA_LIMITS.ID_PATTERN.test(id))
+          .slice(0, 20);
+      }
+    }
+    return [];
+  } catch {
+    return [];
+  }
+}
+
+export async function ensureUserProfileAndContact(firebaseUser: User): Promise<{
+  profile: UserProfile;
+  contact: UserPrivateContact;
+}> {
+  const uid = firebaseUser.uid;
+  const userDocRef = doc(db, 'users', uid);
+  const contactDocRef = doc(db, 'users', uid, 'private', 'contact');
+  const directoryDocRef = doc(db, 'staff_directory', uid);
+  const isBootstrap =
+    firebaseUser.emailVerified && firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL;
+
+  let profile: UserProfile | null = null;
+  try {
+    const snap = await getDoc(userDocRef);
+    if (snap.exists()) {
+      profile = snap.data() as UserProfile;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}`);
+  }
+
+  const reviewerUids = await getActiveReviewerUids();
+  if (isBootstrap && !reviewerUids.includes(uid)) {
+    reviewerUids.unshift(uid);
+  }
+
+  if (!profile) {
+    const defaultRole: UserRole = isBootstrap ? 'admin' : 'staff';
+    const displayName =
+      clampString(
+        firebaseUser.displayName || firebaseUser.email || 'เจ้าหน้าที่กลุ่มงานวิสัญญี',
+        SCHEMA_LIMITS.NAME_MAX
+      ) || 'เจ้าหน้าที่กลุ่มงานวิสัญญี';
+    const position = isBootstrap
+      ? 'หัวหน้ากลุ่มงาน / ผู้ดูแลระบบ'
+      : 'พยาบาลวิสัญญี / เจ้าหน้าที่';
+
+    const newProfile: Record<string, unknown> = {
+      uid,
+      displayName,
+      position,
+      departmentGroup: 'nurse_anesthetist' as DepartmentGroup,
+      employmentType: 'civil_servant' as EmploymentType,
+      role: defaultRole,
+      annualQuota: 10,
+      annualCarryOver: 5,
+      annualUsed: 0,
+      sickQuota: 60,
+      sickUsed: 0,
+      personalQuota: 45,
+      personalUsed: 0,
+      authorizedReviewerUids: reviewerUids.slice(0, 20),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await setDoc(userDocRef, newProfile);
+      await setDoc(directoryDocRef, {
+        uid,
+        displayName,
+        position,
+        departmentGroup: 'nurse_anesthetist',
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
+      if (isBootstrap) {
+        await setDoc(doc(db, 'department_config', 'reviewers'), {
+          reviewerUids: reviewerUids.slice(0, 20),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      const createdSnap = await getDoc(userDocRef);
+      profile = createdSnap.data() as UserProfile;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
+    }
+  } else {
+    try {
+      await setDoc(directoryDocRef, {
+        uid,
+        displayName: clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX),
+        position: clampString(profile.position, SCHEMA_LIMITS.POSITION_MAX),
+        departmentGroup: profile.departmentGroup,
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal sync
+    }
+  }
+
+  let contact: UserPrivateContact | null = null;
+  try {
+    const contactSnap = await getDoc(contactDocRef);
+    if (contactSnap.exists()) {
+      contact = contactSnap.data() as UserPrivateContact;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}/private/contact`);
+  }
+
+  if (!contact) {
+    const newContact: Record<string, unknown> = {
+      uid,
+      email: clampString(firebaseUser.email || '', SCHEMA_LIMITS.EMAIL_MAX),
+      phone: '',
+      lineUserId: '',
+      emailNotifyEnabled: true,
+      lineNotifyEnabled: true,
+      updatedAt: serverTimestamp(),
+    };
+    try {
+      await setDoc(contactDocRef, newContact);
+      const createdContact = await getDoc(contactDocRef);
+      contact = createdContact.data() as UserPrivateContact;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `users/${uid}/private/contact`);
+    }
+  }
+
+  return { profile: profile!, contact: contact! };
+}
+
+export function normalizeUsername(raw: string): string {
+  return raw.trim().toLowerCase().slice(0, SCHEMA_LIMITS.USERNAME_MAX);
+}
+
+export async function signInWithUsernamePassword(
+  usernameOrEmail: string,
+  password: string
+): Promise<User> {
+  const cleaned = usernameOrEmail.trim().toLowerCase();
+  if (!cleaned) {
+    throw new Error('กรุณากรอกชื่อผู้ใช้งาน (Username)');
+  }
+  if (!password) {
+    throw new Error('กรุณากรอกรหัสผ่าน');
+  }
+
+  let authEmail = cleaned;
+  if (!cleaned.includes('@')) {
+    if (
+      cleaned.length < SCHEMA_LIMITS.USERNAME_MIN ||
+      cleaned.length > SCHEMA_LIMITS.USERNAME_MAX ||
+      !SCHEMA_LIMITS.USERNAME_PATTERN.test(cleaned)
+    ) {
+      throw new Error('รูปแบบชื่อผู้ใช้งานไม่ถูกต้อง (ใช้ตัวอักษรภาษาอังกฤษ a-z, ตัวเลข, ., _, -)');
+    }
+    const lookupSnap = await getDoc(doc(db, 'usernames', cleaned));
+    if (!lookupSnap.exists()) {
+      throw new Error('ไม่พบชื่อผู้ใช้งานนี้ในระบบ กรุณาติดต่อฝ่ายบุคคลหรือผู้ดูแลระบบเพื่อออกบัญชี');
+    }
+    const record = lookupSnap.data() as UsernameLookupRecord;
+    authEmail = record.authEmail;
+  }
+
+  try {
+    const credential = await signInWithEmailAndPassword(auth, authEmail, password);
+    return credential.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (
+      code === 'auth/invalid-credential' ||
+      code === 'auth/wrong-password' ||
+      code === 'auth/user-not-found'
+    ) {
+      throw new Error('ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง');
+    }
+    if (code === 'auth/operation-not-allowed') {
+      throw new Error(
+        'ผู้ดูแลระบบยังไม่ได้เปิดใช้งาน Email/Password Sign-in ใน Firebase Console (Authentication → Sign-in method)'
+      );
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('มีการพยายามเข้าสู่ระบบหลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่');
+    }
+    throw err;
+  }
+}
+
+export async function claimOwnUsername(
+  profile: UserProfile,
+  rawUsername: string
+): Promise<string> {
+  const clean = normalizeUsername(rawUsername);
+  if (
+    clean.length < SCHEMA_LIMITS.USERNAME_MIN ||
+    clean.length > SCHEMA_LIMITS.USERNAME_MAX ||
+    !SCHEMA_LIMITS.USERNAME_PATTERN.test(clean)
+  ) {
+    throw new Error(
+      `ชื่อผู้ใช้งานต้องมี ${SCHEMA_LIMITS.USERNAME_MIN}–${SCHEMA_LIMITS.USERNAME_MAX} ตัวอักษร และใช้ได้เฉพาะ a-z, 0-9, จุด (.), _ หรือ -`
+    );
+  }
+
+  const usernameRef = doc(db, 'usernames', clean);
+  const existing = await getDoc(usernameRef);
+  if (existing.exists() && (existing.data() as UsernameLookupRecord).uid !== profile.uid) {
+    throw new Error(`ชื่อผู้ใช้งาน "${clean}" ถูกใช้งานโดยบุคลากรท่านอื่นแล้ว`);
+  }
+
+  const prevClean = profile.username ? normalizeUsername(profile.username) : '';
+  const authEmail =
+    auth.currentUser?.email || `${clean}@${STAFF_AUTH_EMAIL_DOMAIN}`;
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(usernameRef, {
+      username: clean,
+      authEmail,
+      uid: profile.uid,
+      displayName: clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'users', profile.uid), {
+      username: clean,
+      updatedAt: serverTimestamp(),
+    });
+    if (prevClean && prevClean !== clean && SCHEMA_LIMITS.USERNAME_PATTERN.test(prevClean)) {
+      batch.delete(doc(db, 'usernames', prevClean));
+    }
+    await batch.commit();
+    return clean;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `usernames/${clean}`);
+  }
+}
+
+export async function updateOwnProfileInfo(
+  uid: string,
+  updates: {
+    displayName: string;
+    position: string;
+    departmentGroup: DepartmentGroup;
+    employmentType: EmploymentType;
+  }
+): Promise<void> {
+  const safeName = clampString(updates.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่';
+  const safePos = clampString(updates.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่';
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), {
+      displayName: safeName,
+      position: safePos,
+      departmentGroup: updates.departmentGroup,
+      employmentType: updates.employmentType,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'staff_directory', uid), {
+      uid,
+      displayName: safeName,
+      position: safePos,
+      departmentGroup: updates.departmentGroup,
+      isActive: true,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
+}
+
+export async function updateOwnContactSettings(
+  uid: string,
+  updates: {
+    email: string;
+    phone: string;
+    lineUserId: string;
+    emailNotifyEnabled: boolean;
+    lineNotifyEnabled: boolean;
+  }
+): Promise<void> {
+  const path = `users/${uid}/private/contact`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'contact'), {
+      email: clampString(updates.email, SCHEMA_LIMITS.EMAIL_MAX),
+      phone: clampString(updates.phone, SCHEMA_LIMITS.PHONE_MAX),
+      lineUserId: clampString(updates.lineUserId, SCHEMA_LIMITS.LINE_ID_MAX),
+      emailNotifyEnabled: Boolean(updates.emailNotifyEnabled),
+      lineNotifyEnabled: Boolean(updates.lineNotifyEnabled),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function uploadLeaveAttachment(file: File): Promise<{ name: string; url: string }> {
+  if (file.size > 2 * 1024 * 1024) {
+    throw new Error('ขนาดไฟล์ต้องไม่เกิน 2 MB');
+  }
+  const base64Data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์ได้'));
+    reader.readAsDataURL(file);
+  });
+
+  const idToken = await auth.currentUser?.getIdToken();
+  const resp = await fetch('/api/attachments', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+    },
+    body: JSON.stringify({
+      fileName: file.name,
+      mimeType: file.type,
+      base64Data,
+    }),
+  });
+
+  const data = (await resp.json()) as { ok?: boolean; name?: string; url?: string; error?: string };
+  if (!resp.ok || !data.url) {
+    throw new Error(data.error || 'อัปโหลดเอกสารแนบไม่สำเร็จ');
+  }
+  return {
+    name: clampString(data.name || file.name, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
+    url: clampString(data.url, SCHEMA_LIMITS.ATTACHMENT_URL_MAX),
+  };
+}
+
+export async function openAuthenticatedAttachment(attachmentUrl: string): Promise<void> {
+  const idToken = await auth.currentUser?.getIdToken();
+  const resp = await fetch(attachmentUrl, {
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+  });
+  if (!resp.ok) {
+    throw new Error('ไม่สามารถเปิดดูเอกสารแนบได้');
+  }
+  const blob = await resp.blob();
+  const blobUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+}
+
+class BusinessValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'BusinessValidationError';
+  }
+}
+
+export async function submitLeaveRequest(params: {
+  profile: UserProfile;
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  totalDays: number;
+  dayPortion?: DayPortion;
+  reason: string;
+  substituteUid: string;
+  substituteName: string;
+  contactDuringLeave: string;
+  attachmentName: string;
+  attachmentUrl: string;
+  notifyEmail: boolean;
+  notifyLine: boolean;
+}): Promise<string> {
+  const dates = enumerateDateSpan(params.startDate, params.endDate, 90);
+  if (dates.length === 0) {
+    throw new Error('กรุณาเลือกช่วงวันที่ลาให้ถูกต้อง');
+  }
+  if (dates.length > 90) {
+    throw new Error('การยื่นคำขอลา 1 ครั้งต้องมีระยะเวลาไม่เกิน 90 วันปฏิทิน');
+  }
+
+  const requestId = generateSafeId('lr');
+  const reviewerUids = await getActiveReviewerUids();
+  const mergedReviewers = Array.from(
+    new Set([...(params.profile.authorizedReviewerUids || []), ...reviewerUids])
+  ).slice(0, 20);
+
+  const safeSubUid = clampString(params.substituteUid, SCHEMA_LIMITS.ID_MAX);
+  const substituteStatus: SubstituteStatus = safeSubUid ? 'pending_acceptance' : 'none';
+  const effectivePortion: DayPortion =
+    params.startDate === params.endDate && (params.dayPortion === 'morning' || params.dayPortion === 'afternoon')
+      ? params.dayPortion
+      : 'full';
+  const effectiveTotalDays =
+    effectivePortion === 'full'
+      ? Math.max(0.5, Math.min(180, Number(params.totalDays) || 1))
+      : 0.5;
+
+  const payload: Record<string, unknown> = {
+    requestId,
+    applicantUid: params.profile.uid,
+    applicantName: clampString(params.profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+    applicantPosition: clampString(params.profile.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
+    departmentGroup: params.profile.departmentGroup,
+    leaveType: params.leaveType,
+    startDate: params.startDate,
+    endDate: params.endDate,
+    totalDays: effectiveTotalDays,
+    dayPortion: effectivePortion,
+    reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || 'ลาราชการ',
+    substituteUid: safeSubUid,
+    substituteName: clampString(params.substituteName, SCHEMA_LIMITS.NAME_MAX),
+    substituteStatus,
+    contactDuringLeave: clampString(params.contactDuringLeave, SCHEMA_LIMITS.CONTACT_LEAVE_MAX),
+    attachmentName: clampString(params.attachmentName, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
+    attachmentUrl: clampString(params.attachmentUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX),
+    status: 'pending',
+    supervisorNote: '',
+    reviewedByUid: '',
+    reviewedByName: '',
+    notifyEmail: Boolean(params.notifyEmail),
+    notifyLine: Boolean(params.notifyLine),
+    notificationStatus: 'pending' as NotificationStatus,
+    authorizedReviewerUids: mergedReviewers,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  const coveragePayload: Record<string, unknown> = {
+    requestId,
+    createdByUid: params.profile.uid,
+    applicantName: clampString(params.profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+    departmentGroup: params.profile.departmentGroup,
+    startDate: params.startDate,
+    endDate: params.endDate,
+    dayPortion: effectivePortion,
+    status: 'pending',
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await runTransaction(db, async (tx) => {
+      // Read all daily count docs BEFORE any writes
+      const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
+      const countSnaps = await Promise.all(countRefs.map((ref) => tx.get(ref)));
+
+      const fullDates: string[] = [];
+      const currentCounts: number[] = countSnaps.map((snap, idx) => {
+        const count = snap.exists() ? Number((snap.data() as DailyLeaveCount).count || 0) : 0;
+        if (count >= DAILY_LEAVE_HARD_CAP) {
+          fullDates.push(dates[idx]);
+        }
+        return count;
+      });
+
+      if (fullDates.length > 0) {
+        throw new BusinessValidationError(
+          `ไม่สามารถจองวันลาได้ เนื่องจากวันที่ ${fullDates.join(', ')} มีผู้จองวันลาครบ ${DAILY_LEAVE_HARD_CAP} คนแล้ว`
+        );
+      }
+
+      dates.forEach((d, idx) => {
+        const ref = countRefs[idx];
+        const nextCount = currentCounts[idx] + 1;
+        tx.set(ref, {
+          date: d,
+          count: nextCount,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      tx.set(doc(db, 'leave_requests', requestId), payload);
+      tx.set(doc(db, 'leave_coverage', requestId), coveragePayload);
+    });
+    return requestId;
+  } catch (error) {
+    if (error instanceof BusinessValidationError) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, `leave_requests/${requestId}`);
+  }
+}
+
+export async function respondToSubstituteRequest(
+  requestId: string,
+  response: 'accepted' | 'declined'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'leave_requests', requestId), {
+      substituteStatus: response,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `leave_requests/${requestId}`);
+  }
+}
+
+export async function cancelOwnLeaveRequest(requestId: string): Promise<void> {
+  const reqRef = doc(db, 'leave_requests', requestId);
+  const covRef = doc(db, 'leave_coverage', requestId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists()) {
+        throw new BusinessValidationError('ไม่พบคำขอลาในระบบ');
+      }
+      const reqData = reqSnap.data() as LeaveRequest;
+      if (reqData.status !== 'pending') {
+        throw new BusinessValidationError('สามารถยกเลิกได้เฉพาะคำขอที่ยังรอพิจารณาเท่านั้น');
+      }
+
+      const covSnap = await tx.get(covRef);
+      const dates = enumerateDateSpan(reqData.startDate, reqData.endDate, 90);
+      const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
+      const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
+
+      tx.update(reqRef, {
+        status: 'cancelled',
+        updatedAt: serverTimestamp(),
+      });
+
+      if (covSnap.exists()) {
+        tx.update(covRef, {
+          status: 'cancelled',
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      countSnaps.forEach((snap, idx) => {
+        if (snap.exists()) {
+          const prev = Number((snap.data() as DailyLeaveCount).count || 0);
+          tx.update(countRefs[idx], {
+            count: Math.max(0, prev - 1),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+    });
+  } catch (error) {
+    if (error instanceof BusinessValidationError) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `leave_requests/${requestId}`);
+  }
+}
+
+export async function reviewLeaveRequest(params: {
+  request: LeaveRequest;
+  reviewer: UserProfile;
+  decision: 'approved' | 'rejected';
+  supervisorNote: string;
+}): Promise<{
+  emailSent: boolean;
+  lineSent: boolean;
+  details: string;
+  notificationStatus: NotificationStatus;
+}> {
+  const requestRef = doc(db, 'leave_requests', params.request.requestId);
+  const coverageRef = doc(db, 'leave_coverage', params.request.requestId);
+  const applicantRef = doc(db, 'users', params.request.applicantUid);
+  const safeNote = clampString(params.supervisorNote, SCHEMA_LIMITS.NOTE_MAX);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const reqSnap = await tx.get(requestRef);
+      if (!reqSnap.exists()) {
+        throw new BusinessValidationError('ไม่พบรายการคำขอลาในระบบ');
+      }
+      const reqData = reqSnap.data() as LeaveRequest;
+      if (reqData.status !== 'pending') {
+        throw new BusinessValidationError('คำขอนี้ได้รับการพิจารณาไปแล้ว');
+      }
+
+      const covSnap = await tx.get(coverageRef);
+      let applicantData: UserProfile | null = null;
+      if (params.decision === 'approved') {
+        const appSnap = await tx.get(applicantRef);
+        if (appSnap.exists()) {
+          applicantData = appSnap.data() as UserProfile;
+        }
+      }
+
+      const dates =
+        params.decision === 'rejected'
+          ? enumerateDateSpan(reqData.startDate, reqData.endDate, 90)
+          : [];
+      const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
+      const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
+
+      tx.update(requestRef, {
+        status: params.decision,
+        supervisorNote: safeNote,
+        reviewedByUid: params.reviewer.uid,
+        reviewedByName: clampString(params.reviewer.displayName, SCHEMA_LIMITS.NAME_MAX),
+        reviewedAt: serverTimestamp(),
+        notificationStatus: 'pending',
+        updatedAt: serverTimestamp(),
+      });
+
+      if (covSnap.exists()) {
+        tx.update(coverageRef, {
+          status: params.decision,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (params.decision === 'rejected') {
+        countSnaps.forEach((snap, idx) => {
+          if (snap.exists()) {
+            const prev = Number((snap.data() as DailyLeaveCount).count || 0);
+            tx.update(countRefs[idx], {
+              count: Math.max(0, prev - 1),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
+      }
+
+      if (params.decision === 'approved' && applicantData) {
+        const days = reqData.totalDays;
+        if (reqData.leaveType === 'annual') {
+          tx.update(applicantRef, {
+            annualUsed: Math.min(120, (applicantData.annualUsed || 0) + days),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (reqData.leaveType === 'sick') {
+          tx.update(applicantRef, {
+            sickUsed: Math.min(120, (applicantData.sickUsed || 0) + days),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (reqData.leaveType === 'personal') {
+          tx.update(applicantRef, {
+            personalUsed: Math.min(60, (applicantData.personalUsed || 0) + days),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
+  } catch (error) {
+    if (error instanceof BusinessValidationError) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `leave_requests/${params.request.requestId}`);
+  }
+
+  let recipientEmail = '';
+  let recipientLineUserId = '';
+  let allowEmail = params.request.notifyEmail;
+  let allowLine = params.request.notifyLine;
+
+  try {
+    const contactSnap = await getDoc(
+      doc(db, 'users', params.request.applicantUid, 'private', 'contact')
+    );
+    if (contactSnap.exists()) {
+      const contact = contactSnap.data() as UserPrivateContact;
+      recipientEmail = contact.email || '';
+      recipientLineUserId = contact.lineUserId || '';
+      allowEmail = allowEmail && contact.emailNotifyEnabled;
+      allowLine = allowLine && contact.lineNotifyEnabled;
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+
+  let emailSent = false;
+  let lineSent = false;
+  let details = 'ผู้ขอปิดรับการแจ้งเตือนอัตโนมัติ';
+  let notificationStatus: NotificationStatus = 'skipped';
+
+  if (allowEmail || allowLine) {
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      const resp = await fetch('/api/notify-leave-status', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+        },
+        body: JSON.stringify({
+          status: params.decision,
+          recipientName: params.request.applicantName,
+          recipientEmail,
+          recipientLineUserId,
+          leaveType: params.request.leaveType,
+          startDate: params.request.startDate,
+          endDate: params.request.endDate,
+          totalDays: params.request.totalDays,
+          reviewerName: params.reviewer.displayName,
+          supervisorNote: safeNote,
+          notifyEmail: allowEmail,
+          notifyLine: allowLine,
+        }),
+      });
+
+      if (resp.ok) {
+        const result = (await resp.json()) as {
+          emailSent: boolean;
+          lineSent: boolean;
+          details: string;
+        };
+        emailSent = Boolean(result.emailSent);
+        lineSent = Boolean(result.lineSent);
+        details = result.details || 'ดำเนินการส่งแจ้งเตือนแล้ว';
+        if (emailSent && lineSent) {
+          notificationStatus = 'sent';
+        } else if (emailSent || lineSent) {
+          notificationStatus = 'partial';
+        } else {
+          notificationStatus = 'failed';
+        }
+      } else {
+        details = `เซิร์ฟเวอร์แจ้งเตือนตอบกลับ HTTP ${resp.status}`;
+        notificationStatus = 'failed';
+      }
+    } catch (err) {
+      details = err instanceof Error ? err.message : 'ไม่สามารถเชื่อมต่อบริการแจ้งเตือนได้';
+      notificationStatus = 'failed';
+    }
+  }
+
+  try {
+    await updateDoc(requestRef, {
+      notificationStatus,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `leave_requests/${params.request.requestId}`);
+  }
+
+  const logId = generateSafeId('nlog');
+  try {
+    await setDoc(doc(db, 'notification_logs', logId), {
+      logId,
+      leaveRequestId: params.request.requestId,
+      recipientUid: params.request.applicantUid,
+      recipientName: clampString(params.request.applicantName, SCHEMA_LIMITS.NAME_MAX),
+      emailSent,
+      lineSent,
+      deliveryDetail: clampString(details, 400),
+      dispatchedByUid: params.reviewer.uid,
+      authorizedReviewerUids: params.request.authorizedReviewerUids.slice(0, 20),
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `notification_logs/${logId}`);
+  }
+
+  await writeAuditLog({
+    actorUid: params.reviewer.uid,
+    actorName: params.reviewer.displayName,
+    action: params.decision === 'approved' ? 'leave_approve' : 'leave_reject',
+    targetType: 'leave_request',
+    targetId: params.request.requestId,
+    summary: `${params.decision === 'approved' ? 'อนุมัติ' : 'ไม่อนุมัติ'}ใบลาของ ${params.request.applicantName} (${params.request.startDate}–${params.request.endDate}, ${params.request.totalDays} วัน)`,
+    reviewerUids: params.request.authorizedReviewerUids,
+  });
+
+  return { emailSent, lineSent, details, notificationStatus };
+}
+
+export async function updateStaffQuotaAndRole(params: {
+  targetUser: UserProfile;
+  allUsers: UserProfile[];
+  updates: {
+    displayName: string;
+    position: string;
+    departmentGroup: DepartmentGroup;
+    employmentType: EmploymentType;
+    role: UserRole;
+    annualQuota: number;
+    annualCarryOver: number;
+    annualUsed: number;
+    sickQuota: number;
+    sickUsed: number;
+    personalQuota: number;
+    personalUsed: number;
+  };
+}): Promise<void> {
+  const reviewerUids = Array.from(
+    new Set(
+      params.allUsers
+        .map((u) => (u.uid === params.targetUser.uid ? { ...u, role: params.updates.role } : u))
+        .filter((u) => u.role === 'supervisor' || u.role === 'hr' || u.role === 'admin')
+        .map((u) => u.uid)
+    )
+  ).slice(0, 20);
+
+  const path = `users/${params.targetUser.uid}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', params.targetUser.uid), {
+      displayName: clampString(params.updates.displayName, SCHEMA_LIMITS.NAME_MAX),
+      position: clampString(params.updates.position, SCHEMA_LIMITS.POSITION_MAX),
+      departmentGroup: params.updates.departmentGroup,
+      employmentType: params.updates.employmentType,
+      role: params.updates.role,
+      annualQuota: Math.max(0, Math.min(60, Number(params.updates.annualQuota) || 0)),
+      annualCarryOver: Math.max(0, Math.min(60, Number(params.updates.annualCarryOver) || 0)),
+      annualUsed: Math.max(0, Math.min(120, Number(params.updates.annualUsed) || 0)),
+      sickQuota: Math.max(0, Math.min(120, Number(params.updates.sickQuota) || 0)),
+      sickUsed: Math.max(0, Math.min(120, Number(params.updates.sickUsed) || 0)),
+      personalQuota: Math.max(0, Math.min(60, Number(params.updates.personalQuota) || 0)),
+      personalUsed: Math.max(0, Math.min(60, Number(params.updates.personalUsed) || 0)),
+      authorizedReviewerUids: reviewerUids,
+      updatedAt: serverTimestamp(),
+    });
+
+    // Propagate updated reviewer list across all staff docs so newly promoted supervisors/HR can list
+    params.allUsers.forEach((other) => {
+      if (other.uid !== params.targetUser.uid) {
+        batch.update(doc(db, 'users', other.uid), {
+          authorizedReviewerUids: reviewerUids,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    batch.set(doc(db, 'staff_directory', params.targetUser.uid), {
+      uid: params.targetUser.uid,
+      displayName: clampString(params.updates.displayName, SCHEMA_LIMITS.NAME_MAX),
+      position: clampString(params.updates.position, SCHEMA_LIMITS.POSITION_MAX),
+      departmentGroup: params.updates.departmentGroup,
+      isActive: true,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'department_config', 'reviewers'), {
+      reviewerUids,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+
+    // Sync admins registry if admin is promoting/demoting an admin
+    const currentUid = auth.currentUser?.uid;
+    if (currentUid) {
+      if (params.updates.role === 'admin' && params.targetUser.role !== 'admin') {
+        try {
+          const contactSnap = await getDoc(doc(db, 'users', params.targetUser.uid, 'private', 'contact'));
+          const targetEmail = contactSnap.exists()
+            ? String((contactSnap.data() as UserPrivateContact).email || '')
+            : `${params.targetUser.uid}@surinhospital.go.th`;
+          await setDoc(doc(db, 'admins', params.targetUser.uid), {
+            uid: params.targetUser.uid,
+            email: clampString(targetEmail || 'staff@surinhospital.go.th', SCHEMA_LIMITS.EMAIL_MAX),
+            grantedByUid: currentUid,
+            createdAt: serverTimestamp(),
+          });
+        } catch {
+          // Only admins can grant admin registry
+        }
+      } else if (
+        params.updates.role !== 'admin' &&
+        params.targetUser.role === 'admin' &&
+        params.targetUser.uid !== currentUid
+      ) {
+        try {
+          await deleteDoc(doc(db, 'admins', params.targetUser.uid));
+        } catch {
+          // Ignore if non-admin or absent
+        }
+      }
+    }
+    await writeAuditLog({
+      actorUid: currentUid || '',
+      actorName: auth.currentUser?.displayName || auth.currentUser?.email || 'ผู้ดูแลระบบ',
+      action: 'staff_quota_role_update',
+      targetType: 'user_profile',
+      targetId: params.targetUser.uid,
+      summary: `อัปเดตสิทธิ์ (${params.updates.role}) และโควตาวันลาของ ${params.updates.displayName}`,
+      reviewerUids,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Full Admin CRUD Operations ---
+
+export async function adminGetStaffContact(uid: string): Promise<UserPrivateContact | null> {
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'private', 'contact'));
+    return snap.exists() ? (snap.data() as UserPrivateContact) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `users/${uid}/private/contact`);
+  }
+}
+
+export async function adminCreateStaffMember(params: {
+  allUsers: UserProfile[];
+  customUid?: string;
+  username?: string;
+  password?: string;
+  displayName: string;
+  position: string;
+  departmentGroup: DepartmentGroup;
+  employmentType: EmploymentType;
+  role: UserRole;
+  annualQuota: number;
+  annualCarryOver: number;
+  annualUsed: number;
+  sickQuota: number;
+  sickUsed: number;
+  personalQuota: number;
+  personalUsed: number;
+  email: string;
+  phone: string;
+  lineUserId: string;
+}): Promise<string> {
+  const rawUsername = (params.username || '').trim();
+  const rawPassword = params.password || '';
+  let cleanUsername = '';
+
+  if (rawUsername || rawPassword) {
+    cleanUsername = normalizeUsername(rawUsername);
+    if (
+      cleanUsername.length < SCHEMA_LIMITS.USERNAME_MIN ||
+      cleanUsername.length > SCHEMA_LIMITS.USERNAME_MAX ||
+      !SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUsername)
+    ) {
+      throw new BusinessValidationError(
+        `Username ต้องมี ${SCHEMA_LIMITS.USERNAME_MIN}–${SCHEMA_LIMITS.USERNAME_MAX} ตัวอักษร และใช้ได้เฉพาะ a-z, 0-9, ., _, -`
+      );
+    }
+    if (rawPassword.length < 6) {
+      throw new BusinessValidationError('รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร');
+    }
+    const existingLookup = await getDoc(doc(db, 'usernames', cleanUsername));
+    if (existingLookup.exists()) {
+      throw new BusinessValidationError(`Username "${cleanUsername}" ถูกใช้งานในระบบแล้ว`);
+    }
+  }
+
+  let uid = '';
+  const authEmailForLogin = cleanUsername ? `${cleanUsername}@${STAFF_AUTH_EMAIL_DOMAIN}` : '';
+  if (cleanUsername && rawPassword) {
+    uid = await provisionAuthUser(authEmailForLogin, rawPassword);
+  } else {
+    const candidateUid = (params.customUid || '').trim();
+    uid =
+      candidateUid && SCHEMA_LIMITS.ID_PATTERN.test(candidateUid)
+        ? candidateUid.slice(0, SCHEMA_LIMITS.ID_MAX)
+        : generateSafeId('staff');
+  }
+
+  const reviewerUids = Array.from(
+    new Set([
+      ...params.allUsers
+        .filter((u) => u.role === 'supervisor' || u.role === 'hr' || u.role === 'admin')
+        .map((u) => u.uid),
+      ...(params.role === 'supervisor' || params.role === 'hr' || params.role === 'admin' ? [uid] : []),
+    ])
+  ).slice(0, 20);
+
+  const safeName = clampString(params.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่';
+  const safePos = clampString(params.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่';
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'users', uid), {
+      uid,
+      ...(cleanUsername ? { username: cleanUsername } : {}),
+      displayName: safeName,
+      position: safePos,
+      departmentGroup: params.departmentGroup,
+      employmentType: params.employmentType,
+      role: params.role,
+      annualQuota: Math.max(0, Math.min(60, Number(params.annualQuota) || 0)),
+      annualCarryOver: Math.max(0, Math.min(60, Number(params.annualCarryOver) || 0)),
+      annualUsed: Math.max(0, Math.min(120, Number(params.annualUsed) || 0)),
+      sickQuota: Math.max(0, Math.min(120, Number(params.sickQuota) || 0)),
+      sickUsed: Math.max(0, Math.min(120, Number(params.sickUsed) || 0)),
+      personalQuota: Math.max(0, Math.min(60, Number(params.personalQuota) || 0)),
+      personalUsed: Math.max(0, Math.min(60, Number(params.personalUsed) || 0)),
+      authorizedReviewerUids: reviewerUids,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'users', uid, 'private', 'contact'), {
+      uid,
+      email: clampString(params.email, SCHEMA_LIMITS.EMAIL_MAX),
+      phone: clampString(params.phone, SCHEMA_LIMITS.PHONE_MAX),
+      lineUserId: clampString(params.lineUserId, SCHEMA_LIMITS.LINE_ID_MAX),
+      emailNotifyEnabled: true,
+      lineNotifyEnabled: true,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'staff_directory', uid), {
+      uid,
+      displayName: safeName,
+      position: safePos,
+      departmentGroup: params.departmentGroup,
+      isActive: true,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (cleanUsername) {
+      batch.set(doc(db, 'usernames', cleanUsername), {
+        username: cleanUsername,
+        authEmail: authEmailForLogin,
+        uid,
+        displayName: safeName,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    if (params.role !== 'staff') {
+      batch.set(doc(db, 'department_config', 'reviewers'), {
+        reviewerUids,
+        updatedAt: serverTimestamp(),
+      });
+      params.allUsers.forEach((other) => {
+        batch.update(doc(db, 'users', other.uid), {
+          authorizedReviewerUids: reviewerUids,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    }
+
+    await batch.commit();
+
+    if (params.role === 'admin' && auth.currentUser?.uid) {
+      await setDoc(doc(db, 'admins', uid), {
+        uid,
+        email: clampString(params.email || authEmailForLogin || `${uid}@surinhospital.go.th`, SCHEMA_LIMITS.EMAIL_MAX),
+        grantedByUid: auth.currentUser.uid,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    await writeAuditLog({
+      actorUid: auth.currentUser?.uid || '',
+      actorName: auth.currentUser?.displayName || auth.currentUser?.email || 'ผู้ดูแลระบบ',
+      action: 'admin_create_staff',
+      targetType: 'user_profile',
+      targetId: uid,
+      summary: `เพิ่มบุคลากรใหม่: ${safeName}${cleanUsername ? ` (Username: ${cleanUsername})` : ''} (${params.role})`,
+      reviewerUids,
+    });
+
+    return uid;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
+  }
+}
+
+export async function adminUpdateStaffMemberAndContact(params: {
+  targetUser: UserProfile;
+  allUsers: UserProfile[];
+  profileUpdates: {
+    displayName: string;
+    position: string;
+    departmentGroup: DepartmentGroup;
+    employmentType: EmploymentType;
+    role: UserRole;
+    annualQuota: number;
+    annualCarryOver: number;
+    annualUsed: number;
+    sickQuota: number;
+    sickUsed: number;
+    personalQuota: number;
+    personalUsed: number;
+  };
+  contactUpdates: {
+    email: string;
+    phone: string;
+    lineUserId: string;
+    emailNotifyEnabled: boolean;
+    lineNotifyEnabled: boolean;
+  };
+}): Promise<void> {
+  await updateStaffQuotaAndRole({
+    targetUser: params.targetUser,
+    allUsers: params.allUsers,
+    updates: params.profileUpdates,
+  });
+
+  try {
+    await setDoc(doc(db, 'users', params.targetUser.uid, 'private', 'contact'), {
+      uid: params.targetUser.uid,
+      email: clampString(params.contactUpdates.email, SCHEMA_LIMITS.EMAIL_MAX),
+      phone: clampString(params.contactUpdates.phone, SCHEMA_LIMITS.PHONE_MAX),
+      lineUserId: clampString(params.contactUpdates.lineUserId, SCHEMA_LIMITS.LINE_ID_MAX),
+      emailNotifyEnabled: Boolean(params.contactUpdates.emailNotifyEnabled),
+      lineNotifyEnabled: Boolean(params.contactUpdates.lineNotifyEnabled),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${params.targetUser.uid}/private/contact`);
+  }
+}
+
+export async function adminDeleteStaffMember(
+  targetUid: string,
+  username?: string
+): Promise<void> {
+  if (auth.currentUser?.uid === targetUid) {
+    throw new BusinessValidationError('ไม่สามารถลบบัญชีแอดมินที่กำลังใช้งานอยู่ได้');
+  }
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'users', targetUid, 'private', 'contact'));
+    batch.delete(doc(db, 'staff_directory', targetUid));
+    batch.delete(doc(db, 'admins', targetUid));
+    if (username) {
+      const cleanUname = normalizeUsername(username);
+      if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
+        batch.delete(doc(db, 'usernames', cleanUname));
+      }
+    }
+    batch.delete(doc(db, 'users', targetUid));
+    await batch.commit();
+    await writeAuditLog({
+      actorUid: auth.currentUser?.uid || '',
+      actorName: auth.currentUser?.displayName || auth.currentUser?.email || 'ผู้ดูแลระบบ',
+      action: 'admin_delete_staff',
+      targetType: 'user_profile',
+      targetId: targetUid,
+      summary: `ลบทะเบียนบุคลากร UID: ${targetUid}`,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `users/${targetUid}`);
+  }
+}
+
+export async function adminCreateLeaveRequest(params: {
+  applicant: UserProfile;
+  adminUser: UserProfile;
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  totalDays: number;
+  dayPortion?: DayPortion;
+  reason: string;
+  substituteName: string;
+  contactDuringLeave: string;
+  status: LeaveStatus;
+  supervisorNote: string;
+}): Promise<string> {
+  const dates = enumerateDateSpan(params.startDate, params.endDate, 90);
+  if (dates.length === 0) {
+    throw new BusinessValidationError('ช่วงวันที่ไม่ถูกต้อง');
+  }
+  const requestId = generateSafeId('lr');
+  const reviewerUids = await getActiveReviewerUids();
+  const mergedReviewers = Array.from(
+    new Set([...(params.applicant.authorizedReviewerUids || []), ...reviewerUids, params.adminUser.uid])
+  ).slice(0, 20);
+
+  const occupiesDailyCap = params.status === 'pending' || params.status === 'approved';
+  const reqRef = doc(db, 'leave_requests', requestId);
+  const covRef = doc(db, 'leave_coverage', requestId);
+  const applicantRef = doc(db, 'users', params.applicant.uid);
+
+  const effectivePortion: DayPortion =
+    params.startDate === params.endDate && (params.dayPortion === 'morning' || params.dayPortion === 'afternoon')
+      ? params.dayPortion
+      : 'full';
+  const effectiveDays =
+    effectivePortion === 'full'
+      ? Math.max(0.5, Math.min(180, Number(params.totalDays) || 1))
+      : 0.5;
+
+  const payload: Record<string, unknown> = {
+    requestId,
+    applicantUid: params.applicant.uid,
+    applicantName: clampString(params.applicant.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+    applicantPosition: clampString(params.applicant.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
+    departmentGroup: params.applicant.departmentGroup,
+    leaveType: params.leaveType,
+    startDate: params.startDate,
+    endDate: params.endDate,
+    totalDays: effectiveDays,
+    dayPortion: effectivePortion,
+    reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || 'ลาราชการ (บันทึกโดยแอดมิน)',
+    substituteUid: '',
+    substituteName: clampString(params.substituteName, SCHEMA_LIMITS.NAME_MAX),
+    substituteStatus: 'none' as SubstituteStatus,
+    contactDuringLeave: clampString(params.contactDuringLeave, SCHEMA_LIMITS.CONTACT_LEAVE_MAX),
+    attachmentName: '',
+    attachmentUrl: '',
+    status: params.status,
+    supervisorNote: clampString(params.supervisorNote, SCHEMA_LIMITS.NOTE_MAX),
+    reviewedByUid: params.status === 'pending' ? '' : params.adminUser.uid,
+    reviewedByName:
+      params.status === 'pending' ? '' : clampString(params.adminUser.displayName, SCHEMA_LIMITS.NAME_MAX),
+    ...(params.status !== 'pending' ? { reviewedAt: serverTimestamp() } : {}),
+    notifyEmail: false,
+    notifyLine: false,
+    notificationStatus: 'skipped' as NotificationStatus,
+    authorizedReviewerUids: mergedReviewers,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const countRefs = occupiesDailyCap ? dates.map((d) => doc(db, 'daily_leave_counts', d)) : [];
+      const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
+      const appSnap = params.status === 'approved' ? await tx.get(applicantRef) : null;
+
+      if (occupiesDailyCap) {
+        const fullDates: string[] = [];
+        const currentCounts = countSnaps.map((snap, idx) => {
+          const count = snap.exists() ? Number((snap.data() as DailyLeaveCount).count || 0) : 0;
+          if (count >= DAILY_LEAVE_HARD_CAP) fullDates.push(dates[idx]);
+          return count;
+        });
+        if (fullDates.length > 0) {
+          throw new BusinessValidationError(
+            `ไม่สามารถจองวันลาได้ เนื่องจากวันที่ ${fullDates.join(', ')} มีผู้จองวันลาครบ ${DAILY_LEAVE_HARD_CAP} คนแล้ว`
+          );
+        }
+        dates.forEach((d, idx) => {
+          tx.set(countRefs[idx], {
+            date: d,
+            count: currentCounts[idx] + 1,
+            updatedAt: serverTimestamp(),
+          });
+        });
+      }
+
+      tx.set(reqRef, payload);
+      tx.set(covRef, {
+        requestId,
+        createdByUid: params.applicant.uid,
+        applicantName: clampString(params.applicant.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+        departmentGroup: params.applicant.departmentGroup,
+        startDate: params.startDate,
+        endDate: params.endDate,
+        dayPortion: effectivePortion,
+        status: params.status,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (params.status === 'approved' && appSnap?.exists()) {
+        const appData = appSnap.data() as UserProfile;
+        if (params.leaveType === 'annual') {
+          tx.update(applicantRef, {
+            annualUsed: Math.min(120, (appData.annualUsed || 0) + effectiveDays),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (params.leaveType === 'sick') {
+          tx.update(applicantRef, {
+            sickUsed: Math.min(120, (appData.sickUsed || 0) + effectiveDays),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (params.leaveType === 'personal') {
+          tx.update(applicantRef, {
+            personalUsed: Math.min(60, (appData.personalUsed || 0) + effectiveDays),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
+    await writeAuditLog({
+      actorUid: params.adminUser.uid,
+      actorName: params.adminUser.displayName,
+      action: 'admin_create_leave',
+      targetType: 'leave_request',
+      targetId: requestId,
+      summary: `แอดมินสร้างใบลาให้ ${params.applicant.displayName} (${params.startDate}–${params.endDate}, ${effectiveDays} วัน, สถานะ ${params.status})`,
+      reviewerUids: mergedReviewers,
+    });
+    return requestId;
+  } catch (error) {
+    if (error instanceof BusinessValidationError) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.CREATE, `leave_requests/${requestId}`);
+  }
+}
+
+export async function adminUpdateLeaveRequest(params: {
+  existingRequest: LeaveRequest;
+  adminUser: UserProfile;
+  updates: {
+    leaveType: LeaveType;
+    startDate: string;
+    endDate: string;
+    totalDays: number;
+    dayPortion?: DayPortion;
+    reason: string;
+    substituteName: string;
+    status: LeaveStatus;
+    supervisorNote: string;
+  };
+}): Promise<void> {
+  const reqRef = doc(db, 'leave_requests', params.existingRequest.requestId);
+  const covRef = doc(db, 'leave_coverage', params.existingRequest.requestId);
+  const applicantRef = doc(db, 'users', params.existingRequest.applicantUid);
+
+  const oldDates =
+    params.existingRequest.status === 'pending' || params.existingRequest.status === 'approved'
+      ? enumerateDateSpan(params.existingRequest.startDate, params.existingRequest.endDate, 90)
+      : [];
+  const newDates =
+    params.updates.status === 'pending' || params.updates.status === 'approved'
+      ? enumerateDateSpan(params.updates.startDate, params.updates.endDate, 90)
+      : [];
+
+  const allAffectedDates = Array.from(new Set([...oldDates, ...newDates]));
+
+  const effectivePortion: DayPortion =
+    params.updates.startDate === params.updates.endDate &&
+    (params.updates.dayPortion === 'morning' || params.updates.dayPortion === 'afternoon')
+      ? params.updates.dayPortion
+      : 'full';
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists()) {
+        throw new BusinessValidationError('ไม่พบคำขอลาที่ต้องการแก้ไข');
+      }
+      const covSnap = await tx.get(covRef);
+      const appSnap = await tx.get(applicantRef);
+
+      const dateRefs = allAffectedDates.map((d) => doc(db, 'daily_leave_counts', d));
+      const dateSnaps = await Promise.all(dateRefs.map((r) => tx.get(r)));
+
+      const oldSet = new Set(oldDates);
+      const newSet = new Set(newDates);
+      const fullDates: string[] = [];
+
+      const nextCountByDate = new Map<string, number>();
+      allAffectedDates.forEach((d, idx) => {
+        const snap = dateSnaps[idx];
+        const cur = snap.exists() ? Number((snap.data() as DailyLeaveCount).count || 0) : 0;
+        const delta = (newSet.has(d) ? 1 : 0) - (oldSet.has(d) ? 1 : 0);
+        const nextVal = Math.max(0, cur + delta);
+        if (delta > 0 && nextVal > DAILY_LEAVE_HARD_CAP) {
+          fullDates.push(d);
+        }
+        nextCountByDate.set(d, Math.min(DAILY_LEAVE_HARD_CAP, nextVal));
+      });
+
+      if (fullDates.length > 0) {
+        throw new BusinessValidationError(
+          `ไม่สามารถเปลี่ยนวันลาได้ เนื่องจากวันที่ ${fullDates.join(', ')} มีผู้จองครบ ${DAILY_LEAVE_HARD_CAP} คนแล้ว`
+        );
+      }
+
+      allAffectedDates.forEach((d, idx) => {
+        tx.set(dateRefs[idx], {
+          date: d,
+          count: nextCountByDate.get(d) ?? 0,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      const safeTotalDays =
+        effectivePortion === 'full'
+          ? Math.max(0.5, Math.min(180, Number(params.updates.totalDays) || 1))
+          : 0.5;
+
+      tx.update(reqRef, {
+        leaveType: params.updates.leaveType,
+        startDate: params.updates.startDate,
+        endDate: params.updates.endDate,
+        totalDays: safeTotalDays,
+        dayPortion: effectivePortion,
+        reason: clampString(params.updates.reason, SCHEMA_LIMITS.REASON_MAX) || 'ลาราชการ',
+        substituteName: clampString(params.updates.substituteName, SCHEMA_LIMITS.NAME_MAX),
+        status: params.updates.status,
+        supervisorNote: clampString(params.updates.supervisorNote, SCHEMA_LIMITS.NOTE_MAX),
+        ...(params.updates.status !== 'pending'
+          ? {
+              reviewedByUid: params.adminUser.uid,
+              reviewedByName: clampString(params.adminUser.displayName, SCHEMA_LIMITS.NAME_MAX),
+              reviewedAt: serverTimestamp(),
+            }
+          : {}),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (covSnap.exists()) {
+        tx.update(covRef, {
+          applicantName: clampString(params.existingRequest.applicantName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+          startDate: params.updates.startDate,
+          endDate: params.updates.endDate,
+          dayPortion: effectivePortion,
+          status: params.updates.status,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Reconcile user leave balance counters if approved days changed
+      if (appSnap.exists()) {
+        const appData = appSnap.data() as UserProfile;
+        let annualDelta = 0;
+        let sickDelta = 0;
+        let personalDelta = 0;
+
+        if (params.existingRequest.status === 'approved') {
+          if (params.existingRequest.leaveType === 'annual') annualDelta -= params.existingRequest.totalDays;
+          if (params.existingRequest.leaveType === 'sick') sickDelta -= params.existingRequest.totalDays;
+          if (params.existingRequest.leaveType === 'personal') personalDelta -= params.existingRequest.totalDays;
+        }
+        if (params.updates.status === 'approved') {
+          if (params.updates.leaveType === 'annual') annualDelta += safeTotalDays;
+          if (params.updates.leaveType === 'sick') sickDelta += safeTotalDays;
+          if (params.updates.leaveType === 'personal') personalDelta += safeTotalDays;
+        }
+
+        if (annualDelta !== 0 || sickDelta !== 0 || personalDelta !== 0) {
+          tx.update(applicantRef, {
+            annualUsed: Math.max(0, Math.min(120, (appData.annualUsed || 0) + annualDelta)),
+            sickUsed: Math.max(0, Math.min(120, (appData.sickUsed || 0) + sickDelta)),
+            personalUsed: Math.max(0, Math.min(60, (appData.personalUsed || 0) + personalDelta)),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
+    await writeAuditLog({
+      actorUid: params.adminUser.uid,
+      actorName: params.adminUser.displayName,
+      action: 'admin_update_leave',
+      targetType: 'leave_request',
+      targetId: params.existingRequest.requestId,
+      summary: `แอดมินแก้ไขใบลาของ ${params.existingRequest.applicantName} (${params.updates.startDate}–${params.updates.endDate}, สถานะ ${params.updates.status})`,
+      reviewerUids: params.existingRequest.authorizedReviewerUids,
+    });
+  } catch (error) {
+    if (error instanceof BusinessValidationError) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `leave_requests/${params.existingRequest.requestId}`);
+  }
+}
+
+export async function adminDeleteLeaveRequest(req: LeaveRequest): Promise<void> {
+  const reqRef = doc(db, 'leave_requests', req.requestId);
+  const covRef = doc(db, 'leave_coverage', req.requestId);
+  const applicantRef = doc(db, 'users', req.applicantUid);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const reqSnap = await tx.get(reqRef);
+      if (!reqSnap.exists()) return;
+      const curReq = reqSnap.data() as LeaveRequest;
+      const covSnap = await tx.get(covRef);
+      const appSnap = curReq.status === 'approved' ? await tx.get(applicantRef) : null;
+
+      const occupiesSlots = curReq.status === 'pending' || curReq.status === 'approved';
+      const dates = occupiesSlots ? enumerateDateSpan(curReq.startDate, curReq.endDate, 90) : [];
+      const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
+      const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
+
+      countSnaps.forEach((snap, idx) => {
+        if (snap.exists()) {
+          const prev = Number((snap.data() as DailyLeaveCount).count || 0);
+          tx.update(countRefs[idx], {
+            count: Math.max(0, prev - 1),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+
+      if (appSnap?.exists() && curReq.status === 'approved') {
+        const appData = appSnap.data() as UserProfile;
+        if (curReq.leaveType === 'annual') {
+          tx.update(applicantRef, {
+            annualUsed: Math.max(0, (appData.annualUsed || 0) - curReq.totalDays),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (curReq.leaveType === 'sick') {
+          tx.update(applicantRef, {
+            sickUsed: Math.max(0, (appData.sickUsed || 0) - curReq.totalDays),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (curReq.leaveType === 'personal') {
+          tx.update(applicantRef, {
+            personalUsed: Math.max(0, (appData.personalUsed || 0) - curReq.totalDays),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (covSnap.exists()) {
+        tx.delete(covRef);
+      }
+      tx.delete(reqRef);
+    });
+    await writeAuditLog({
+      actorUid: auth.currentUser?.uid || '',
+      actorName: auth.currentUser?.displayName || auth.currentUser?.email || 'ผู้ดูแลระบบ',
+      action: 'admin_delete_leave',
+      targetType: 'leave_request',
+      targetId: req.requestId,
+      summary: `แอดมินลบคำขอลาของ ${req.applicantName} (${req.startDate}–${req.endDate})`,
+      reviewerUids: req.authorizedReviewerUids,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `leave_requests/${req.requestId}`);
+  }
+}
+
+export async function adminSyncDailyLeaveCounts(
+  allRequests: LeaveRequest[],
+  existingCounts: DailyLeaveCount[]
+): Promise<number> {
+  const computed = new Map<string, number>();
+  allRequests
+    .filter((r) => r.status === 'pending' || r.status === 'approved')
+    .forEach((r) => {
+      enumerateDateSpan(r.startDate, r.endDate, 90).forEach((d) => {
+        computed.set(d, Math.min(DAILY_LEAVE_HARD_CAP, (computed.get(d) || 0) + 1));
+      });
+    });
+
+  const allDates = new Set<string>([
+    ...computed.keys(),
+    ...existingCounts.map((c) => c.date),
+  ]);
+
+  try {
+    const batch = writeBatch(db);
+    let updatedCount = 0;
+    allDates.forEach((d) => {
+      const target = computed.get(d) || 0;
+      batch.set(doc(db, 'daily_leave_counts', d), {
+        date: d,
+        count: target,
+        updatedAt: serverTimestamp(),
+      });
+      updatedCount += 1;
+    });
+    if (updatedCount > 0) {
+      await batch.commit();
+    }
+    return updatedCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'daily_leave_counts');
+  }
+}
+
+export async function saveStaffingRules(rules: Omit<StaffingGuardrailConfig, 'updatedAt'>): Promise<void> {
+  try {
+    await setDoc(doc(db, 'department_config', 'staffing_rules'), {
+      maxAnesthesiologist: Math.max(1, Math.min(20, Number(rules.maxAnesthesiologist) || 2)),
+      maxNurseAnesthetist: Math.max(1, Math.min(40, Number(rules.maxNurseAnesthetist) || 4)),
+      maxSupportStaff: Math.max(1, Math.min(20, Number(rules.maxSupportStaff) || 2)),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'department_config/staffing_rules');
+  }
+}
+
+export async function saveCustomHolidays(holidays: HolidayItem[]): Promise<void> {
+  const sanitized = holidays
+    .filter((h) => SCHEMA_LIMITS.DATE_PATTERN.test(h.date) && h.name.trim().length > 0)
+    .slice(0, 60)
+    .map((h) => ({ date: h.date, name: clampString(h.name, 100) }));
+
+  try {
+    await setDoc(doc(db, 'department_config', 'holidays'), {
+      customHolidays: sanitized,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'department_config/holidays');
+  }
+}
+
+export async function uploadPublicMediaImage(file: File): Promise<{ name: string; url: string }> {
+  if (file.size > 3 * 1024 * 1024) {
+    throw new Error('ขนาดรูปภาพต้องไม่เกิน 3 MB');
+  }
+  const base64Data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
+    reader.readAsDataURL(file);
+  });
+
+  const idToken = await auth.currentUser?.getIdToken();
+  const resp = await fetch('/api/media', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+    },
+    body: JSON.stringify({
+      fileName: file.name,
+      mimeType: file.type,
+      base64Data,
+    }),
+  });
+
+  const data = (await resp.json()) as { ok?: boolean; name?: string; url?: string; error?: string };
+  if (!resp.ok || !data.url) {
+    throw new Error(data.error || 'อัปโหลดรูปภาพไม่สำเร็จ');
+  }
+  return {
+    name: clampString(data.name || file.name, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
+    url: clampString(data.url, SCHEMA_LIMITS.ATTACHMENT_URL_MAX),
+  };
+}
+
+export async function publishAnnouncement(params: {
+  author: UserProfile;
+  title: string;
+  category: AnnouncementCategory;
+  summary: string;
+  imageUrl?: string;
+  publishedDate: string;
+  isPinned: boolean;
+  isPublished?: boolean;
+}): Promise<void> {
+  const announcementId = generateSafeId('ann');
+  const safeImageUrl = clampString(params.imageUrl || '', SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
+  try {
+    await setDoc(doc(db, 'announcements', announcementId), {
+      announcementId,
+      title: clampString(params.title, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX),
+      category: params.category,
+      summary: clampString(params.summary, SCHEMA_LIMITS.ANNOUNCEMENT_SUMMARY_MAX),
+      ...(safeImageUrl ? { imageUrl: safeImageUrl } : {}),
+      publishedDate: params.publishedDate,
+      authorUid: params.author.uid,
+      authorName: clampString(params.author.displayName, SCHEMA_LIMITS.NAME_MAX),
+      isPinned: Boolean(params.isPinned),
+      isPublished: params.isPublished !== undefined ? Boolean(params.isPublished) : true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `announcements/${announcementId}`);
+  }
+}
+
+export async function adminUpdateAnnouncement(
+  announcement: Announcement,
+  updates: {
+    title: string;
+    category: AnnouncementCategory;
+    summary: string;
+    imageUrl?: string;
+    publishedDate: string;
+    isPinned: boolean;
+    isPublished: boolean;
+  }
+): Promise<void> {
+  const safeImageUrl = clampString(updates.imageUrl || '', SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
+  try {
+    await updateDoc(doc(db, 'announcements', announcement.announcementId), {
+      title: clampString(updates.title, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX),
+      category: updates.category,
+      summary: clampString(updates.summary, SCHEMA_LIMITS.ANNOUNCEMENT_SUMMARY_MAX),
+      imageUrl: safeImageUrl,
+      publishedDate: updates.publishedDate,
+      isPinned: Boolean(updates.isPinned),
+      isPublished: Boolean(updates.isPublished),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `announcements/${announcement.announcementId}`);
+  }
+}
+
+export async function removeAnnouncement(announcementId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'announcements', announcementId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `announcements/${announcementId}`);
+  }
+}
+
+export async function broadcastNewsNotification(params: {
+  title: string;
+  category: AnnouncementCategory;
+  summary: string;
+  publishedDate: string;
+  senderName: string;
+  recipientEmails?: string[];
+}): Promise<{ lineSent: boolean; emailSentCount: number; detail: string }> {
+  const idToken = await auth.currentUser?.getIdToken();
+  const resp = await fetch('/api/notify-news-broadcast', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+    },
+    body: JSON.stringify({
+      title: clampString(params.title, SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX),
+      categoryLabel: ANNOUNCEMENT_CATEGORY_LABELS[params.category] || 'ข่าวประชาสัมพันธ์',
+      summary: clampString(params.summary, 800),
+      publishedDate: params.publishedDate,
+      senderName: clampString(params.senderName, SCHEMA_LIMITS.NAME_MAX),
+      recipientEmails: params.recipientEmails || [],
+    }),
+  });
+  const data = (await resp.json()) as {
+    ok?: boolean;
+    lineSent?: boolean;
+    emailSentCount?: number;
+    detail?: string;
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(data.error || `ส่งแจ้งเตือนข่าวสารไม่สำเร็จ (HTTP ${resp.status})`);
+  }
+  return {
+    lineSent: Boolean(data.lineSent),
+    emailSentCount: Number(data.emailSentCount || 0),
+    detail: data.detail || 'ดำเนินการส่งแจ้งเตือนข่าวสารแล้ว',
+  };
+}
+
+export async function createActivityAlbum(params: {
+  author: UserProfile;
+  title: string;
+  category: ActivityCategory;
+  eventDate: string;
+  description: string;
+  imageUrl: string;
+  photographer: string;
+  isPinned: boolean;
+  isPublished?: boolean;
+}): Promise<string> {
+  const albumId = generateSafeId('alb');
+  const safeImageUrl = clampString(params.imageUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
+  if (!safeImageUrl) {
+    throw new BusinessValidationError('กรุณาอัปโหลดรูปภาพหรือระบุ URL รูปภาพกิจกรรม');
+  }
+  try {
+    await setDoc(doc(db, 'activity_albums', albumId), {
+      albumId,
+      title: clampString(params.title, SCHEMA_LIMITS.ALBUM_TITLE_MAX) || 'ภาพกิจกรรมหน่วยงาน',
+      category: params.category,
+      eventDate: SCHEMA_LIMITS.DATE_PATTERN.test(params.eventDate)
+        ? params.eventDate
+        : new Date().toISOString().slice(0, 10),
+      description: clampString(params.description, SCHEMA_LIMITS.ALBUM_DESC_MAX) || '-',
+      imageUrl: safeImageUrl,
+      photographer: clampString(params.photographer, SCHEMA_LIMITS.PHOTOGRAPHER_MAX),
+      isPinned: Boolean(params.isPinned),
+      isPublished: params.isPublished !== undefined ? Boolean(params.isPublished) : true,
+      authorUid: params.author.uid,
+      authorName: clampString(params.author.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorUid: params.author.uid,
+      actorName: params.author.displayName,
+      action: 'album_create',
+      targetType: 'activity_album',
+      targetId: albumId,
+      summary: `เพิ่มภาพกิจกรรม (${ACTIVITY_CATEGORY_LABELS[params.category]}): ${params.title}`,
+    });
+    return albumId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `activity_albums/${albumId}`);
+  }
+}
+
+export async function updateActivityAlbum(
+  album: ActivityAlbumItem,
+  updates: {
+    title: string;
+    category: ActivityCategory;
+    eventDate: string;
+    description: string;
+    imageUrl: string;
+    photographer: string;
+    isPinned: boolean;
+    isPublished: boolean;
+  }
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'activity_albums', album.albumId), {
+      title: clampString(updates.title, SCHEMA_LIMITS.ALBUM_TITLE_MAX) || album.title,
+      category: updates.category,
+      eventDate: SCHEMA_LIMITS.DATE_PATTERN.test(updates.eventDate)
+        ? updates.eventDate
+        : album.eventDate,
+      description: clampString(updates.description, SCHEMA_LIMITS.ALBUM_DESC_MAX) || '-',
+      imageUrl: clampString(updates.imageUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX) || album.imageUrl,
+      photographer: clampString(updates.photographer, SCHEMA_LIMITS.PHOTOGRAPHER_MAX),
+      isPinned: Boolean(updates.isPinned),
+      isPublished: Boolean(updates.isPublished),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `activity_albums/${album.albumId}`);
+  }
+}
+
+export async function deleteActivityAlbum(albumId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'activity_albums', albumId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `activity_albums/${albumId}`);
+  }
+}
+
+export async function adminDeleteNotificationLog(logId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'notification_logs', logId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `notification_logs/${logId}`);
+  }
+}
+
+export function exportLeaveBalancesCsv(users: UserProfile[]): void {
+  const headers = [
+    'ชื่อ-นามสกุล',
+    'ตำแหน่ง',
+    'สายงาน',
+    'ประเภทบุคลากร',
+    'สิทธิลาพักผ่อนประจำปี',
+    'ลาพักผ่อนสะสม',
+    'รวมสิทธิพักผ่อน',
+    'ใช้ไป (พักผ่อน)',
+    'คงเหลือ (พักผ่อน)',
+    'ใช้ไป (ลาป่วย)',
+    'คงเหลือ (ลาป่วย)',
+    'ใช้ไป (ลากิจ)',
+    'คงเหลือ (ลากิจ)',
+  ];
+
+  const groupTh: Record<string, string> = {
+    anesthesiologist: 'วิสัญญีแพทย์',
+    nurse_anesthetist: 'พยาบาลวิสัญญี',
+    support_staff: 'เจ้าหน้าที่สนับสนุน',
+  };
+  const empTh: Record<string, string> = {
+    civil_servant: 'ข้าราชการ',
+    government_employee: 'พนักงานราชการ',
+    ministry_staff: 'พนักงานกระทรวงสาธารณสุข',
+  };
+
+  const rows = users.map((u) => {
+    const totalAnnual = (u.annualQuota || 0) + (u.annualCarryOver || 0);
+    const remAnnual = Math.max(0, totalAnnual - (u.annualUsed || 0));
+    const remSick = Math.max(0, (u.sickQuota || 0) - (u.sickUsed || 0));
+    const remPersonal = Math.max(0, (u.personalQuota || 0) - (u.personalUsed || 0));
+    return [
+      u.displayName,
+      u.position,
+      groupTh[u.departmentGroup] || u.departmentGroup,
+      empTh[u.employmentType] || u.employmentType,
+      u.annualQuota,
+      u.annualCarryOver,
+      totalAnnual,
+      u.annualUsed,
+      remAnnual,
+      u.sickUsed,
+      remSick,
+      u.personalUsed,
+      remPersonal,
+    ]
+      .map((cell) => `"${String(cell).replace(/"/g, '""')}"`)
+      .join(',');
+  });
+
+  const csvContent = '\uFEFF' + [headers.join(','), ...rows].join('\n');
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `รายงานสรุปวันลาคงเหลือ_วิสัญญี_รพสุรินทร์_${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+// --- Immutable Audit Trail Helper ---
+
+export async function writeAuditLog(params: {
+  actorUid: string;
+  actorName: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  summary: string;
+  reviewerUids?: string[];
+}): Promise<void> {
+  const effectiveActorUid = auth.currentUser?.uid || params.actorUid;
+  if (!effectiveActorUid || !SCHEMA_LIMITS.ID_PATTERN.test(effectiveActorUid)) {
+    return;
+  }
+  const auditId = generateSafeId('aud');
+  const activeReviewers = await getActiveReviewerUids();
+  const mergedReviewers = Array.from(
+    new Set([...(params.reviewerUids || []), ...activeReviewers, effectiveActorUid])
+  )
+    .filter((id) => SCHEMA_LIMITS.ID_PATTERN.test(id))
+    .slice(0, 20);
+
+  try {
+    await setDoc(doc(db, 'audit_logs', auditId), {
+      auditId,
+      actorUid: effectiveActorUid,
+      actorName: clampString(params.actorName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      action: clampString(params.action, 80) || 'system_action',
+      targetType: clampString(params.targetType, 60) || 'record',
+      targetId: clampString(params.targetId, SCHEMA_LIMITS.ID_MAX) || auditId,
+      summary: clampString(params.summary, SCHEMA_LIMITS.AUDIT_SUMMARY_MAX) || 'บันทึกกิจกรรมระบบ',
+      authorizedReviewerUids: mergedReviewers,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal so audit write never blocks already-committed business actions
+  }
+}
+
+// --- OR Shift Assignments & Online Shift Swaps ---
+
+export async function createShiftAssignment(params: {
+  staff: UserProfile;
+  date: string;
+  shiftType: ShiftType;
+  location: string;
+  actor: UserProfile;
+}): Promise<string> {
+  if (!SCHEMA_LIMITS.DATE_PATTERN.test(params.date)) {
+    throw new BusinessValidationError('รูปแบบวันที่ไม่ถูกต้อง');
+  }
+  const shiftId = generateSafeId('shf');
+  const reviewerUids = await getActiveReviewerUids();
+  const mergedReviewers = Array.from(
+    new Set([...(params.staff.authorizedReviewerUids || []), ...reviewerUids, params.actor.uid])
+  ).slice(0, 20);
+
+  const safeLocation = clampString(params.location, SCHEMA_LIMITS.LOCATION_MAX) || 'ห้องผ่าตัด (OR)';
+
+  try {
+    await setDoc(doc(db, 'shift_assignments', shiftId), {
+      shiftId,
+      staffUid: params.staff.uid,
+      staffName: clampString(params.staff.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      departmentGroup: params.staff.departmentGroup,
+      date: params.date,
+      shiftType: params.shiftType,
+      location: safeLocation,
+      createdByUid: params.actor.uid,
+      authorizedReviewerUids: mergedReviewers,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorUid: params.actor.uid,
+      actorName: params.actor.displayName,
+      action: 'shift_assign_create',
+      targetType: 'shift_assignment',
+      targetId: shiftId,
+      summary: `จัดตารางเวร ${params.shiftType} วันที่ ${params.date} ให้ ${params.staff.displayName} (${safeLocation})`,
+      reviewerUids: mergedReviewers,
+    });
+    return shiftId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `shift_assignments/${shiftId}`);
+  }
+}
+
+export async function deleteShiftAssignment(shift: ShiftAssignment, actor: UserProfile): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'shift_assignments', shift.shiftId));
+    await writeAuditLog({
+      actorUid: actor.uid,
+      actorName: actor.displayName,
+      action: 'shift_assign_delete',
+      targetType: 'shift_assignment',
+      targetId: shift.shiftId,
+      summary: `ลบเวร ${shift.shiftType} วันที่ ${shift.date} ของ ${shift.staffName}`,
+      reviewerUids: shift.authorizedReviewerUids,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `shift_assignments/${shift.shiftId}`);
+  }
+}
+
+export async function createShiftSwapRequest(params: {
+  shift: ShiftAssignment;
+  requester: UserProfile;
+  targetUid: string;
+  targetName: string;
+  reason: string;
+}): Promise<string> {
+  if (params.shift.staffUid !== params.requester.uid) {
+    throw new BusinessValidationError('สามารถขอสลับได้เฉพาะเวรที่ได้รับมอบหมายเป็นของตนเองเท่านั้น');
+  }
+  const safeTargetName = clampString(params.targetName, SCHEMA_LIMITS.NAME_MAX);
+  if (!safeTargetName) {
+    throw new BusinessValidationError('กรุณาระบุชื่อเพื่อนร่วมงานที่ต้องการขอสลับเวรด้วย');
+  }
+  const cleanTargetUid = params.targetUid.trim();
+  if (cleanTargetUid && !SCHEMA_LIMITS.ID_PATTERN.test(cleanTargetUid)) {
+    throw new BusinessValidationError('รหัสผู้รับเวรแทน (UID) ไม่ถูกต้อง');
+  }
+
+  const swapId = generateSafeId('swp');
+  const reviewerUids = await getActiveReviewerUids();
+  const mergedReviewers = Array.from(
+    new Set([...(params.requester.authorizedReviewerUids || []), ...(params.shift.authorizedReviewerUids || []), ...reviewerUids])
+  ).slice(0, 20);
+
+  try {
+    await setDoc(doc(db, 'shift_swaps', swapId), {
+      swapId,
+      shiftId: params.shift.shiftId,
+      shiftDate: params.shift.date,
+      shiftType: params.shift.shiftType,
+      requesterUid: params.requester.uid,
+      requesterName: clampString(params.requester.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      targetUid: cleanTargetUid,
+      targetName: safeTargetName,
+      reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || 'ขอแลกเวรปฏิบัติงาน',
+      targetStatus: 'pending',
+      supervisorStatus: 'pending',
+      reviewedByUid: '',
+      reviewedByName: '',
+      authorizedReviewerUids: mergedReviewers,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return swapId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `shift_swaps/${swapId}`);
+  }
+}
+
+export async function respondToShiftSwapTarget(
+  swapId: string,
+  decision: 'accepted' | 'declined'
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'shift_swaps', swapId), {
+      targetStatus: decision,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `shift_swaps/${swapId}`);
+  }
+}
+
+export async function cancelOwnShiftSwapRequest(swapId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'shift_swaps', swapId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `shift_swaps/${swapId}`);
+  }
+}
+
+export async function reviewShiftSwapRequest(params: {
+  swap: ShiftSwapRequest;
+  reviewer: UserProfile;
+  decision: 'approved' | 'rejected';
+  resolvedTargetUser?: UserProfile | null;
+}): Promise<void> {
+  const swapRef = doc(db, 'shift_swaps', params.swap.swapId);
+  const shiftRef = doc(db, 'shift_assignments', params.swap.shiftId);
+
+  const finalTargetUid = params.resolvedTargetUser?.uid || params.swap.targetUid;
+  const finalTargetName = clampString(
+    params.resolvedTargetUser?.displayName || params.swap.targetName,
+    SCHEMA_LIMITS.NAME_MAX
+  );
+
+  if (params.decision === 'approved' && (!finalTargetUid || !SCHEMA_LIMITS.ID_PATTERN.test(finalTargetUid))) {
+    throw new BusinessValidationError('กรุณาเลือกเจ้าหน้าที่ผู้รับเวรแทนจากรายชื่อก่อนกดอนุมัติสลับเวร');
+  }
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const swapSnap = await tx.get(swapRef);
+      if (!swapSnap.exists()) {
+        throw new BusinessValidationError('ไม่พบคำขอสลับเวรนี้ในระบบ');
+      }
+      const curSwap = swapSnap.data() as ShiftSwapRequest;
+      if (curSwap.supervisorStatus !== 'pending') {
+        throw new BusinessValidationError('คำขอสลับเวรนี้ได้รับการพิจารณาไปแล้ว');
+      }
+
+      const shiftSnap = await tx.get(shiftRef);
+
+      tx.update(swapRef, {
+        targetUid: finalTargetUid,
+        targetName: finalTargetName,
+        targetStatus:
+          params.decision === 'approved'
+            ? 'accepted'
+            : curSwap.targetStatus,
+        supervisorStatus: params.decision,
+        reviewedByUid: params.reviewer.uid,
+        reviewedByName: clampString(params.reviewer.displayName, SCHEMA_LIMITS.NAME_MAX),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (params.decision === 'approved' && shiftSnap.exists()) {
+        const curShift = shiftSnap.data() as ShiftAssignment;
+        tx.update(shiftRef, {
+          staffUid: finalTargetUid,
+          staffName: finalTargetName,
+          departmentGroup: params.resolvedTargetUser?.departmentGroup || curShift.departmentGroup,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+
+    await writeAuditLog({
+      actorUid: params.reviewer.uid,
+      actorName: params.reviewer.displayName,
+      action: params.decision === 'approved' ? 'shift_swap_approve' : 'shift_swap_reject',
+      targetType: 'shift_swap',
+      targetId: params.swap.swapId,
+      summary: `${params.decision === 'approved' ? 'อนุมัติ' : 'ไม่อนุมัติ'}การสลับเวรวันที่ ${params.swap.shiftDate}: ${params.swap.requesterName} → ${finalTargetName}`,
+      reviewerUids: params.swap.authorizedReviewerUids,
+    });
+  } catch (error) {
+    if (error instanceof BusinessValidationError) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `shift_swaps/${params.swap.swapId}`);
+  }
+}
+
+// --- Fiscal Year-End Carry-Over Processor (1 ต.ค.) ---
+
+export async function runFiscalYearEndRollover(params: {
+  allUsers: UserProfile[];
+  maxCarryOverCap: number;
+  actor: UserProfile;
+}): Promise<{ updatedUsersCount: number; totalCarriedDays: number }> {
+  const safeCap = Math.max(0, Math.min(60, Number(params.maxCarryOverCap) || 20));
+  let updatedUsersCount = 0;
+  let totalCarriedDays = 0;
+
+  try {
+    const CHUNK_SIZE = 350;
+    for (let i = 0; i < params.allUsers.length; i += CHUNK_SIZE) {
+      const slice = params.allUsers.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      slice.forEach((user) => {
+        const totalAnnualAvailable = (user.annualQuota || 0) + (user.annualCarryOver || 0);
+        const remainingAnnual = Math.max(0, totalAnnualAvailable - (user.annualUsed || 0));
+        const nextCarryOver = Math.min(safeCap, Math.round(remainingAnnual * 2) / 2);
+        totalCarriedDays += nextCarryOver;
+        updatedUsersCount += 1;
+
+        batch.update(doc(db, 'users', user.uid), {
+          annualCarryOver: nextCarryOver,
+          annualUsed: 0,
+          sickUsed: 0,
+          personalUsed: 0,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      await batch.commit();
+    }
+
+    await writeAuditLog({
+      actorUid: params.actor.uid,
+      actorName: params.actor.displayName,
+      action: 'fiscal_year_rollover',
+      targetType: 'system_quota',
+      targetId: `fy_${new Date().toISOString().slice(0, 10)}`,
+      summary: `ประมวลผลยกยอดวันลาสิ้นปีงบประมาณ (${updatedUsersCount} คน, เพดานสะสม ${safeCap} วัน, ยอดยกไปรวม ${totalCarriedDays} วัน)`,
+    });
+
+    return { updatedUsersCount, totalCarriedDays };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'users');
+  }
+}
+
+// --- Pre-Leave 1-Day Advance Reminder Dispatcher ---
+
+export async function dispatchPreLeaveReminders(params: {
+  requests: LeaveRequest[];
+  targetDate: string;
+  actor: UserProfile;
+}): Promise<{
+  totalTargets: number;
+  emailsSent: number;
+  linesSent: number;
+  summaryDetail: string;
+}> {
+  const dueRequests = params.requests.filter(
+    (r) => r.status === 'approved' && r.startDate === params.targetDate
+  );
+
+  if (dueRequests.length === 0) {
+    return {
+      totalTargets: 0,
+      emailsSent: 0,
+      linesSent: 0,
+      summaryDetail: `ไม่มีผู้ที่เริ่มวันลาอนุมัติในวันที่ ${params.targetDate}`,
+    };
+  }
+
+  const reminderPayload = await Promise.all(
+    dueRequests.slice(0, 50).map(async (r) => {
+      let recipientEmail = '';
+      let recipientLineUserId = '';
+      let allowEmail = r.notifyEmail;
+      let allowLine = r.notifyLine;
+      try {
+        const contactSnap = await getDoc(doc(db, 'users', r.applicantUid, 'private', 'contact'));
+        if (contactSnap.exists()) {
+          const c = contactSnap.data() as UserPrivateContact;
+          recipientEmail = c.email || '';
+          recipientLineUserId = c.lineUserId || '';
+          allowEmail = allowEmail || c.emailNotifyEnabled;
+          allowLine = allowLine || c.lineNotifyEnabled;
+        }
+      } catch {
+        // Non-fatal fallback
+      }
+      return {
+        requestId: r.requestId,
+        applicantUid: r.applicantUid,
+        applicantName: r.applicantName,
+        leaveType: r.leaveType,
+        startDate: r.startDate,
+        endDate: r.endDate,
+        totalDays: r.totalDays,
+        dayPortion: r.dayPortion || 'full',
+        substituteName: r.substituteName,
+        recipientEmail,
+        recipientLineUserId,
+        notifyEmail: allowEmail,
+        notifyLine: allowLine,
+      };
+    })
+  );
+
+  const idToken = await auth.currentUser?.getIdToken();
+  const resp = await fetch('/api/notify-preleave-reminders', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+    },
+    body: JSON.stringify({
+      targetDate: params.targetDate,
+      reminders: reminderPayload,
+    }),
+  });
+
+  if (!resp.ok) {
+    throw new Error(`เซิร์ฟเวอร์แจ้งเตือนตอบกลับ HTTP ${resp.status}`);
+  }
+
+  const data = (await resp.json()) as {
+    results: Array<{
+      requestId: string;
+      applicantUid: string;
+      applicantName: string;
+      emailSent: boolean;
+      lineSent: boolean;
+      detail: string;
+    }>;
+    summaryLineSent: boolean;
+    summaryDetail: string;
+  };
+
+  let emailsSent = 0;
+  let linesSent = 0;
+
+  for (const res of data.results || []) {
+    if (res.emailSent) emailsSent += 1;
+    if (res.lineSent) linesSent += 1;
+    const orig = dueRequests.find((r) => r.requestId === res.requestId);
+    const logId = generateSafeId('nlog');
+    try {
+      await setDoc(doc(db, 'notification_logs', logId), {
+        logId,
+        leaveRequestId: res.requestId || logId,
+        recipientUid: res.applicantUid,
+        recipientName: clampString(res.applicantName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+        emailSent: Boolean(res.emailSent),
+        lineSent: Boolean(res.lineSent),
+        deliveryDetail: clampString(`[เตือนล่วงหน้า 1 วัน · ${params.targetDate}] ${res.detail}`, 400),
+        dispatchedByUid: params.actor.uid,
+        authorizedReviewerUids: orig?.authorizedReviewerUids.slice(0, 20) || [params.actor.uid],
+        createdAt: serverTimestamp(),
+      });
+    } catch {
+      // Non-fatal log error
+    }
+  }
+
+  await writeAuditLog({
+    actorUid: params.actor.uid,
+    actorName: params.actor.displayName,
+    action: 'preleave_reminder_dispatch',
+    targetType: 'notification_batch',
+    targetId: `rem_${params.targetDate}`,
+    summary: `ส่งแจ้งเตือนล่วงหน้า 1 วัน สำหรับผู้เริ่มลาวันที่ ${params.targetDate} จำนวน ${dueRequests.length} ราย (Email ${emailsSent}, LINE ${linesSent})`,
+  });
+
+  return {
+    totalTargets: dueRequests.length,
+    emailsSent,
+    linesSent,
+    summaryDetail: data.summaryDetail,
+  };
+}
+
+// --- ITA Transparency Feedback Box ---
+
+export async function submitItaFeedback(params: {
+  senderUid: string;
+  senderName: string;
+  category: ItaFeedbackCategory;
+  subject: string;
+  message: string;
+}): Promise<string> {
+  const feedbackId = generateSafeId('ita');
+  const reviewerUids = await getActiveReviewerUids();
+
+  try {
+    await setDoc(doc(db, 'ita_feedback', feedbackId), {
+      feedbackId,
+      senderUid: params.senderUid,
+      senderName: clampString(params.senderName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      category: params.category,
+      subject: clampString(params.subject, SCHEMA_LIMITS.FEEDBACK_SUBJECT_MAX) || 'ข้อเสนอแนะ',
+      message: clampString(params.message, SCHEMA_LIMITS.FEEDBACK_MESSAGE_MAX) || '-',
+      status: 'new' as ItaFeedbackStatus,
+      adminReply: '',
+      authorizedReviewerUids: reviewerUids.slice(0, 20),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return feedbackId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `ita_feedback/${feedbackId}`);
+  }
+}
+
+export async function replyItaFeedback(params: {
+  feedback: ItaFeedbackItem;
+  status: ItaFeedbackStatus;
+  adminReply: string;
+  actor: UserProfile;
+}): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'ita_feedback', params.feedback.feedbackId), {
+      status: params.status,
+      adminReply: clampString(params.adminReply, SCHEMA_LIMITS.NOTE_MAX),
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorUid: params.actor.uid,
+      actorName: params.actor.displayName,
+      action: 'ita_feedback_reply',
+      targetType: 'ita_feedback',
+      targetId: params.feedback.feedbackId,
+      summary: `อัปเดตสถานะ ITA "${params.feedback.subject}" เป็น ${params.status}`,
+      reviewerUids: params.feedback.authorizedReviewerUids,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `ita_feedback/${params.feedback.feedbackId}`);
+  }
+}
+
+export async function adminDeleteItaFeedback(feedbackId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'ita_feedback', feedbackId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `ita_feedback/${feedbackId}`);
+  }
+}

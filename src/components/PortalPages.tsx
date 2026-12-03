@@ -1,0 +1,2422 @@
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  ArrowRight,
+  Bell,
+  CalendarCheck,
+  Camera,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Edit3,
+  FileCheck2,
+  FileText,
+  HeartHandshake,
+  ImagePlus,
+  Layers,
+  LogIn,
+  Mail,
+  MapPin,
+  Megaphone,
+  MessageSquarePlus,
+  Phone,
+  Plus,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Stethoscope,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  CLINICAL_SERVICES,
+  DEFAULT_ACTIVITY_ALBUMS,
+  DEFAULT_ANNOUNCEMENTS,
+  DEPARTMENT_IMAGES,
+  GOVERNMENT_LEAVE_POLICIES,
+  PUBLIC_ROSTER_HIGHLIGHTS,
+} from '../data/departmentContent';
+import {
+  calculateWorkingDaysWithHolidays,
+  DEFAULT_THAI_HOLIDAYS,
+} from '../data/thaiHolidays';
+import {
+  adminUpdateAnnouncement,
+  broadcastNewsNotification,
+  createActivityAlbum,
+  deleteActivityAlbum,
+  publishAnnouncement,
+  removeAnnouncement,
+  submitItaFeedback,
+  updateActivityAlbum,
+  uploadPublicMediaImage,
+} from '../lib/leaveService';
+import {
+  ACTIVITY_CATEGORY_LABELS,
+  ANNOUNCEMENT_CATEGORY_LABELS,
+  ITA_CATEGORY_LABELS,
+  ITA_STATUS_LABELS,
+  SCHEMA_LIMITS,
+  type ActivityAlbumItem,
+  type ActivityCategory,
+  type Announcement,
+  type AnnouncementCategory,
+  type ItaFeedbackCategory,
+  type ItaFeedbackItem,
+  type UserProfile,
+} from '../types/anesthesiology';
+import { ResilientImage } from './ResilientImage';
+
+export type PublicPageTab = 'home' | 'about' | 'staff' | 'news' | 'gallery';
+
+interface PortalPagesProps {
+  activeTab: PublicPageTab;
+  onNavigateTab: (tab: PublicPageTab) => void;
+  onOpenLeaveSystem: () => void;
+  liveAnnouncements: Announcement[];
+  liveAlbums?: ActivityAlbumItem[];
+  currentUser?: UserProfile | null;
+  isVerifiedSignedIn?: boolean;
+  canManageContent?: boolean;
+  myItaFeedbacks?: ItaFeedbackItem[];
+  onSignInForFeedback?: () => void;
+}
+
+const EASE_OUT = [0.16, 1, 0.3, 1] as const;
+
+const PERIOPERATIVE_STAGES = [
+  {
+    id: 'pac',
+    step: '01',
+    title: 'ประเมินก่อนผ่าตัด (PAC)',
+    detail:
+      'ซักประวัติโรคประจำตัว การแพ้ยา และประเมินทางเดินหายใจโดยวิสัญญีแพทย์ เพื่อเลือกวิธีระงับความรู้สึกที่ปลอดภัยที่สุดสำหรับผู้ป่วยแต่ละราย',
+    highlight: 'อาคารผู้ป่วยนอก · จันทร์–ศุกร์ 08:30–16:00 น.',
+    icon: Stethoscope,
+  },
+  {
+    id: 'prep',
+    step: '02',
+    title: 'ตรวจสอบความปลอดภัยก่อนเริ่ม',
+    detail:
+      'ทีมวิสัญญีตรวจสอบเครื่องดมยาสลบ เครื่องเฝ้าระวังสัญญาณชีพ ยาช่วยชีวิต และปฏิบัติตาม Surgical Safety Checklist ก่อนนำผู้ป่วยเข้าห้องผ่าตัด',
+    highlight: 'มาตรฐานความปลอดภัยห้องผ่าตัด HA / WHO',
+    icon: ShieldCheck,
+  },
+  {
+    id: 'intraop',
+    step: '03',
+    title: 'ระงับความรู้สึกตลอดการผ่าตัด',
+    detail:
+      'ดูแลระดับความรู้สึกตัว การหายใจ ระบบไหลเวียนโลหิต และสมดุลสารน้ำอย่างต่อเนื่องแบบวินาทีต่อวินาทีโดยวิสัญญีแพทย์และพยาบาลวิสัญญี',
+    highlight: 'ห้องผ่าตัดหลัก 14 ห้อง · ฉุกเฉิน 24 ชั่วโมง',
+    icon: Activity,
+  },
+  {
+    id: 'pacu',
+    step: '04',
+    title: 'ฟื้นตัวและระงับปวด (PACU)',
+    detail:
+      'บริบาลผู้ป่วยหลังผ่าตัดจนฟื้นตัวดี สัญญาณชีพคงที่ ควบคุมอาการปวดด้วยทีม Acute Pain Service ก่อนส่งกลับหอผู้ป่วยอย่างปลอดภัย',
+    highlight: 'หน่วย PACU 12 เตียง · ติดตามความปวดต่อเนื่อง',
+    icon: HeartHandshake,
+  },
+] as const;
+
+function getCurrentHospitalShift(): { label: string; timeRange: string } {
+  const hour = new Date().getHours();
+  if (hour >= 8 && hour < 16) {
+    return { label: 'เวรเช้า (ห้องผ่าตัดหลัก)', timeRange: '08:30–16:30 น.' };
+  }
+  if (hour >= 16) {
+    return { label: 'เวรบ่าย (ฉุกเฉินและต่อเนื่อง)', timeRange: '16:30–00:30 น.' };
+  }
+  return { label: 'เวรดึก (ทีมฉุกเฉิน 24 ชม.)', timeRange: '00:30–08:30 น.' };
+}
+
+export function PortalPages({
+  activeTab,
+  onNavigateTab,
+  onOpenLeaveSystem,
+  liveAnnouncements,
+  liveAlbums = [],
+  currentUser,
+  isVerifiedSignedIn = false,
+  canManageContent = false,
+  myItaFeedbacks = [],
+  onSignInForFeedback,
+}: PortalPagesProps) {
+  const [newsCategory, setNewsCategory] = useState<'all' | AnnouncementCategory>('all');
+  const [albumCategory, setAlbumCategory] = useState<'all' | ActivityCategory>('all');
+  const [staffUnitFilter, setStaffUnitFilter] = useState<'all' | 'physician' | 'nurse' | 'support'>('all');
+  const [activeStageId, setActiveStageId] = useState<string>('pac');
+
+  const [fbCategory, setFbCategory] = useState<ItaFeedbackCategory>('suggestion');
+  const [fbSubject, setFbSubject] = useState<string>('');
+  const [fbMessage, setFbMessage] = useState<string>('');
+  const [fbSubmitting, setFbSubmitting] = useState<boolean>(false);
+  const [fbFeedbackToast, setFbFeedbackToast] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const todayIso = useMemo(() => {
+    const now = new Date();
+    const tzOffset = now.getTimezoneOffset() * 60000;
+    return new Date(now.getTime() - tzOffset).toISOString().slice(0, 10);
+  }, []);
+  const [estStart, setEstStart] = useState<string>(todayIso);
+  const [estEnd, setEstEnd] = useState<string>(todayIso);
+
+  // Inline PR News Studio State
+  const [showPrStudio, setShowPrStudio] = useState<boolean>(false);
+  const [editingNews, setEditingNews] = useState<Announcement | null>(null);
+  const [prTitle, setPrTitle] = useState<string>('');
+  const [prCategory, setPrCategory] = useState<AnnouncementCategory>('news');
+  const [prDate, setPrDate] = useState<string>(todayIso);
+  const [prSummary, setPrSummary] = useState<string>('');
+  const [prImageUrl, setPrImageUrl] = useState<string>('');
+  const [prPinned, setPrPinned] = useState<boolean>(true);
+  const [prSendBroadcast, setPrSendBroadcast] = useState<boolean>(false);
+  const [prUploadingImg, setPrUploadingImg] = useState<boolean>(false);
+  const [prSaving, setPrSaving] = useState<boolean>(false);
+  const [prNotice, setPrNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [broadcastingId, setBroadcastingId] = useState<string | null>(null);
+
+  // Inline Activity Album Studio + Lightbox State
+  const [showAlbumStudio, setShowAlbumStudio] = useState<boolean>(false);
+  const [editingAlbum, setEditingAlbum] = useState<ActivityAlbumItem | null>(null);
+  const [albTitle, setAlbTitle] = useState<string>('');
+  const [albCategory, setAlbCategory] = useState<ActivityCategory>('conference');
+  const [albDate, setAlbDate] = useState<string>(todayIso);
+  const [albPhotographer, setAlbPhotographer] = useState<string>('');
+  const [albDesc, setAlbDesc] = useState<string>('');
+  const [albImageUrl, setAlbImageUrl] = useState<string>('');
+  const [albPinned, setAlbPinned] = useState<boolean>(false);
+  const [albUploading, setAlbUploading] = useState<boolean>(false);
+  const [albSaving, setAlbSaving] = useState<boolean>(false);
+  const [albNotice, setAlbNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  const estResult = useMemo(
+    () => calculateWorkingDaysWithHolidays(estStart, estEnd, DEFAULT_THAI_HOLIDAYS, false),
+    [estStart, estEnd]
+  );
+
+  const upcomingPublicHolidays = useMemo(
+    () => DEFAULT_THAI_HOLIDAYS.filter((h) => h.date >= todayIso).slice(0, 4),
+    [todayIso]
+  );
+
+  const currentShift = useMemo(() => getCurrentHospitalShift(), []);
+
+  const combinedAnnouncements = useMemo(
+    () =>
+      [
+        ...liveAnnouncements,
+        ...DEFAULT_ANNOUNCEMENTS.filter(
+          (def) => !liveAnnouncements.some((live) => live.announcementId === def.announcementId)
+        ),
+      ].sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        return b.publishedDate.localeCompare(a.publishedDate);
+      }),
+    [liveAnnouncements]
+  );
+
+  const filteredAnnouncements = useMemo(
+    () =>
+      newsCategory === 'all'
+        ? combinedAnnouncements
+        : combinedAnnouncements.filter((item) => item.category === newsCategory),
+    [combinedAnnouncements, newsCategory]
+  );
+
+  const combinedAlbums = useMemo(
+    () =>
+      [
+        ...liveAlbums,
+        ...DEFAULT_ACTIVITY_ALBUMS.filter(
+          (def) => !liveAlbums.some((live) => live.albumId === def.albumId)
+        ),
+      ].sort((a, b) => {
+        if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
+        return b.eventDate.localeCompare(a.eventDate);
+      }),
+    [liveAlbums]
+  );
+
+  const filteredAlbums = useMemo(
+    () =>
+      albumCategory === 'all'
+        ? combinedAlbums
+        : combinedAlbums.filter((item) => item.category === albumCategory),
+    [combinedAlbums, albumCategory]
+  );
+
+  const filteredStaff = PUBLIC_ROSTER_HIGHLIGHTS.filter((member) => {
+    if (staffUnitFilter === 'all') return true;
+    if (staffUnitFilter === 'physician') return member.unit.includes('วิสัญญีแพทย์');
+    if (staffUnitFilter === 'nurse') return member.unit.includes('พยาบาล') || member.unit.includes('PACU');
+    return member.unit.includes('บริหารทั่วไป');
+  });
+
+  const activeStage =
+    PERIOPERATIVE_STAGES.find((s) => s.id === activeStageId) || PERIOPERATIVE_STAGES[0];
+
+  const breakingHeadline = combinedAnnouncements[0] || null;
+
+  useEffect(() => {
+    if (lightboxIndex === null) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') {
+        setLightboxIndex(null);
+      } else if (e.key === 'ArrowRight') {
+        setLightboxIndex((prev) =>
+          prev === null ? null : (prev + 1) % Math.max(1, filteredAlbums.length)
+        );
+      } else if (e.key === 'ArrowLeft') {
+        setLightboxIndex((prev) =>
+          prev === null
+            ? null
+            : (prev - 1 + Math.max(1, filteredAlbums.length)) % Math.max(1, filteredAlbums.length)
+        );
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxIndex, filteredAlbums.length]);
+
+  async function handleSubmitItaFeedback(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentUser || !isVerifiedSignedIn) return;
+    if (!fbSubject.trim() || !fbMessage.trim()) {
+      setFbFeedbackToast({ type: 'err', text: 'กรุณากรอกหัวข้อและรายละเอียดข้อเสนอแนะ' });
+      return;
+    }
+    setFbSubmitting(true);
+    setFbFeedbackToast(null);
+    try {
+      await submitItaFeedback({
+        senderUid: currentUser.uid,
+        senderName: currentUser.displayName,
+        category: fbCategory,
+        subject: fbSubject,
+        message: fbMessage,
+      });
+      setFbSubject('');
+      setFbMessage('');
+      setFbFeedbackToast({
+        type: 'ok',
+        text: 'ส่งข้อเสนอแนะเข้าสู่ระบบธรรมาภิบาล (ITA) เรียบร้อยแล้ว ท่านสามารถติดตามสถานะตอบกลับได้ด้านขวา',
+      });
+    } catch (err) {
+      setFbFeedbackToast({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถส่งข้อเสนอแนะได้',
+      });
+    } finally {
+      setFbSubmitting(false);
+    }
+  }
+
+  function resetPrForm() {
+    setEditingNews(null);
+    setPrTitle('');
+    setPrCategory('news');
+    setPrDate(todayIso);
+    setPrSummary('');
+    setPrImageUrl('');
+    setPrPinned(true);
+    setPrSendBroadcast(false);
+  }
+
+  function startEditPr(item: Announcement) {
+    setEditingNews(item);
+    setPrTitle(item.title);
+    setPrCategory(item.category);
+    setPrDate(item.publishedDate);
+    setPrSummary(item.summary);
+    setPrImageUrl(item.imageUrl || '');
+    setPrPinned(item.isPinned);
+    setPrSendBroadcast(false);
+    setShowPrStudio(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function handlePrImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPrUploadingImg(true);
+    setPrNotice(null);
+    try {
+      const res = await uploadPublicMediaImage(file);
+      setPrImageUrl(res.url);
+      setPrNotice({ type: 'ok', text: `อัปโหลดภาพปกข่าว "${res.name}" สำเร็จ` });
+    } catch (err) {
+      setPrNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดรูปภาพได้',
+      });
+    } finally {
+      setPrUploadingImg(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleSavePrNews(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentUser || !canManageContent) return;
+    if (!prTitle.trim() || !prSummary.trim()) return;
+    setPrSaving(true);
+    setPrNotice(null);
+    try {
+      if (editingNews) {
+        await adminUpdateAnnouncement(editingNews, {
+          title: prTitle,
+          category: prCategory,
+          summary: prSummary,
+          imageUrl: prImageUrl,
+          publishedDate: prDate,
+          isPinned: prPinned,
+          isPublished: true,
+        });
+      } else {
+        await publishAnnouncement({
+          author: currentUser,
+          title: prTitle,
+          category: prCategory,
+          summary: prSummary,
+          imageUrl: prImageUrl,
+          publishedDate: prDate,
+          isPinned: prPinned,
+          isPublished: true,
+        });
+      }
+
+      let extraBroadcastMsg = '';
+      if (prSendBroadcast) {
+        const bRes = await broadcastNewsNotification({
+          title: prTitle,
+          category: prCategory,
+          summary: prSummary,
+          publishedDate: prDate,
+          senderName: currentUser.displayName,
+        });
+        extraBroadcastMsg = ` · ${bRes.detail}`;
+      }
+
+      setPrNotice({
+        type: 'ok',
+        text: `${editingNews ? 'อัปเดตข่าวประชาสัมพันธ์' : 'เผยแพร่ข่าวประชาสัมพันธ์ใหม่'}เรียบร้อยแล้ว${extraBroadcastMsg}`,
+      });
+      resetPrForm();
+      setShowPrStudio(false);
+    } catch (err) {
+      setPrNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถบันทึกข่าวประชาสัมพันธ์ได้',
+      });
+    } finally {
+      setPrSaving(false);
+    }
+  }
+
+  async function handleQuickBroadcast(item: Announcement) {
+    if (!currentUser || !canManageContent) return;
+    setBroadcastingId(item.announcementId);
+    setPrNotice(null);
+    try {
+      const res = await broadcastNewsNotification({
+        title: item.title,
+        category: item.category,
+        summary: item.summary,
+        publishedDate: item.publishedDate,
+        senderName: currentUser.displayName,
+      });
+      setPrNotice({
+        type: 'ok',
+        text: `ส่งแจ้งเตือนข่าวสาร "${item.title}" แล้ว — ${res.detail}`,
+      });
+    } catch (err) {
+      setPrNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถส่งแจ้งเตือนข่าวสารได้',
+      });
+    } finally {
+      setBroadcastingId(null);
+    }
+  }
+
+  async function handleDeleteLiveNews(item: Announcement) {
+    if (!canManageContent) return;
+    setPrNotice(null);
+    try {
+      await removeAnnouncement(item.announcementId);
+      setPrNotice({ type: 'ok', text: `ลบข่าว "${item.title}" ออกจากระบบคลาวด์แล้ว` });
+    } catch (err) {
+      setPrNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถลบข่าวประชาสัมพันธ์ได้',
+      });
+    }
+  }
+
+  function resetAlbumForm() {
+    setEditingAlbum(null);
+    setAlbTitle('');
+    setAlbCategory('conference');
+    setAlbDate(todayIso);
+    setAlbPhotographer(currentUser?.displayName || '');
+    setAlbDesc('');
+    setAlbImageUrl('');
+    setAlbPinned(false);
+  }
+
+  function startEditAlbum(item: ActivityAlbumItem) {
+    setEditingAlbum(item);
+    setAlbTitle(item.title);
+    setAlbCategory(item.category);
+    setAlbDate(item.eventDate);
+    setAlbPhotographer(item.photographer);
+    setAlbDesc(item.description);
+    setAlbImageUrl(item.imageUrl);
+    setAlbPinned(item.isPinned);
+    setShowAlbumStudio(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function handleAlbumImageUpload(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAlbUploading(true);
+    setAlbNotice(null);
+    try {
+      const res = await uploadPublicMediaImage(file);
+      setAlbImageUrl(res.url);
+      setAlbNotice({ type: 'ok', text: `อัปโหลดภาพกิจกรรม "${res.name}" สำเร็จ` });
+    } catch (err) {
+      setAlbNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถอัปโหลดรูปภาพกิจกรรมได้',
+      });
+    } finally {
+      setAlbUploading(false);
+      e.target.value = '';
+    }
+  }
+
+  async function handleSaveAlbum(e: React.FormEvent) {
+    e.preventDefault();
+    if (!currentUser || !canManageContent) return;
+    if (!albTitle.trim() || !albImageUrl.trim()) {
+      setAlbNotice({ type: 'err', text: 'กรุณากรอกชื่อกิจกรรมและอัปโหลดหรือระบุลิงก์รูปภาพ' });
+      return;
+    }
+    setAlbSaving(true);
+    setAlbNotice(null);
+    try {
+      if (editingAlbum) {
+        await updateActivityAlbum(editingAlbum, {
+          title: albTitle,
+          category: albCategory,
+          eventDate: albDate,
+          description: albDesc,
+          imageUrl: albImageUrl,
+          photographer: albPhotographer,
+          isPinned: albPinned,
+          isPublished: true,
+        });
+      } else {
+        await createActivityAlbum({
+          author: currentUser,
+          title: albTitle,
+          category: albCategory,
+          eventDate: albDate,
+          description: albDesc,
+          imageUrl: albImageUrl,
+          photographer: albPhotographer || currentUser.displayName,
+          isPinned: albPinned,
+          isPublished: true,
+        });
+      }
+      setAlbNotice({
+        type: 'ok',
+        text: editingAlbum ? 'แก้ไขอัลบั้มภาพกิจกรรมเรียบร้อยแล้ว' : 'เพิ่มภาพกิจกรรมใหม่ขึ้นอัลบั้มเรียบร้อยแล้ว',
+      });
+      resetAlbumForm();
+      setShowAlbumStudio(false);
+    } catch (err) {
+      setAlbNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถบันทึกภาพกิจกรรมได้',
+      });
+    } finally {
+      setAlbSaving(false);
+    }
+  }
+
+  async function handleDeleteLiveAlbum(albumId: string, title: string) {
+    if (!canManageContent) return;
+    setAlbNotice(null);
+    try {
+      await deleteActivityAlbum(albumId);
+      setAlbNotice({ type: 'ok', text: `ลบภาพกิจกรรม "${title}" เรียบร้อยแล้ว` });
+    } catch (err) {
+      setAlbNotice({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถลบภาพกิจกรรมได้',
+      });
+    }
+  }
+
+  if (activeTab === 'home') {
+    return (
+      <div className="space-y-16 pb-16">
+        {/* Breaking News Alert Strip */}
+        {breakingHeadline && (
+          <div className="bg-violet-950 text-white border-b border-violet-800/70">
+            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-violet-700/80 border border-violet-500/40 text-violet-100 font-semibold shrink-0">
+                  <Bell className="w-3.5 h-3.5 text-fuchsia-200 sparkle-glint" />
+                  แจ้งข่าวสารล่าสุด
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNavigateTab('news')}
+                  className="text-left text-violet-100 hover:text-white font-medium truncate cursor-pointer"
+                >
+                  {breakingHeadline.title}
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('news')}
+                className="text-fuchsia-200 hover:text-white font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer"
+              >
+                อ่านข่าวประชาสัมพันธ์
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Executive Royal Amethyst Hero */}
+        <section className="relative bg-clinical-grid border-b border-violet-200/70 overflow-hidden">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-12 lg:pt-12 lg:pb-14">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+              <motion.div
+                initial={{ opacity: 0, y: 14 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.38, ease: EASE_OUT }}
+                className="lg:col-span-6 flex flex-col justify-between surface-soft purple-sparkle-sheen rounded-3xl p-6 sm:p-10"
+              >
+                <div>
+                  <p className="text-xs sm:text-sm font-medium text-violet-900 mb-4 inline-flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-fuchsia-700 sparkle-glint" />
+                    โรงพยาบาลสุรินทร์ · สำนักงานปลัดกระทรวงสาธารณสุข · จังหวัดสุรินทร์
+                  </p>
+                  <h1 className="text-3xl sm:text-4xl lg:text-[2.75rem] font-bold tracking-tight text-slate-900 leading-[1.15] [text-wrap:balance] mb-5">
+                    กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์
+                  </h1>
+                  <p className="text-base text-slate-600 leading-relaxed max-w-xl mb-6">
+                    ยกระดับมาตรฐานความปลอดภัยระยะผ่าตัดควบคู่ระบบบริหารทรัพยากรบุคคลดิจิทัล แสดงรายชื่อผู้จองวันลารายวัน คำนวณวันหยุดราชการอัตโนมัติ แจ้งข่าวสาร LINE/อีเมล และอัลบั้มภาพกิจกรรมหน่วยงาน
+                  </p>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 pt-4 border-t border-violet-100 mb-8">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Clock className="w-4 h-4 text-violet-900 shrink-0" />
+                      <span>
+                        <strong className="text-slate-900">{currentShift.label}</strong> ({currentShift.timeRange})
+                      </span>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-violet-900 shrink-0" />
+                      <span>รองรับ Username/Password & Google</span>
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-4 pt-2">
+                  <motion.button
+                    whileHover={{ y: -1 }}
+                    whileTap={{ scale: 0.98 }}
+                    type="button"
+                    onClick={onOpenLeaveSystem}
+                    className="inline-flex items-center justify-center gap-2 min-h-[46px] px-6 py-3 bg-gradient-to-r from-violet-900 via-purple-800 to-indigo-900 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-800 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-sm purple-sparkle-sheen"
+                  >
+                    <CalendarCheck className="w-4 h-4" />
+                    เข้าสู่ระบบจองวันลาออนไลน์
+                  </motion.button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('gallery')}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 py-3 text-sm font-semibold text-violet-900 hover:text-purple-700 transition-colors cursor-pointer whitespace-nowrap shrink-0 group"
+                  >
+                    <Camera className="w-4 h-4" />
+                    อัลบั้มภาพกิจกรรม
+                    <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
+                  </button>
+                </div>
+              </motion.div>
+
+              <motion.div
+                initial={{ opacity: 0, scale: 0.98 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ duration: 0.42, ease: EASE_OUT }}
+                className="lg:col-span-6 relative group min-h-[300px] sm:min-h-[390px] rounded-3xl overflow-hidden border border-violet-200/80 bg-violet-950 shadow-sm"
+              >
+                <ResilientImage
+                  src={DEPARTMENT_IMAGES.heroOr}
+                  alt="ห้องเตรียมการระงับความรู้สึกและห้องผ่าตัด กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์"
+                  fallbackTitle="ห้องผ่าตัดกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์"
+                  className="w-full h-full lg:h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/90 via-[#2e1065]/30 to-transparent pointer-events-none" />
+                <div className="absolute bottom-0 left-0 right-0 p-6 sm:p-8 text-white">
+                  <p className="text-xs text-fuchsia-200 font-medium mb-1.5 inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 sparkle-glint" />
+                    ศูนย์ผ่าตัดและวิสัญญีวิทยาตติยภูมิ · อาคารศัลยกรรม
+                  </p>
+                  <p className="text-base sm:text-lg font-semibold leading-snug max-w-md">
+                    เฝ้าระวังความปลอดภัยผู้ป่วยระยะผ่าตัดตลอด 24 ชั่วโมง พร้อมระบบจัดเวรและบริหารวันลาแบบเรียลไทม์
+                  </p>
+                </div>
+              </motion.div>
+            </div>
+
+            {/* Full-width 4-Column Readiness Strip */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
+              {[
+                { label: 'ห้องผ่าตัดหลักที่รองรับ', value: '14 ห้อง', sub: 'ศัลยกรรมทั่วไปและเฉพาะทาง', accent: false },
+                { label: 'บริการวิสัญญีฉุกเฉิน', value: '24 ชม.', sub: 'เวรแพทย์และพยาบาลวิสัญญี', accent: false },
+                { label: 'หน่วยบริบาลหลังผ่าตัด PACU', value: '12 เตียง', sub: 'เฝ้าระวังสัญญาณชีพต่อเนื่อง', accent: false },
+                { label: 'ระบบบริหารวันลาคลาวด์', value: 'ครบวงจร', sub: 'ใบลาราชการ · รายชื่อรายวัน · LINE', accent: true },
+              ].map((stat, idx) => (
+                <motion.div
+                  key={stat.label}
+                  initial={{ opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.3, delay: 0.05 * idx, ease: EASE_OUT }}
+                  whileHover={{ y: -3 }}
+                  className="surface-soft purple-sparkle-sheen rounded-2xl p-5 transition-colors hover:border-violet-800/35"
+                >
+                  <p className="text-xs text-slate-500 mb-1">{stat.label}</p>
+                  <p className={`text-2xl font-bold tabular-nums ${stat.accent ? 'text-violet-900' : 'text-slate-900'}`}>
+                    {stat.value}
+                  </p>
+                  <p className="text-xs text-slate-600 mt-1">{stat.sub}</p>
+                </motion.div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* Modern Government Digital Services Bento Grid */}
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="mb-8">
+            <p className="text-xs font-medium text-violet-900 mb-2">บริการดิจิทัลสำหรับบุคลากรและประชาชน</p>
+            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+              ศูนย์รวมระบบงานภาครัฐสมัยใหม่
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
+            <motion.div
+              whileHover={{ y: -2 }}
+              className="md:col-span-7 surface-obsidian-soft purple-sparkle-sheen text-white rounded-3xl p-7 sm:p-9 flex flex-col justify-between relative overflow-hidden"
+            >
+              <div>
+                <div className="flex items-center gap-2 text-fuchsia-200 text-xs font-medium mb-3">
+                  <Layers className="w-4 h-4 sparkle-glint" />
+                  Smart Leave & Daily Colleague Roster
+                </div>
+                <h3 className="text-2xl font-bold leading-snug mb-3 [text-wrap:balance]">
+                  ยื่นใบลา ดูรายชื่อผู้จองวันลารายวัน แนบหลักฐาน และพิมพ์ใบลาราชการในที่เดียว
+                </h3>
+                <p className="text-sm text-violet-100/85 leading-relaxed mb-6">
+                  รองรับการเข้าสู่ระบบด้วย Username/Password รายบุคคลและบัญชี Google คำนวณหักวันหยุดราชการอัตโนมัติ แสดงรายชื่อผู้ลาในปฏิทินรายวัน (สูงสุด 3 คน/วัน) พร้อมแจ้งเตือน Email & LINE
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={onOpenLeaveSystem}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-white text-violet-950 text-xs font-semibold rounded-xl hover:bg-violet-50 cursor-pointer"
+                >
+                  เปิดระบบจองวันลา
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            </motion.div>
+
+            <motion.div
+              whileHover={{ y: -2 }}
+              className="md:col-span-5 surface-soft purple-sparkle-sheen rounded-3xl p-7 flex flex-col justify-between"
+            >
+              <div>
+                <div className="flex items-center gap-2 text-violet-900 text-xs font-medium mb-3">
+                  <FileCheck2 className="w-4 h-4" />
+                  ข่าวประชาสัมพันธ์ ธรรมาภิบาล (ITA) และระเบียบราชการ
+                </div>
+                <h3 className="text-xl font-bold text-slate-900 mb-2">
+                  ประกาศคำสั่ง คู่มือ SOP และข่าวสารกลุ่มงาน
+                </h3>
+                <p className="text-sm text-slate-600 leading-relaxed mb-6">
+                  อัปเดตข่าวประชาสัมพันธ์ หนังสือเวียน มาตรฐาน Difficult Airway ตารางสรุปสิทธิการลา และกล่องรับฟังความคิดเห็น ITA พร้อมระบบแจ้งเตือนข่าวสารทันที
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('news')}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-violet-900 hover:underline cursor-pointer"
+              >
+                เปิดหน้าอัปเดตข่าวประชาสัมพันธ์และ ITA
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </motion.div>
+          </div>
+
+          {/* Activity Photo Album Spotlight Strip */}
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.15 }}
+            transition={{ duration: 0.35, ease: EASE_OUT }}
+            className="mt-5 surface-soft purple-sparkle-sheen rounded-3xl p-6 sm:p-8"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
+              <div>
+                <p className="text-xs font-medium text-violet-900 mb-1 inline-flex items-center gap-1.5">
+                  <Camera className="w-4 h-4" />
+                  อัลบั้มภาพกิจกรรมและงานวิชาการกลุ่มงานวิสัญญี
+                </p>
+                <h3 className="text-xl font-bold text-slate-900">
+                  ภาพประทับใจการอบรม ประชุมวิชาการ และกิจกรรมเพื่อประชาชน
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('gallery')}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                ชมอัลบั้มภาพทั้งหมด ({combinedAlbums.length})
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {combinedAlbums.slice(0, 3).map((album) => (
+                <button
+                  key={album.albumId}
+                  type="button"
+                  onClick={() => onNavigateTab('gallery')}
+                  className="group text-left rounded-2xl overflow-hidden border border-violet-200/80 bg-white hover:border-violet-600/50 transition-all cursor-pointer"
+                >
+                  <div className="h-44 overflow-hidden bg-violet-950 relative">
+                    <ResilientImage
+                      src={album.imageUrl}
+                      alt={album.title}
+                      fallbackTitle={album.title}
+                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                    />
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/75 via-transparent to-transparent pointer-events-none" />
+                    <span className="absolute bottom-2.5 left-3 px-2 py-0.5 rounded-md bg-violet-900/85 text-violet-100 text-[11px] font-medium">
+                      {ACTIVITY_CATEGORY_LABELS[album.category]}
+                    </span>
+                  </div>
+                  <div className="p-4">
+                    <p className="text-[11px] font-mono-nums text-violet-800 font-semibold mb-1">
+                      {album.eventDate}
+                    </p>
+                    <h4 className="text-sm font-bold text-slate-900 line-clamp-2 leading-snug">
+                      {album.title}
+                    </h4>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </motion.div>
+
+          {/* Interactive Leave Working-Days Estimator & Upcoming Thai Holidays */}
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.15 }}
+            transition={{ duration: 0.35, ease: EASE_OUT }}
+            className="mt-5 surface-soft rounded-3xl p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center"
+          >
+            <div className="lg:col-span-7 space-y-4">
+              <div>
+                <p className="text-xs font-medium text-violet-900 mb-1">
+                  เครื่องมือทดลองคำนวณวันทำการล่วงหน้า (หักวันหยุดราชการไทยอัตโนมัติ)
+                </p>
+                <h3 className="text-lg font-bold text-slate-900">
+                  ประเมินจำนวนวันลาสุทธิก่อนยื่นจองจริง
+                </h3>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    วันเริ่มต้น
+                  </label>
+                  <input
+                    type="date"
+                    value={estStart}
+                    onChange={(e) => {
+                      setEstStart(e.target.value);
+                      if (e.target.value > estEnd) setEstEnd(e.target.value);
+                    }}
+                    className="w-full min-h-[42px] px-3 py-1.5 border border-violet-200 rounded-xl text-xs font-mono-nums bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    ถึงวันที่
+                  </label>
+                  <input
+                    type="date"
+                    min={estStart}
+                    value={estEnd}
+                    onChange={(e) => setEstEnd(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-1.5 border border-violet-200 rounded-xl text-xs font-mono-nums bg-white"
+                  />
+                </div>
+                <div className="bg-violet-50/90 border border-violet-200/90 rounded-xl px-4 py-2 text-xs">
+                  <span className="block text-violet-900/80">นับเป็นวันลาสุทธิ</span>
+                  <span className="text-lg font-bold text-violet-950 font-mono-nums">
+                    {estResult.workingDays} วันทำการ
+                  </span>
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-500">
+                รวม {estResult.calendarDays} วันปฏิทิน · หักวันหยุดสุดสัปดาห์ {estResult.weekendDays} วัน
+                {estResult.matchedHolidays.length > 0 &&
+                  ` · หักวันหยุดราชการ (${estResult.matchedHolidays.map((h) => h.name).join(', ')})`}
+              </p>
+            </div>
+
+            <div className="lg:col-span-5 bg-violet-50/50 border border-violet-200/80 rounded-2xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-900">วันหยุดราชการที่กำลังจะมาถึง</span>
+                <button
+                  type="button"
+                  onClick={onOpenLeaveSystem}
+                  className="text-xs font-semibold text-violet-900 hover:underline cursor-pointer"
+                >
+                  ไปหน้าจองวันลา →
+                </button>
+              </div>
+              <div className="space-y-2">
+                {upcomingPublicHolidays.map((h) => (
+                  <div
+                    key={h.date}
+                    className="flex items-center justify-between gap-2 text-xs py-1 border-b border-violet-200/50 last:border-b-0"
+                  >
+                    <span className="text-slate-800 truncate">{h.name}</span>
+                    <span className="font-mono-nums text-violet-900 font-semibold shrink-0">
+                      {h.date}
+                    </span>
+                  </div>
+                ))}
+                {upcomingPublicHolidays.length === 0 && (
+                  <p className="text-xs text-slate-500">ไม่มีวันหยุดราชการเพิ่มเติมในช่วงสิ้นปีนี้</p>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        </section>
+
+        {/* Interactive Perioperative Patient Journey Timeline */}
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <motion.div
+            initial={{ opacity: 0, y: 16 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 0.2 }}
+            transition={{ duration: 0.35, ease: EASE_OUT }}
+            className="surface-soft rounded-3xl p-6 sm:p-8 lg:p-10"
+          >
+            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-8">
+              <div>
+                <p className="text-xs font-medium text-violet-900 mb-2">
+                  มาตรฐานการบริบาลผู้ป่วยระยะผ่าตัด
+                </p>
+                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                  4 ขั้นตอนการดูแลผู้ป่วยทางวิสัญญี
+                </h2>
+              </div>
+              <p className="text-xs text-slate-500">
+                เลือกคลิกแต่ละขั้นตอนเพื่อดูรายละเอียดมาตรฐานการดูแล
+              </p>
+            </div>
+
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-1.5 bg-violet-100/70 rounded-xl mb-6">
+              {PERIOPERATIVE_STAGES.map((stage) => {
+                const isSelected = stage.id === activeStageId;
+                return (
+                  <button
+                    key={stage.id}
+                    type="button"
+                    onClick={() => setActiveStageId(stage.id)}
+                    className={`relative min-h-[48px] px-3 py-2.5 text-left rounded-lg transition-colors cursor-pointer ${
+                      isSelected ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {isSelected && (
+                      <motion.span
+                        layoutId="perioperativeStageBg"
+                        transition={{ duration: 0.2, ease: EASE_OUT }}
+                        className="absolute inset-0 bg-white rounded-lg shadow-sm"
+                      />
+                    )}
+                    <div className="relative z-10">
+                      <span className="text-[11px] font-mono-nums font-semibold text-violet-900 block">
+                        ขั้นตอน {stage.step}
+                      </span>
+                      <span className="text-xs sm:text-sm font-semibold line-clamp-1">
+                        {stage.title}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <AnimatePresence mode="wait">
+              <motion.div
+                key={activeStage.id}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                transition={{ duration: 0.2, ease: EASE_OUT }}
+                className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center border border-violet-200/80 rounded-xl p-6 bg-violet-50/40"
+              >
+                <div className="lg:col-span-8 space-y-2">
+                  <div className="flex items-center gap-2.5 text-violet-900">
+                    <activeStage.icon className="w-5 h-5" />
+                    <span className="text-xs font-semibold">{activeStage.highlight}</span>
+                  </div>
+                  <h3 className="text-xl font-bold text-slate-900">{activeStage.title}</h3>
+                  <p className="text-sm text-slate-600 leading-relaxed">{activeStage.detail}</p>
+                </div>
+                <div className="lg:col-span-4 flex lg:justify-end">
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('staff')}
+                    className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 bg-white border border-violet-200 text-slate-800 text-xs font-semibold rounded-xl hover:border-violet-900/40 transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    ดูทีมแพทย์และพยาบาลประจำหน่วย
+                    <ArrowRight className="w-3.5 h-3.5 text-violet-900" />
+                  </button>
+                </div>
+              </motion.div>
+            </AnimatePresence>
+          </motion.div>
+        </section>
+
+        {/* Core Clinical Capabilities */}
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
+            <div>
+              <p className="text-xs font-medium text-violet-900 mb-2">ขอบเขตการให้บริการทางคลินิก</p>
+              <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                ภารกิจบริการวิสัญญีวิทยาครบวงจร
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('staff')}
+              className="text-sm font-medium text-violet-900 hover:underline inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 group"
+            >
+              ดูทีมบุคลากรและหน่วยบริการ
+              <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-1" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {CLINICAL_SERVICES.map((service, idx) => (
+              <motion.div
+                key={service.number}
+                initial={{ opacity: 0, y: 14 }}
+                whileInView={{ opacity: 1, y: 0 }}
+                viewport={{ once: true, amount: 0.15 }}
+                transition={{ duration: 0.3, delay: idx * 0.05, ease: EASE_OUT }}
+                whileHover={{ y: -3 }}
+                className="surface-soft hover:border-violet-900/30 rounded-3xl p-6 sm:p-8 flex flex-col justify-between transition-colors"
+              >
+                <div>
+                  <div className="flex items-baseline gap-3 mb-3">
+                    <span className="text-sm font-semibold text-violet-900 font-mono-nums">
+                      {service.number}
+                    </span>
+                    <span className="text-xs text-slate-500">{service.englishTitle}</span>
+                  </div>
+                  <h3 className="text-lg font-semibold text-slate-900 mb-3">{service.title}</h3>
+                  <p className="text-sm text-slate-600 leading-relaxed mb-6">
+                    {service.description}
+                  </p>
+                </div>
+                <p className="text-xs font-medium text-slate-500 pt-4 border-t border-slate-100">
+                  {service.availability}
+                </p>
+              </motion.div>
+            ))}
+          </div>
+        </section>
+
+        {/* Latest Circulars & PR News */}
+        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+          <div className="surface-soft rounded-3xl p-6 sm:p-8">
+            <div className="flex items-center justify-between gap-4 mb-6">
+              <h2 className="text-xl font-bold text-slate-900">
+                ข่าวประชาสัมพันธ์และประกาศราชการล่าสุด
+              </h2>
+              <button
+                type="button"
+                onClick={() => onNavigateTab('news')}
+                className="text-sm font-medium text-violet-900 hover:underline cursor-pointer whitespace-nowrap shrink-0"
+              >
+                ดูทั้งหมด
+              </button>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {combinedAnnouncements.slice(0, 3).map((item) => (
+                <button
+                  key={item.announcementId}
+                  type="button"
+                  onClick={() => onNavigateTab('news')}
+                  className="text-left border border-violet-200/80 hover:border-violet-600/40 bg-white/80 rounded-2xl p-5 flex flex-col justify-between transition-all cursor-pointer"
+                >
+                  <div>
+                    {item.imageUrl && (
+                      <div className="h-32 rounded-xl overflow-hidden mb-3 border border-violet-100">
+                        <ResilientImage
+                          src={item.imageUrl}
+                          alt={item.title}
+                          fallbackTitle={item.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-2">
+                      <span className="font-semibold text-violet-900">
+                        {ANNOUNCEMENT_CATEGORY_LABELS[item.category]}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{item.publishedDate}</span>
+                    </div>
+                    <h3 className="text-sm font-semibold text-slate-900 mb-2">{item.title}</h3>
+                    <p className="text-xs text-slate-600 line-clamp-3 leading-relaxed">{item.summary}</p>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-4 pt-3 border-t border-slate-100">
+                    {item.authorName}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (activeTab === 'about') {
+    return (
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-12">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div className="max-w-3xl">
+            <p className="text-xs font-medium text-violet-900 mb-2">
+              ข้อมูลหน่วยงานภาครัฐ · โรงพยาบาลสุรินทร์
+            </p>
+            <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight mb-4 [text-wrap:balance]">
+              เกี่ยวกับกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์
+            </h1>
+            <p className="text-base text-slate-600 leading-relaxed">
+              กลุ่มงานวิสัญญีวิทยาเป็นหน่วยงานหลักด้านการระงับความรู้สึก การดูแลผู้ป่วยระยะวิกฤตในห้องผ่าตัด และการจัดการความปวดของโรงพยาบาลสุรินทร์ ซึ่งเป็นโรงพยาบาลศูนย์ประจำจังหวัดในสังกัดกระทรวงสาธารณสุข ให้บริการประชาชนในจังหวัดสุรินทร์และพื้นที่ใกล้เคียงด้วยมาตรฐานความปลอดภัยทางวิสัญญีระดับตติยภูมิ
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('staff')}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap"
+            >
+              <Users className="w-4 h-4" />
+              ทำเนียบบุคลากร & สายงาน
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('gallery')}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-white border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-50 cursor-pointer whitespace-nowrap"
+            >
+              <Camera className="w-4 h-4" />
+              อัลบั้มภาพกิจกรรม
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+          <motion.div
+            whileHover={{ y: -2 }}
+            className="lg:col-span-5 surface-soft purple-sparkle-sheen rounded-3xl p-6 sm:p-8 flex flex-col justify-between"
+          >
+            <div className="flex items-center gap-5 mb-6">
+              <div className="w-20 h-20 rounded-2xl overflow-hidden border border-violet-200 shrink-0">
+                <ResilientImage
+                  src={DEPARTMENT_IMAGES.chiefPortrait}
+                  alt="นพ.สมชาย ประเสริฐ หัวหน้ากลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์"
+                  fallbackTitle="หัวหน้ากลุ่มงาน"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div>
+                <p className="text-xs text-slate-500 mb-1">หัวหน้ากลุ่มงานวิสัญญีวิทยา</p>
+                <h2 className="text-lg font-bold text-slate-900">นพ.สมชาย ประเสริฐ</h2>
+                <p className="text-xs text-violet-900 mt-0.5">นายแพทย์เชี่ยวชาญ ด้านวิสัญญีวิทยา</p>
+              </div>
+            </div>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              “ความปลอดภัยของผู้ป่วยในทุกวินาทีของการผ่าตัดเริ่มต้นจากความพร้อมของทีมวิสัญญี การบริหารจัดการกำลังคน วันลา และตารางเวรอย่างโปร่งใสและเป็นธรรม จึงเป็นรากฐานสำคัญขององค์กรสาธารณสุขสมัยใหม่”
+            </p>
+          </motion.div>
+
+          <div className="lg:col-span-7 surface-soft rounded-3xl p-6 sm:p-8 space-y-6">
+            <div>
+              <h3 className="text-sm font-semibold text-violet-900 mb-2">วิสัยทัศน์ (Vision)</h3>
+              <p className="text-base font-medium text-slate-900 leading-relaxed">
+                เป็นกลุ่มงานวิสัญญีวิทยาชั้นนำระดับเขตสุขภาพที่ให้บริการด้วยมาตรฐานความปลอดภัยสากล มีระบบบริหารทรัพยากรบุคคลดิจิทัลที่คล่องตัวและโปร่งใส
+              </p>
+            </div>
+            <div className="border-t border-slate-100 pt-5">
+              <h3 className="text-sm font-semibold text-violet-900 mb-3">พันธกิจหลัก (Mission)</h3>
+              <ul className="space-y-2.5 text-sm text-slate-600">
+                <li>01. ให้บริการระงับความรู้สึกและบริบาลผู้ป่วยก่อน-ระหว่าง-หลังผ่าตัดอย่างปลอดภัยไร้ภาวะแทรกซ้อนที่ป้องกันได้</li>
+                <li>02. พัฒนาศักยภาพแพทย์และพยาบาลวิสัญญีอย่างต่อเนื่อง พร้อมบริหารจัดการสวัสดิการและวันลาอย่างเป็นธรรม</li>
+                <li>03. ยกระดับการสื่อสารและระบบสารสนเทศภาครัฐตามแนวทางโรงพยาบาลคุณธรรมและความโปร่งใส (ITA)</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
+        <section className="surface-soft rounded-3xl p-6 sm:p-8">
+          <h2 className="text-xl font-bold text-slate-900 mb-2">โครงสร้างการบริหารงานกลุ่มงานวิสัญญีวิทยา</h2>
+          <p className="text-sm text-slate-600 mb-6">
+            แบ่งสายการบังคับบัญชาและการจัดสรรเวรปฏิบัติงานออกเป็น 4 หน่วยงานหลักภายใต้ผู้อำนวยการโรงพยาบาลสุรินทร์
+          </p>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {[
+              {
+                num: 'งานที่ 01',
+                title: 'หน่วยวิสัญญีแพทย์',
+                desc: 'ตรวจประเมินผู้ป่วยก่อนผ่าตัด วางแผนระงับความรู้สึก และกำกับดูแลภาวะวิกฤตในห้องผ่าตัด',
+              },
+              {
+                num: 'งานที่ 02',
+                title: 'งานการพยาบาลวิสัญญี',
+                desc: 'ปฏิบัติการพยาบาลวิสัญญีร่วมกับวิสัญญีแพทย์ เตรียมเครื่องมือ ยา และเฝ้าระวังผู้ป่วยตลอดการผ่าตัด',
+              },
+              {
+                num: 'งานที่ 03',
+                title: 'หน่วยดูแลหลังผ่าตัดและระงับปวด',
+                desc: 'บริหารจัดการเตียงพักฟื้น PACU คลินิก PAC และติดตามการระงับปวดเฉียบพลันในหอผู้ป่วย',
+              },
+              {
+                num: 'งานที่ 04',
+                title: 'งานบริหารทั่วไปและ HR กลุ่มงาน',
+                desc: 'บริหารทะเบียนประวัติ วันลาคงเหลือ ตารางเวร หนังสือเวียนราชการ และการประเมินความโปร่งใส ITA',
+              },
+            ].map((unit) => (
+              <motion.div
+                key={unit.num}
+                whileHover={{ y: -2 }}
+                className="border border-violet-200/80 hover:border-violet-900/35 rounded-xl p-5 transition-colors bg-white/70"
+              >
+                <p className="text-xs text-violet-900 font-medium mb-1 font-mono-nums">{unit.num}</p>
+                <h3 className="text-sm font-bold text-slate-900 mb-2">{unit.title}</h3>
+                <p className="text-xs text-slate-600 leading-relaxed">{unit.desc}</p>
+              </motion.div>
+            ))}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (activeTab === 'staff') {
+    return (
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-12">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={() => onNavigateTab('about')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-900 hover:underline cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            กลับไปข้อมูลหน่วยงาน
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('gallery')}
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-900 hover:underline cursor-pointer"
+          >
+            ชมภาพกิจกรรมบุคลากร
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+          <div className="lg:col-span-6 group rounded-2xl overflow-hidden border border-violet-200 min-h-[260px] relative">
+            <ResilientImage
+              src={DEPARTMENT_IMAGES.clinicalTeam}
+              alt="ทีมวิสัญญีแพทย์และพยาบาลวิสัญญี โรงพยาบาลสุรินทร์"
+              fallbackTitle="ทีมบุคลากรกลุ่มงานวิสัญญีวิทยา"
+              className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/80 via-transparent to-transparent pointer-events-none" />
+            <p className="absolute bottom-4 left-5 text-white text-sm font-semibold">
+              ทีมสหสาขาวิชาชีพวิสัญญีวิทยา
+            </p>
+          </div>
+          <div className="lg:col-span-6 group rounded-2xl overflow-hidden border border-violet-200 min-h-[260px] relative">
+            <ResilientImage
+              src={DEPARTMENT_IMAGES.pacuCare}
+              alt="หน่วยบริบาลผู้ป่วยหลังผ่าตัด PACU โรงพยาบาลสุรินทร์"
+              fallbackTitle="หน่วยบริบาลหลังผ่าตัด PACU"
+              className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
+            />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/80 via-transparent to-transparent pointer-events-none" />
+            <p className="absolute bottom-4 left-5 text-white text-sm font-semibold">
+              หน่วยบริบาลหลังผ่าตัดและระงับปวด (PACU)
+            </p>
+          </div>
+        </div>
+
+        <section className="surface-soft rounded-3xl p-6 sm:p-8">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+            <div>
+              <h1 className="text-2xl font-bold text-slate-900">ทำเนียบบุคลากรและหัวหน้าสายงาน</h1>
+              <p className="text-sm text-slate-600 mt-1">
+                รายชื่อผู้รับผิดชอบหลักในแต่ละหน่วยบริการของกลุ่มงานวิสัญญีวิทยา
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-violet-100/70 rounded-xl">
+              {(
+                [
+                  { id: 'all', label: 'ทั้งหมด' },
+                  { id: 'physician', label: 'วิสัญญีแพทย์' },
+                  { id: 'nurse', label: 'พยาบาลวิสัญญี' },
+                  { id: 'support', label: 'งานบริหาร' },
+                ] as const
+              ).map((tab) => {
+                const active = staffUnitFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStaffUnitFilter(tab.id)}
+                    className={`relative min-h-[40px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      active ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="staffFilterPill"
+                        transition={{ duration: 0.18, ease: EASE_OUT }}
+                        className="absolute inset-0 bg-white rounded-lg shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <motion.div layout className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <AnimatePresence mode="popLayout">
+              {filteredStaff.map((person) => (
+                <motion.div
+                  layout
+                  key={person.id}
+                  initial={{ opacity: 0, scale: 0.97 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  exit={{ opacity: 0, scale: 0.97 }}
+                  transition={{ duration: 0.2, ease: EASE_OUT }}
+                  whileHover={{ y: -2 }}
+                  className="border border-violet-200/80 hover:border-violet-900/35 rounded-xl p-5 transition-colors bg-white/80"
+                >
+                  <p className="text-xs font-medium text-violet-900 mb-1">{person.unit}</p>
+                  <h3 className="text-base font-bold text-slate-900">{person.name}</h3>
+                  <p className="text-xs text-slate-600 mt-1 mb-3">{person.position}</p>
+                  <p className="text-xs text-slate-500 pt-3 border-t border-slate-100">
+                    {person.specialty}
+                  </p>
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          </motion.div>
+        </section>
+
+        <section className="surface-soft rounded-3xl p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+          <div>
+            <div className="flex items-center gap-2 text-violet-900 text-xs font-medium mb-2">
+              <Users className="w-4 h-4" />
+              ระบบการจัดสรรอัตรากำลังและเวรปฏิบัติงาน
+            </div>
+            <h2 className="text-xl font-bold text-slate-900 mb-2">
+              ตารางปฏิบัติงาน 3 ผลัด (เช้า · บ่าย · ดึก) ตลอด 24 ชั่วโมง
+            </h2>
+            <p className="text-sm text-slate-600 max-w-2xl">
+              เจ้าหน้าที่สามารถตรวจสอบยอดวันลาคงเหลือ รายชื่อผู้จองวันลาในแต่ละวัน และยื่นคำขอลาล่วงหน้าผ่านระบบออนไลน์
+            </p>
+          </div>
+          <motion.button
+            whileTap={{ scale: 0.98 }}
+            type="button"
+            onClick={onOpenLeaveSystem}
+            className="min-h-[44px] px-5 py-2.5 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            ยื่นคำขอลาออนไลน์
+          </motion.button>
+        </section>
+      </div>
+    );
+  }
+
+  if (activeTab === 'gallery') {
+    const currentLightboxItem =
+      lightboxIndex !== null && filteredAlbums[lightboxIndex] ? filteredAlbums[lightboxIndex] : null;
+
+    return (
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-10">
+        <section className="surface-obsidian-soft purple-sparkle-sheen text-white rounded-3xl p-6 sm:p-9 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <p className="text-xs font-medium text-fuchsia-200 inline-flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 sparkle-glint" />
+              คลังภาพกิจกรรมกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์
+            </p>
+            <h1 className="text-2xl sm:text-3xl font-bold text-white">
+              อัลบั้มภาพกิจกรรม ประชุมวิชาการ และภารกิจบริการสุขภาพ
+            </h1>
+            <p className="text-sm text-violet-100/85 leading-relaxed">
+              รวบรวมภาพความประทับใจจากงานประชุมวิชาการ การฝึกอบรมทักษะทางวิสัญญี กิจกรรมเพื่อสังคม และสวัสดิการส่งเสริมความผูกพันของบุคลากร
+            </p>
+          </div>
+          {canManageContent ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (showAlbumStudio && !editingAlbum) {
+                  setShowAlbumStudio(false);
+                } else {
+                  resetAlbumForm();
+                  setShowAlbumStudio(true);
+                }
+              }}
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-white text-violet-950 text-xs font-semibold rounded-xl hover:bg-violet-50 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <ImagePlus className="w-4 h-4" />
+              {showAlbumStudio && !editingAlbum ? 'ซ่อนฟอร์มอัพโหลดภาพ' : 'เพิ่มภาพกิจกรรมใหม่'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onSignInForFeedback || onOpenLeaveSystem}
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-violet-800/70 border border-violet-400/30 text-violet-100 text-xs font-semibold rounded-xl hover:bg-violet-700/80 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-4 h-4" />
+              เจ้าหน้าที่เข้าสู่ระบบเพื่อจัดการอัลบั้ม
+            </button>
+          )}
+        </section>
+
+        {albNotice && (
+          <div
+            className={`rounded-xl p-4 text-sm font-medium border flex items-center justify-between gap-4 ${
+              albNotice.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : 'bg-red-50 border-red-200 text-red-900'
+            }`}
+          >
+            <span>{albNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setAlbNotice(null)}
+              className="text-xs hover:underline cursor-pointer"
+            >
+              ปิด
+            </button>
+          </div>
+        )}
+
+        {/* Inline Authorized Activity Album Upload Studio */}
+        <AnimatePresence>
+          {canManageContent && showAlbumStudio && (
+            <motion.section
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: EASE_OUT }}
+              className="surface-soft rounded-3xl p-6 sm:p-8 space-y-5 border border-violet-300/70"
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-violet-900">
+                  <Camera className="w-5 h-5" />
+                  <h2 className="text-lg font-bold text-slate-900">
+                    {editingAlbum ? 'แก้ไขข้อมูลภาพกิจกรรม' : 'อัปโหลดภาพกิจกรรมใหม่เข้าสู่อัลบั้ม'}
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAlbumStudio(false);
+                    resetAlbumForm();
+                  }}
+                  className="p-2 text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveAlbum} className="space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="md:col-span-2">
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      ชื่อกิจกรรม *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      maxLength={SCHEMA_LIMITS.ALBUM_TITLE_MAX}
+                      value={albTitle}
+                      onChange={(e) => setAlbTitle(e.target.value)}
+                      placeholder="เช่น ประชุมวิชาการวิสัญญีประจำปี 2569"
+                      className="w-full min-h-[42px] px-3.5 py-2 border border-violet-200 rounded-xl text-sm bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      หมวดหมู่กิจกรรม
+                    </label>
+                    <select
+                      value={albCategory}
+                      onChange={(e) => setAlbCategory(e.target.value as ActivityCategory)}
+                      className="w-full min-h-[42px] px-3.5 py-2 border border-violet-200 rounded-xl text-sm bg-white"
+                    >
+                      {(Object.keys(ACTIVITY_CATEGORY_LABELS) as ActivityCategory[]).map((cat) => (
+                        <option key={cat} value={cat}>
+                          {ACTIVITY_CATEGORY_LABELS[cat]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      วันที่จัดกิจกรรม
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={albDate}
+                      onChange={(e) => setAlbDate(e.target.value)}
+                      className="w-full min-h-[42px] px-3.5 py-2 border border-violet-200 rounded-xl text-sm font-mono-nums bg-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      ผู้บันทึกภาพ / หน่วยงานผู้จัด
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={SCHEMA_LIMITS.PHOTOGRAPHER_MAX}
+                      value={albPhotographer}
+                      onChange={(e) => setAlbPhotographer(e.target.value)}
+                      placeholder="เช่น งานโสตทัศนูปกรณ์ / งานการพยาบาลวิสัญญี"
+                      className="w-full min-h-[42px] px-3.5 py-2 border border-violet-200 rounded-xl text-sm bg-white"
+                    />
+                  </div>
+                  <div className="flex items-end pb-2">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={albPinned}
+                        onChange={(e) => setAlbPinned(e.target.checked)}
+                        className="w-4 h-4 accent-violet-900"
+                      />
+                      ปักหมุดแสดงเด่นหน้าแรก
+                    </label>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                  <div className="md:col-span-8 space-y-2">
+                    <label className="block text-xs font-semibold text-slate-700">
+                      อัปโหลดรูปภาพกิจกรรม (PNG, JPG, WEBP สูงสุด 3 MB) หรือระบุ URL
+                    </label>
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <label className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-violet-50 border border-violet-300 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap shrink-0">
+                        <Upload className="w-4 h-4" />
+                        {albUploading ? 'กำลังอัปโหลด...' : 'เลือกไฟล์รูปภาพ'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          disabled={albUploading}
+                          onChange={handleAlbumImageUpload}
+                          className="hidden"
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={SCHEMA_LIMITS.ATTACHMENT_URL_MAX}
+                        value={albImageUrl}
+                        onChange={(e) => setAlbImageUrl(e.target.value)}
+                        placeholder="/media/... หรือ URL รูปภาพ"
+                        className="flex-1 min-h-[42px] px-3 py-2 border border-violet-200 rounded-xl text-xs bg-white font-mono"
+                      />
+                    </div>
+                  </div>
+                  {albImageUrl && (
+                    <div className="md:col-span-4 h-24 rounded-xl overflow-hidden border border-violet-200">
+                      <ResilientImage
+                        src={albImageUrl}
+                        alt="ตัวอย่างภาพกิจกรรม"
+                        fallbackTitle="ตัวอย่างภาพ"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    คำบรรยายภาพกิจกรรม
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    maxLength={SCHEMA_LIMITS.ALBUM_DESC_MAX}
+                    value={albDesc}
+                    onChange={(e) => setAlbDesc(e.target.value)}
+                    placeholder="รายละเอียดกิจกรรม ภาพรวมบรรยากาศ และกลุ่มเป้าหมาย..."
+                    className="w-full px-3.5 py-2.5 border border-violet-200 rounded-xl text-sm bg-white"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAlbumStudio(false);
+                      resetAlbumForm();
+                    }}
+                    className="min-h-[42px] px-4 py-2 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={albSaving || albUploading}
+                    className="inline-flex items-center gap-2 min-h-[42px] px-5 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    {albSaving ? 'กำลังบันทึก...' : editingAlbum ? 'บันทึกการแก้ไขภาพ' : 'บันทึกขึ้นอัลบั้มกิจกรรม'}
+                  </button>
+                </div>
+              </form>
+            </motion.section>
+          )}
+        </AnimatePresence>
+
+        {/* Gallery Filter Tabs */}
+        <section className="surface-soft rounded-3xl p-6 sm:p-8 space-y-6">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <h2 className="text-xl font-bold text-slate-900">
+              แสดงภาพกิจกรรม ({filteredAlbums.length} รายการ)
+            </h2>
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-violet-100/70 rounded-xl">
+              {(
+                [
+                  { id: 'all', label: 'ทั้งหมด' },
+                  { id: 'conference', label: 'ประชุมวิชาการ' },
+                  { id: 'workshop', label: 'อบรมเชิงปฏิบัติการ' },
+                  { id: 'outreach', label: 'กิจกรรมสาธารณประโยชน์' },
+                  { id: 'wellness', label: 'สวัสดิการและทีม' },
+                ] as const
+              ).map((cat) => {
+                const active = albumCategory === cat.id;
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setAlbumCategory(cat.id)}
+                    className={`relative min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                      active ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="albumCategoryPill"
+                        transition={{ duration: 0.18, ease: EASE_OUT }}
+                        className="absolute inset-0 bg-white rounded-lg shadow-sm"
+                      />
+                    )}
+                    <span className="relative z-10">{cat.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            {filteredAlbums.map((album, index) => {
+              const isLiveFirestoreAlbum = liveAlbums.some((a) => a.albumId === album.albumId);
+              return (
+                <motion.article
+                  key={album.albumId}
+                  layout
+                  whileHover={{ y: -3 }}
+                  className="bg-white border border-violet-200/80 hover:border-violet-600/50 rounded-2xl overflow-hidden flex flex-col justify-between shadow-xs transition-all"
+                >
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setLightboxIndex(index)}
+                      className="w-full h-52 bg-violet-950 relative overflow-hidden group block text-left cursor-pointer"
+                    >
+                      <ResilientImage
+                        src={album.imageUrl}
+                        alt={album.title}
+                        fallbackTitle={album.title}
+                        className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+                      />
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/75 via-transparent to-transparent pointer-events-none" />
+                      <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
+                        <span className="px-2.5 py-1 rounded-md bg-violet-900/90 text-violet-100 text-[11px] font-semibold">
+                          {ACTIVITY_CATEGORY_LABELS[album.category]}
+                        </span>
+                        <span className="px-2.5 py-1 rounded-md bg-black/50 text-white text-[11px] font-mono-nums">
+                          {album.eventDate}
+                        </span>
+                      </div>
+                    </button>
+
+                    <div className="p-5 space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                        <span className="truncate">{album.photographer || album.authorName}</span>
+                        {album.isPinned && (
+                          <span className="text-violet-900 font-semibold shrink-0">· ภาพเด่น</span>
+                        )}
+                      </div>
+                      <h3
+                        onClick={() => setLightboxIndex(index)}
+                        className="text-base font-bold text-slate-900 hover:text-violet-900 cursor-pointer leading-snug"
+                      >
+                        {album.title}
+                      </h3>
+                      <p className="text-xs text-slate-600 leading-relaxed line-clamp-3">
+                        {album.description}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="px-5 pb-4 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setLightboxIndex(index)}
+                      className="text-violet-900 font-semibold hover:underline cursor-pointer"
+                    >
+                      ขยายชมภาพเต็ม
+                    </button>
+                    {canManageContent && isLiveFirestoreAlbum && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => startEditAlbum(album)}
+                          className="p-1.5 text-violet-900 hover:bg-violet-50 rounded-lg cursor-pointer"
+                          aria-label="แก้ไขภาพกิจกรรม"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLiveAlbum(album.albumId, album.title)}
+                          className="p-1.5 text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
+                          aria-label="ลบภาพกิจกรรม"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </motion.article>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Full-Screen Interactive Lightbox Modal */}
+        <AnimatePresence>
+          {currentLightboxItem && lightboxIndex !== null && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setLightboxIndex(null)}
+              className="fixed inset-0 z-50 bg-[#0d061b]/92 backdrop-blur-md flex items-center justify-center p-4 sm:p-6"
+            >
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.96 }}
+                onClick={(e) => e.stopPropagation()}
+                className="relative max-w-4xl w-full bg-[#1a0e35] border border-violet-400/30 rounded-3xl overflow-hidden text-white shadow-2xl"
+              >
+                <div className="relative bg-black/50 max-h-[65vh] flex items-center justify-center overflow-hidden">
+                  <ResilientImage
+                    src={currentLightboxItem.imageUrl}
+                    alt={currentLightboxItem.title}
+                    fallbackTitle={currentLightboxItem.title}
+                    className="w-full max-h-[65vh] object-contain"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setLightboxIndex(null)}
+                    className="absolute top-3 right-3 p-2.5 bg-black/60 hover:bg-black/80 text-white rounded-xl cursor-pointer"
+                    aria-label="ปิดหน้าต่าง"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                  {filteredAlbums.length > 1 && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxIndex(
+                            (lightboxIndex - 1 + filteredAlbums.length) % filteredAlbums.length
+                          )
+                        }
+                        className="absolute left-3 top-1/2 -translate-y-1/2 p-2.5 bg-black/60 hover:bg-violet-900/90 text-white rounded-xl cursor-pointer"
+                        aria-label="ภาพก่อนหน้า"
+                      >
+                        <ChevronLeft className="w-5 h-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setLightboxIndex((lightboxIndex + 1) % filteredAlbums.length)
+                        }
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-2.5 bg-black/60 hover:bg-violet-900/90 text-white rounded-xl cursor-pointer"
+                        aria-label="ภาพถัดไป"
+                      >
+                        <ChevronRight className="w-5 h-5" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="p-6 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-fuchsia-200">
+                    <span className="font-semibold">
+                      {ACTIVITY_CATEGORY_LABELS[currentLightboxItem.category]} ·{' '}
+                      {currentLightboxItem.photographer || currentLightboxItem.authorName}
+                    </span>
+                    <span className="font-mono-nums">
+                      {currentLightboxItem.eventDate} ({lightboxIndex + 1}/{filteredAlbums.length})
+                    </span>
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-bold text-white">
+                    {currentLightboxItem.title}
+                  </h3>
+                  <p className="text-sm text-violet-100/85 leading-relaxed">
+                    {currentLightboxItem.description}
+                  </p>
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    );
+  }
+
+  // PR News Update, Announcements, Leave Policies, ITA Feedback & Contact Page
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-12">
+      <section className="surface-soft purple-sparkle-sheen rounded-3xl p-6 sm:p-8 space-y-6">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-medium text-violet-900 mb-1 inline-flex items-center gap-1.5">
+              <Megaphone className="w-4 h-4" />
+              ศูนย์อัปเดตข่าวประชาสัมพันธ์ หนังสือเวียน และธรรมาภิบาลภาครัฐ (ITA)
+            </p>
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
+              ข่าวประชาสัมพันธ์ ประกาศราชการ และคู่มือปฏิบัติงาน
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {canManageContent && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (showPrStudio && !editingNews) {
+                    setShowPrStudio(false);
+                  } else {
+                    resetPrForm();
+                    setShowPrStudio(true);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                {showPrStudio && !editingNews ? 'ปิดสตูดิโออัปเดตข่าว' : 'อัปเดตข่าวประชาสัมพันธ์ใหม่'}
+              </button>
+            )}
+          </div>
+        </div>
+
+        {prNotice && (
+          <div
+            className={`rounded-xl p-4 text-sm font-medium border flex items-center justify-between gap-4 ${
+              prNotice.type === 'ok'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                : 'bg-red-50 border-red-200 text-red-900'
+            }`}
+          >
+            <span>{prNotice.text}</span>
+            <button
+              type="button"
+              onClick={() => setPrNotice(null)}
+              className="text-xs hover:underline cursor-pointer"
+            >
+              ปิด
+            </button>
+          </div>
+        )}
+
+        {/* Inline Authorized PR News Publishing Studio */}
+        <AnimatePresence>
+          {canManageContent && showPrStudio && (
+            <motion.form
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.2, ease: EASE_OUT }}
+              onSubmit={handleSavePrNews}
+              className="bg-violet-50/70 border border-violet-200 rounded-2xl p-5 sm:p-6 space-y-4"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-bold text-slate-900">
+                  {editingNews ? 'แก้ไขข่าวประชาสัมพันธ์ / ประกาศ' : 'เผยแพร่ข่าวประชาสัมพันธ์ใหม่ขึ้นหน้าเว็บไซต์'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowPrStudio(false);
+                    resetPrForm();
+                  }}
+                  className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                <div className="md:col-span-6">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    หัวข้อข่าว / ประกาศ *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={SCHEMA_LIMITS.ANNOUNCEMENT_TITLE_MAX}
+                    value={prTitle}
+                    onChange={(e) => setPrTitle(e.target.value)}
+                    placeholder="เช่น ประชาสัมพันธ์กำหนดการอบรม CPR ประจำเดือน"
+                    className="w-full min-h-[42px] px-3 py-2 border border-violet-200 rounded-xl text-sm bg-white"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    หมวดหมู่
+                  </label>
+                  <select
+                    value={prCategory}
+                    onChange={(e) => setPrCategory(e.target.value as AnnouncementCategory)}
+                    className="w-full min-h-[42px] px-3 py-2 border border-violet-200 rounded-xl text-sm bg-white"
+                  >
+                    <option value="news">ข่าวประชาสัมพันธ์</option>
+                    <option value="circular">หนังสือเวียน / คำสั่ง</option>
+                    <option value="ita">เปิดเผยข้อมูลภาครัฐ (ITA)</option>
+                    <option value="sop">คู่มือ / มาตรฐานปฏิบัติงาน</option>
+                    <option value="schedule">ตารางเวรและบริการ</option>
+                  </select>
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    วันที่เผยแพร่
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={prDate}
+                    onChange={(e) => setPrDate(e.target.value)}
+                    className="w-full min-h-[42px] px-3 py-2 border border-violet-200 rounded-xl text-sm bg-white font-mono-nums"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  เนื้อหาข่าว / สาระสำคัญ *
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  maxLength={SCHEMA_LIMITS.ANNOUNCEMENT_SUMMARY_MAX}
+                  value={prSummary}
+                  onChange={(e) => setPrSummary(e.target.value)}
+                  placeholder="ระบุรายละเอียดข่าวประชาสัมพันธ์ กำหนดการ หรือคำแนะนำสำหรับบุคลากร..."
+                  className="w-full px-3.5 py-2.5 border border-violet-200 rounded-xl text-sm bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                <div className="md:col-span-8">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    รูปภาพประกอบข่าวประชาสัมพันธ์ (ไม่บังคับ)
+                  </label>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <label className="inline-flex items-center justify-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-white border border-violet-300 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-50 cursor-pointer whitespace-nowrap shrink-0">
+                      <Upload className="w-3.5 h-3.5" />
+                      {prUploadingImg ? 'กำลังอัปโหลด...' : 'อัปโหลดภาพปก'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        disabled={prUploadingImg}
+                        onChange={handlePrImageUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={SCHEMA_LIMITS.ATTACHMENT_URL_MAX}
+                      value={prImageUrl}
+                      onChange={(e) => setPrImageUrl(e.target.value)}
+                      placeholder="URL ภาพปก หรือเว้นว่าง"
+                      className="flex-1 min-h-[40px] px-3 py-1.5 border border-violet-200 rounded-xl text-xs bg-white font-mono"
+                    />
+                  </div>
+                </div>
+                {prImageUrl && (
+                  <div className="md:col-span-4 h-20 rounded-xl overflow-hidden border border-violet-200">
+                    <ResilientImage
+                      src={prImageUrl}
+                      alt="ภาพปกข่าว"
+                      fallbackTitle="ภาพปกข่าว"
+                      className="w-full h-full object-cover"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 pt-2 border-t border-violet-200/60">
+                <div className="flex flex-wrap items-center gap-5 text-xs text-slate-700">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={prPinned}
+                      onChange={(e) => setPrPinned(e.target.checked)}
+                      className="w-4 h-4 accent-violet-900"
+                    />
+                    ปักหมุดเป็นข่าวสำคัญ
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={prSendBroadcast}
+                      onChange={(e) => setPrSendBroadcast(e.target.checked)}
+                      className="w-4 h-4 accent-violet-900"
+                    />
+                    ส่งแจ้งเตือนข่าวสารเข้า LINE ทันทีที่เผยแพร่
+                  </label>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={prSaving || prUploadingImg}
+                  className="inline-flex items-center gap-2 min-h-[42px] px-5 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {prSaving ? 'กำลังบันทึก...' : editingNews ? 'อัปเดตข่าวประชาสัมพันธ์' : 'เผยแพร่ข่าวขึ้นหน้าเว็บ'}
+                </button>
+              </div>
+            </motion.form>
+          )}
+        </AnimatePresence>
+
+        {/* Category Tabs */}
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-violet-100/70 rounded-xl">
+          {(
+            [
+              { id: 'all', label: 'ทั้งหมด' },
+              { id: 'news', label: 'ข่าวประชาสัมพันธ์' },
+              { id: 'circular', label: 'หนังสือเวียน' },
+              { id: 'ita', label: 'ข้อมูล ITA' },
+              { id: 'sop', label: 'คู่มือ SOP' },
+              { id: 'schedule', label: 'ตารางเวร' },
+            ] as const
+          ).map((cat) => {
+            const active = newsCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setNewsCategory(cat.id)}
+                className={`relative min-h-[40px] px-3 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  active ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="newsCategoryPill"
+                    transition={{ duration: 0.18, ease: EASE_OUT }}
+                    className="absolute inset-0 bg-white rounded-lg shadow-sm"
+                  />
+                )}
+                <span className="relative z-10">{cat.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="divide-y divide-violet-100">
+          <AnimatePresence mode="popLayout">
+            {filteredAnnouncements.map((item) => {
+              const isLiveItem = liveAnnouncements.some((live) => live.announcementId === item.announcementId);
+              return (
+                <motion.article
+                  layout
+                  key={item.announcementId}
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.18, ease: EASE_OUT }}
+                  className="py-5 first:pt-0 last:pb-0 flex flex-col sm:flex-row gap-5 items-start"
+                >
+                  {item.imageUrl && (
+                    <div className="w-full sm:w-48 h-32 rounded-2xl overflow-hidden border border-violet-200 shrink-0">
+                      <ResilientImage
+                        src={item.imageUrl}
+                        alt={item.title}
+                        fallbackTitle={item.title}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mb-2">
+                      <span className="font-semibold text-violet-900">
+                        {ANNOUNCEMENT_CATEGORY_LABELS[item.category]}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="tabular-nums">{item.publishedDate}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{item.authorName}</span>
+                      {item.isPinned && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-fuchsia-800 font-semibold">ปักหมุดข่าวสำคัญ</span>
+                        </>
+                      )}
+                    </div>
+                    <h2 className="text-base sm:text-lg font-bold text-slate-900 mb-1.5">
+                      {item.title}
+                    </h2>
+                    <p className="text-sm text-slate-600 leading-relaxed">{item.summary}</p>
+
+                    {canManageContent && (
+                      <div className="flex flex-wrap items-center gap-2 mt-3 pt-2 border-t border-slate-100">
+                        <button
+                          type="button"
+                          disabled={broadcastingId === item.announcementId}
+                          onClick={() => handleQuickBroadcast(item)}
+                          className="inline-flex items-center gap-1.5 min-h-[34px] px-3 py-1 bg-violet-50 border border-violet-200 text-violet-900 text-xs font-semibold rounded-lg hover:bg-violet-100 cursor-pointer"
+                        >
+                          <Bell className="w-3.5 h-3.5" />
+                          {broadcastingId === item.announcementId
+                            ? 'กำลังส่ง...'
+                            : 'ส่งแจ้งเตือนข่าวสาร LINE'}
+                        </button>
+                        {isLiveItem && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEditPr(item)}
+                              className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 bg-white border border-slate-200 text-slate-700 text-xs font-medium rounded-lg hover:bg-slate-50 cursor-pointer"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                              แก้ไข
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteLiveNews(item)}
+                              className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 bg-white border border-red-200 text-red-700 text-xs font-medium rounded-lg hover:bg-red-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              ลบ
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </motion.article>
+              );
+            })}
+          </AnimatePresence>
+        </div>
+      </section>
+
+      <section className="surface-soft rounded-3xl p-6 sm:p-8">
+        <div className="flex items-center gap-2 text-violet-900 text-xs font-medium mb-2">
+          <FileText className="w-4 h-4" />
+          ระเบียบสำนักนายกรัฐมนตรีว่าด้วยการลาของข้าราชการและบุคลากรสาธารณสุข
+        </div>
+        <h2 className="text-xl font-bold text-slate-900 mb-5">
+          สรุปสิทธิวันลาประจำปีตามประเภทบุคลากร
+        </h2>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse min-w-[640px]">
+            <thead>
+              <tr className="border-b border-slate-200 text-xs text-slate-500">
+                <th className="py-3 pr-4 font-medium">ประเภทการลา</th>
+                <th className="py-3 px-4 font-medium">สิทธิข้าราชการ</th>
+                <th className="py-3 px-4 font-medium">สิทธิพนักงานราชการ / พกส.</th>
+                <th className="py-3 pl-4 font-medium">แนวทางปฏิบัติของกลุ่มงาน</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 text-sm">
+              {GOVERNMENT_LEAVE_POLICIES.map((policy) => (
+                <tr key={policy.type} className="hover:bg-violet-50/40">
+                  <td className="py-3.5 pr-4 font-semibold text-slate-900">{policy.type}</td>
+                  <td className="py-3.5 px-4 text-slate-700 tabular-nums">{policy.civilServant}</td>
+                  <td className="py-3.5 px-4 text-slate-700 tabular-nums">{policy.govEmployee}</td>
+                  <td className="py-3.5 pl-4 text-slate-600">{policy.note}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* ITA Feedback & Suggestions Transparency Box */}
+      <section className="surface-soft rounded-3xl p-6 sm:p-8 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <p className="text-xs font-medium text-violet-900 flex items-center gap-1.5 mb-1">
+              <MessageSquarePlus className="w-4 h-4" />
+              ช่องทางรับฟังความคิดเห็นและติดตามความโปร่งใส (ITA Feedback Box)
+            </p>
+            <h2 className="text-xl font-bold text-slate-900">
+              กล่องรับข้อเสนอแนะ คำชมเชย และสอบถามข้อมูลหน่วยงาน
+            </h2>
+          </div>
+          {isVerifiedSignedIn && currentUser && (
+            <span className="text-xs text-slate-600">
+              ผู้ส่งที่ยืนยันตัวตน: <strong className="text-slate-900">{currentUser.displayName}</strong>
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="lg:col-span-6 bg-white border border-violet-200/80 rounded-2xl p-5 sm:p-6">
+            {isVerifiedSignedIn && currentUser ? (
+              <form onSubmit={handleSubmitItaFeedback} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    หมวดหมู่เรื่องที่ติดต่อ
+                  </label>
+                  <select
+                    value={fbCategory}
+                    onChange={(e) => setFbCategory(e.target.value as ItaFeedbackCategory)}
+                    className="w-full min-h-[42px] px-3 py-2 border border-violet-200 rounded-xl text-sm bg-white"
+                  >
+                    {(Object.keys(ITA_CATEGORY_LABELS) as ItaFeedbackCategory[]).map((cat) => (
+                      <option key={cat} value={cat}>
+                        {ITA_CATEGORY_LABELS[cat]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    หัวข้อเรื่อง
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    maxLength={160}
+                    value={fbSubject}
+                    onChange={(e) => setFbSubject(e.target.value)}
+                    placeholder="เช่น ข้อเสนอแนะปรับปรุงการนัดหมายคลินิก PAC"
+                    className="w-full min-h-[42px] px-3 py-2 border border-violet-200 rounded-xl text-sm"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 mb-1.5">
+                    รายละเอียดข้อเสนอแนะ / ข้อคำถาม
+                  </label>
+                  <textarea
+                    rows={3}
+                    required
+                    maxLength={1000}
+                    value={fbMessage}
+                    onChange={(e) => setFbMessage(e.target.value)}
+                    placeholder="ระบุรายละเอียดเพื่อให้ฝ่ายบริหารและผู้รับผิดชอบ ITA พิจารณาดำเนินการ..."
+                    className="w-full px-3 py-2 border border-violet-200 rounded-xl text-sm"
+                  />
+                </div>
+
+                {fbFeedbackToast && (
+                  <p
+                    className={`text-xs rounded-xl px-3.5 py-2.5 flex items-center gap-2 ${
+                      fbFeedbackToast.type === 'ok'
+                        ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                        : 'bg-red-50 text-red-700 border border-red-200'
+                    }`}
+                  >
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{fbFeedbackToast.text}</span>
+                  </p>
+                )}
+
+                <motion.button
+                  whileTap={{ scale: 0.98 }}
+                  type="submit"
+                  disabled={fbSubmitting}
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                >
+                  <Send className="w-4 h-4" />
+                  {fbSubmitting ? 'กำลังส่งข้อมูล...' : 'ส่งเรื่องเข้าสู่ระบบ ITA'}
+                </motion.button>
+              </form>
+            ) : (
+              <div className="py-6 text-center space-y-4">
+                <p className="text-sm font-semibold text-slate-900">
+                  กรุณาเข้าสู่ระบบเจ้าหน้าที่ก่อนส่งข้อเสนอแนะ ITA
+                </p>
+                <p className="text-xs text-slate-600 leading-relaxed max-w-md mx-auto">
+                  รองรับทั้ง Username/Password รายบุคคล และบัญชี Google เพื่อป้องกันสแปมและติดตามสถานะตอบกลับจากฝ่ายบริหาร
+                </p>
+                <motion.button
+                  whileTap={{ scale: 0.98 }}
+                  type="button"
+                  onClick={onSignInForFeedback || onOpenLeaveSystem}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap"
+                >
+                  <LogIn className="w-4 h-4" />
+                  เข้าสู่ระบบเจ้าหน้าที่
+                </motion.button>
+              </div>
+            )}
+          </div>
+
+          <div className="lg:col-span-6 bg-white border border-violet-200/80 rounded-2xl p-5 sm:p-6 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              รายการข้อเสนอแนะของฉันและคำชี้แจง ({myItaFeedbacks.length})
+            </h3>
+            {!isVerifiedSignedIn ? (
+              <p className="text-xs text-slate-500 py-8 text-center">
+                เข้าสู่ระบบเพื่อดูประวัติข้อเสนอแนะและการตอบกลับจากเจ้าหน้าที่
+              </p>
+            ) : myItaFeedbacks.length === 0 ? (
+              <p className="text-xs text-slate-500 py-8 text-center">
+                ยังไม่มีประวัติการส่งข้อเสนอแนะในบัญชีนี้
+              </p>
+            ) : (
+              <div className="space-y-3 max-h-[340px] overflow-y-auto pr-1">
+                {myItaFeedbacks.map((fb) => (
+                  <div
+                    key={fb.feedbackId}
+                    className="border border-slate-200 rounded-xl p-4 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-violet-900">
+                        {ITA_CATEGORY_LABELS[fb.category]}
+                      </span>
+                      <span
+                        className={`font-semibold ${
+                          fb.status === 'resolved'
+                            ? 'text-emerald-700'
+                            : fb.status === 'in_review'
+                              ? 'text-amber-700'
+                              : 'text-slate-600'
+                        }`}
+                      >
+                        {ITA_STATUS_LABELS[fb.status]}
+                      </span>
+                    </div>
+                    <p className="text-sm font-bold text-slate-900">{fb.subject}</p>
+                    <p className="text-xs text-slate-600 leading-relaxed">{fb.message}</p>
+                    {fb.adminReply && (
+                      <div className="bg-violet-50/80 border border-violet-200 rounded-lg p-3 text-xs text-slate-800">
+                        <p className="font-semibold text-violet-900 mb-0.5">คำชี้แจงจากฝ่ายบริหาร / HR:</p>
+                        <p>{fb.adminReply}</p>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      <section className="bg-white border border-violet-200/80 rounded-2xl p-6 sm:p-8 grid grid-cols-1 md:grid-cols-3 gap-6">
+        <div className="flex items-start gap-3">
+          <MapPin className="w-5 h-5 text-violet-900 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 mb-1">ที่ตั้งหน่วยงาน</h3>
+            <p className="text-sm text-slate-600 leading-relaxed">
+              กลุ่มงานวิสัญญีวิทยา อาคารศัลยกรรมและห้องผ่าตัด โรงพยาบาลสุรินทร์ เลขที่ 68 ถ.หลักเมือง ต.ในเมือง อ.เมือง จ.สุรินทร์ 32000
+            </p>
+          </div>
+        </div>
+        <div className="flex items-start gap-3">
+          <Phone className="w-5 h-5 text-violet-900 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 mb-1">โทรศัพท์ประสานงาน</h3>
+            <p className="text-sm text-slate-600 tabular-nums">
+              044-511-757 ต่อห้องผ่าตัด / วิสัญญี (ในเวลาราชการ 08:30–16:30 น.)
+            </p>
+          </div>
+        </div>
+        <div className="flex items-start gap-3">
+          <Mail className="w-5 h-5 text-violet-900 shrink-0 mt-0.5" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 mb-1">ช่องทางสารสนเทศและคุ้มครองข้อมูล</h3>
+            <p className="text-sm text-slate-600 mb-2">
+              ระบบจัดเก็บข้อมูลบน Google Cloud Firestore เข้ารหัสปลอดภัยตามมาตรฐาน
+            </p>
+            <div className="flex items-center gap-1.5 text-xs text-violet-900 font-medium">
+              <ShieldCheck className="w-4 h-4" />
+              <span>Cloud Security Verified</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

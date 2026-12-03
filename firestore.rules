@@ -1,0 +1,925 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // --- Global Hardened Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPasswordProvisionedUser() {
+      return isSignedIn() &&
+        request.auth.token.firebase.sign_in_provider == 'password' &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isActiveMember() {
+      return isVerifiedUser() || isPasswordProvisionedUser();
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsernameId(uname) {
+      return uname is string && uname.size() >= 3 && uname.size() <= 40 && uname.matches('^[a-z0-9._-]+$');
+    }
+
+    function isValidDateId(dateStr) {
+      return dateStr is string && dateStr.size() == 10 && dateStr.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'aideanesthsurin@gmail.com';
+    }
+
+    function isAdminRecord() {
+      return isActiveMember() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() || isAdminRecord();
+    }
+
+    function callerRole() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role;
+    }
+
+    function isHrOrAdmin() {
+      return isAdmin() || (
+        isActiveMember() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        callerRole() in ['hr', 'admin']
+      );
+    }
+
+    function isSupervisorOrHr() {
+      return isAdmin() || (
+        isActiveMember() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        callerRole() in ['supervisor', 'hr', 'admin']
+      );
+    }
+
+    function isValidReviewerUidList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 20 &&
+        (listVal.size() == 0 || isValidId(listVal[0]));
+    }
+
+    function isValidHolidayList(listVal) {
+      return listVal is list &&
+        listVal.size() <= 60 &&
+        (listVal.size() == 0 || (listVal[0] is map && listVal[0].keys().hasOnly(['date', 'name'])));
+    }
+
+    // --- Entity Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'position', 'departmentGroup', 'employmentType',
+          'role', 'annualQuota', 'annualCarryOver', 'annualUsed',
+          'sickQuota', 'sickUsed', 'personalQuota', 'personalUsed',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'username', 'displayName', 'position', 'departmentGroup', 'employmentType',
+          'role', 'annualQuota', 'annualCarryOver', 'annualUsed',
+          'sickQuota', 'sickUsed', 'personalQuota', 'personalUsed',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == userId &&
+        (!('username' in data) || data.username == '' || isValidUsernameId(data.username)) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.position is string && data.position.size() >= 1 && data.position.size() <= 120 &&
+        data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
+        data.employmentType in ['civil_servant', 'government_employee', 'ministry_staff'] &&
+        data.role in ['staff', 'supervisor', 'hr', 'admin'] &&
+        data.annualQuota is number && data.annualQuota >= 0 && data.annualQuota <= 60 &&
+        data.annualCarryOver is number && data.annualCarryOver >= 0 && data.annualCarryOver <= 60 &&
+        data.annualUsed is number && data.annualUsed >= 0 && data.annualUsed <= 120 &&
+        data.sickQuota is number && data.sickQuota >= 0 && data.sickQuota <= 120 &&
+        data.sickUsed is number && data.sickUsed >= 0 && data.sickUsed <= 120 &&
+        data.personalQuota is number && data.personalQuota >= 0 && data.personalQuota <= 60 &&
+        data.personalUsed is number && data.personalUsed >= 0 && data.personalUsed <= 60 &&
+        isValidReviewerUidList(data.authorizedReviewerUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameLookup(data, uname) {
+      return data.keys().hasAll(['username', 'authEmail', 'uid', 'displayName', 'updatedAt']) &&
+        data.keys().hasOnly(['username', 'authEmail', 'uid', 'displayName', 'updatedAt']) &&
+        isValidUsernameId(data.username) && data.username == uname &&
+        data.authEmail is string && data.authEmail.size() >= 5 && data.authEmail.size() <= 160 &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateContact(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'phone', 'lineUserId',
+          'emailNotifyEnabled', 'lineNotifyEnabled', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'phone', 'lineUserId',
+          'emailNotifyEnabled', 'lineNotifyEnabled', 'updatedAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == userId &&
+        data.email is string && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() <= 32 &&
+        data.lineUserId is string && data.lineUserId.size() <= 128 &&
+        data.emailNotifyEnabled is bool &&
+        data.lineNotifyEnabled is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRegistry(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedByUid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedByUid', 'createdAt']) &&
+        isValidId(data.uid) && data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        isValidId(data.grantedByUid) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidStaffDirectoryPublic(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'position', 'departmentGroup', 'isActive', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'position', 'departmentGroup', 'isActive', 'updatedAt']) &&
+        isValidId(data.uid) && data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.position is string && data.position.size() >= 1 && data.position.size() <= 120 &&
+        data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
+        data.isActive is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLeaveRequest(data, requestId) {
+      return data.keys().hasAll([
+          'requestId', 'applicantUid', 'applicantName', 'applicantPosition',
+          'departmentGroup', 'leaveType', 'startDate', 'endDate', 'totalDays',
+          'reason', 'substituteUid', 'substituteName', 'substituteStatus',
+          'contactDuringLeave', 'attachmentName', 'attachmentUrl', 'status',
+          'supervisorNote', 'reviewedByUid', 'reviewedByName',
+          'notifyEmail', 'notifyLine', 'notificationStatus',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'requestId', 'applicantUid', 'applicantName', 'applicantPosition',
+          'departmentGroup', 'leaveType', 'startDate', 'endDate', 'totalDays', 'dayPortion',
+          'reason', 'substituteUid', 'substituteName', 'substituteStatus',
+          'contactDuringLeave', 'attachmentName', 'attachmentUrl', 'status',
+          'supervisorNote', 'reviewedByUid', 'reviewedByName', 'reviewedAt',
+          'notifyEmail', 'notifyLine', 'notificationStatus',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.requestId) && data.requestId == requestId &&
+        isValidId(data.applicantUid) &&
+        data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 120 &&
+        data.applicantPosition is string && data.applicantPosition.size() >= 1 && data.applicantPosition.size() <= 120 &&
+        data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
+        data.leaveType in ['annual', 'sick', 'personal', 'maternity', 'training', 'ordination'] &&
+        data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.endDate is string && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.totalDays is number && data.totalDays > 0 && data.totalDays <= 180 &&
+        (!('dayPortion' in data) || data.dayPortion in ['full', 'morning', 'afternoon']) &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
+        data.substituteUid is string && data.substituteUid.size() <= 128 &&
+        data.substituteName is string && data.substituteName.size() <= 120 &&
+        data.substituteStatus in ['none', 'pending_acceptance', 'accepted', 'declined'] &&
+        data.contactDuringLeave is string && data.contactDuringLeave.size() <= 80 &&
+        data.attachmentName is string && data.attachmentName.size() <= 180 &&
+        data.attachmentUrl is string && data.attachmentUrl.size() <= 300 &&
+        data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
+        data.supervisorNote is string && data.supervisorNote.size() <= 500 &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        data.reviewedByName is string && data.reviewedByName.size() <= 120 &&
+        (!('reviewedAt' in data) || data.reviewedAt is timestamp) &&
+        data.notifyEmail is bool &&
+        data.notifyLine is bool &&
+        data.notificationStatus in ['pending', 'sent', 'partial', 'skipped', 'failed'] &&
+        isValidReviewerUidList(data.authorizedReviewerUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidLeaveCoverageSlot(data, requestId) {
+      return data.keys().hasAll(['requestId', 'createdByUid', 'departmentGroup', 'startDate', 'endDate', 'status', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'requestId', 'createdByUid', 'applicantName', 'departmentGroup',
+          'startDate', 'endDate', 'dayPortion', 'status', 'updatedAt'
+        ]) &&
+        isValidId(data.requestId) && data.requestId == requestId &&
+        isValidId(data.createdByUid) &&
+        (!('applicantName' in data) || (data.applicantName is string && data.applicantName.size() >= 1 && data.applicantName.size() <= 120)) &&
+        data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
+        data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.endDate is string && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        (!('dayPortion' in data) || data.dayPortion in ['full', 'morning', 'afternoon']) &&
+        data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDailyLeaveCount(data, dateIso) {
+      return data.keys().hasAll(['date', 'count', 'updatedAt']) &&
+        data.keys().hasOnly(['date', 'count', 'updatedAt']) &&
+        isValidDateId(data.date) && data.date == dateIso &&
+        data.count is number && data.count >= 0 && data.count <= 3 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data, announcementId) {
+      return data.keys().hasAll([
+          'announcementId', 'title', 'category', 'summary', 'publishedDate',
+          'authorUid', 'authorName', 'isPinned', 'isPublished', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'announcementId', 'title', 'category', 'summary', 'imageUrl', 'publishedDate',
+          'authorUid', 'authorName', 'isPinned', 'isPublished', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.announcementId) && data.announcementId == announcementId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.category in ['circular', 'ita', 'sop', 'schedule', 'news'] &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 1200 &&
+        (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 300)) &&
+        data.publishedDate is string && data.publishedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.isPinned is bool &&
+        data.isPublished is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidActivityAlbum(data, albumId) {
+      return data.keys().hasAll([
+          'albumId', 'title', 'category', 'eventDate', 'description',
+          'imageUrl', 'photographer', 'isPinned', 'isPublished',
+          'authorUid', 'authorName', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'albumId', 'title', 'category', 'eventDate', 'description',
+          'imageUrl', 'photographer', 'isPinned', 'isPublished',
+          'authorUid', 'authorName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.albumId) && data.albumId == albumId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.category in ['conference', 'workshop', 'outreach', 'wellness'] &&
+        isValidDateId(data.eventDate) &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 800 &&
+        data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 300 &&
+        data.photographer is string && data.photographer.size() <= 120 &&
+        data.isPinned is bool &&
+        data.isPublished is bool &&
+        isValidId(data.authorUid) &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidNotificationLog(data, logId) {
+      return data.keys().hasAll([
+          'logId', 'leaveRequestId', 'recipientUid', 'recipientName',
+          'emailSent', 'lineSent', 'deliveryDetail', 'dispatchedByUid',
+          'authorizedReviewerUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'logId', 'leaveRequestId', 'recipientUid', 'recipientName',
+          'emailSent', 'lineSent', 'deliveryDetail', 'dispatchedByUid',
+          'authorizedReviewerUids', 'createdAt'
+        ]) &&
+        isValidId(data.logId) && data.logId == logId &&
+        isValidId(data.leaveRequestId) &&
+        isValidId(data.recipientUid) &&
+        data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 120 &&
+        data.emailSent is bool &&
+        data.lineSent is bool &&
+        data.deliveryDetail is string && data.deliveryDetail.size() <= 400 &&
+        isValidId(data.dispatchedByUid) &&
+        isValidReviewerUidList(data.authorizedReviewerUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidShiftAssignment(data, shiftId) {
+      return data.keys().hasAll([
+          'shiftId', 'staffUid', 'staffName', 'departmentGroup',
+          'date', 'shiftType', 'location', 'createdByUid',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'shiftId', 'staffUid', 'staffName', 'departmentGroup',
+          'date', 'shiftType', 'location', 'createdByUid',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.shiftId) && data.shiftId == shiftId &&
+        isValidId(data.staffUid) &&
+        data.staffName is string && data.staffName.size() >= 1 && data.staffName.size() <= 120 &&
+        data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
+        isValidDateId(data.date) &&
+        data.shiftType in ['morning', 'afternoon', 'night', 'oncall'] &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 80 &&
+        isValidId(data.createdByUid) &&
+        isValidReviewerUidList(data.authorizedReviewerUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidShiftSwapRequest(data, swapId) {
+      return data.keys().hasAll([
+          'swapId', 'shiftId', 'shiftDate', 'shiftType',
+          'requesterUid', 'requesterName', 'targetUid', 'targetName',
+          'reason', 'targetStatus', 'supervisorStatus',
+          'reviewedByUid', 'reviewedByName', 'authorizedReviewerUids',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'swapId', 'shiftId', 'shiftDate', 'shiftType',
+          'requesterUid', 'requesterName', 'targetUid', 'targetName',
+          'reason', 'targetStatus', 'supervisorStatus',
+          'reviewedByUid', 'reviewedByName', 'authorizedReviewerUids',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.swapId) && data.swapId == swapId &&
+        isValidId(data.shiftId) &&
+        isValidDateId(data.shiftDate) &&
+        data.shiftType in ['morning', 'afternoon', 'night', 'oncall'] &&
+        isValidId(data.requesterUid) &&
+        data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120 &&
+        data.targetUid is string && data.targetUid.size() <= 128 && (data.targetUid == '' || isValidId(data.targetUid)) &&
+        data.targetName is string && data.targetName.size() >= 1 && data.targetName.size() <= 120 &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
+        data.targetStatus in ['pending', 'accepted', 'declined'] &&
+        data.supervisorStatus in ['pending', 'approved', 'rejected'] &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        data.reviewedByName is string && data.reviewedByName.size() <= 120 &&
+        isValidReviewerUidList(data.authorizedReviewerUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLogEntry(data, auditId) {
+      return data.keys().hasAll([
+          'auditId', 'actorUid', 'actorName', 'action',
+          'targetType', 'targetId', 'summary', 'authorizedReviewerUids', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'auditId', 'actorUid', 'actorName', 'action',
+          'targetType', 'targetId', 'summary', 'authorizedReviewerUids', 'createdAt'
+        ]) &&
+        isValidId(data.auditId) && data.auditId == auditId &&
+        isValidId(data.actorUid) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+        data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 60 &&
+        data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 400 &&
+        isValidReviewerUidList(data.authorizedReviewerUids) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidItaFeedback(data, feedbackId) {
+      return data.keys().hasAll([
+          'feedbackId', 'senderUid', 'senderName', 'category',
+          'subject', 'message', 'status', 'adminReply',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'feedbackId', 'senderUid', 'senderName', 'category',
+          'subject', 'message', 'status', 'adminReply',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.feedbackId) && data.feedbackId == feedbackId &&
+        isValidId(data.senderUid) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120 &&
+        data.category in ['suggestion', 'complaint', 'compliment', 'ita_inquiry'] &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 160 &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        data.status in ['new', 'in_review', 'resolved'] &&
+        data.adminReply is string && data.adminReply.size() <= 500 &&
+        isValidReviewerUidList(data.authorizedReviewerUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /usernames/{username} {
+      allow get: if isValidUsernameId(username);
+      allow list: if isBootstrapAdmin();
+      allow create, update: if isActiveMember() && isValidUsernameId(username) &&
+        isValidUsernameLookup(incoming(), username) &&
+        incoming().updatedAt == request.time &&
+        (
+          isHrOrAdmin() ||
+          (
+            incoming().uid == request.auth.uid &&
+            (!exists(/databases/$(database)/documents/usernames/$(username)) || existing().uid == request.auth.uid)
+          )
+        );
+      allow delete: if isValidUsernameId(username) && isAdmin();
+    }
+
+    match /department_config/{docId} {
+      allow get: if isValidId(docId) && docId in ['reviewers', 'staffing_rules', 'holidays'] && isActiveMember();
+      allow list: if false;
+      allow create, update: if isActiveMember() && isValidId(docId) &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            docId == 'reviewers' &&
+            isHrOrAdmin() &&
+            incoming().keys().hasAll(['reviewerUids', 'updatedAt']) &&
+            incoming().keys().hasOnly(['reviewerUids', 'updatedAt']) &&
+            isValidReviewerUidList(incoming().reviewerUids)
+          ) ||
+          (
+            docId == 'staffing_rules' &&
+            isSupervisorOrHr() &&
+            incoming().keys().hasAll(['maxAnesthesiologist', 'maxNurseAnesthetist', 'maxSupportStaff', 'updatedAt']) &&
+            incoming().keys().hasOnly(['maxAnesthesiologist', 'maxNurseAnesthetist', 'maxSupportStaff', 'updatedAt']) &&
+            incoming().maxAnesthesiologist is number && incoming().maxAnesthesiologist >= 1 && incoming().maxAnesthesiologist <= 20 &&
+            incoming().maxNurseAnesthetist is number && incoming().maxNurseAnesthetist >= 1 && incoming().maxNurseAnesthetist <= 40 &&
+            incoming().maxSupportStaff is number && incoming().maxSupportStaff >= 1 && incoming().maxSupportStaff <= 20
+          ) ||
+          (
+            docId == 'holidays' &&
+            isHrOrAdmin() &&
+            incoming().keys().hasAll(['customHolidays', 'updatedAt']) &&
+            incoming().keys().hasOnly(['customHolidays', 'updatedAt']) &&
+            isValidHolidayList(incoming().customHolidays)
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /staff_directory/{userId} {
+      allow get: if isValidId(userId) && isActiveMember() && (request.auth.uid == userId || isSupervisorOrHr());
+      allow list: if isActiveMember() && (isBootstrapAdmin() || resource.data.uid == request.auth.uid);
+      allow create, update: if isActiveMember() && isValidId(userId) &&
+        isValidStaffDirectoryPublic(incoming(), userId) &&
+        incoming().updatedAt == request.time &&
+        (request.auth.uid == userId || isHrOrAdmin());
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && isActiveMember() && (request.auth.uid == userId || isAdmin());
+      allow list: if isBootstrapAdmin();
+      allow create: if isActiveMember() && isValidId(userId) &&
+        isValidAdminRegistry(incoming(), userId) &&
+        isAdmin() &&
+        incoming().grantedByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isActiveMember() && (
+        request.auth.uid == userId || isSupervisorOrHr()
+      );
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        resource.data.uid == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedReviewerUids
+      );
+      allow create: if isActiveMember() && isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            request.auth.uid == userId &&
+            (incoming().role == 'staff' || (isBootstrapAdmin() && incoming().role == 'admin'))
+          ) ||
+          isHrOrAdmin()
+        );
+      allow update: if isActiveMember() && isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'displayName', 'position', 'departmentGroup', 'employmentType', 'updatedAt'
+            ])
+          ) ||
+          (
+            isHrOrAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'username', 'displayName', 'position', 'departmentGroup', 'employmentType',
+              'role', 'annualQuota', 'annualCarryOver', 'annualUsed',
+              'sickQuota', 'sickUsed', 'personalQuota', 'personalUsed',
+              'authorizedReviewerUids', 'updatedAt'
+            ])
+          ) ||
+          (
+            isSupervisorOrHr() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'annualUsed', 'sickUsed', 'personalUsed', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && docId == 'contact' && isActiveMember() && (
+          request.auth.uid == userId || isSupervisorOrHr()
+        );
+        allow list: if false;
+        allow create: if isActiveMember() && isValidId(userId) && docId == 'contact' &&
+          isValidPrivateContact(incoming(), userId) &&
+          incoming().updatedAt == request.time &&
+          (request.auth.uid == userId || isHrOrAdmin());
+        allow update: if isActiveMember() && isValidId(userId) && docId == 'contact' &&
+          isValidPrivateContact(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time &&
+          (request.auth.uid == userId || isHrOrAdmin()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'phone', 'lineUserId', 'emailNotifyEnabled', 'lineNotifyEnabled', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && docId == 'contact' && isAdmin() && userId != request.auth.uid;
+      }
+    }
+
+    match /daily_leave_counts/{dateIso} {
+      allow get: if isValidDateId(dateIso) && isActiveMember();
+      allow list: if isActiveMember() && resource.data.count >= 0;
+      allow create: if isActiveMember() && isValidDateId(dateIso) &&
+        isValidDailyLeaveCount(incoming(), dateIso) &&
+        incoming().updatedAt == request.time &&
+        (incoming().count == 1 || isAdmin());
+      allow update: if isActiveMember() && isValidDateId(dateIso) &&
+        isValidDailyLeaveCount(incoming(), dateIso) &&
+        incoming().date == existing().date &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            incoming().count >= 0 &&
+            incoming().count <= 3 &&
+            (incoming().count == existing().count + 1 || incoming().count == existing().count - 1)
+          )
+        );
+      allow delete: if isValidDateId(dateIso) && isAdmin();
+    }
+
+    match /leave_requests/{requestId} {
+      allow get: if isValidId(requestId) && isActiveMember() && (
+        existing().applicantUid == request.auth.uid ||
+        existing().substituteUid == request.auth.uid ||
+        isSupervisorOrHr()
+      );
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        resource.data.applicantUid == request.auth.uid ||
+        resource.data.substituteUid == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedReviewerUids
+      );
+      allow create: if isActiveMember() && isValidId(requestId) &&
+        isValidLeaveRequest(incoming(), requestId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            incoming().applicantUid == request.auth.uid &&
+            incoming().status == 'pending' &&
+            incoming().reviewedByUid == '' &&
+            incoming().reviewedByName == '' &&
+            !('reviewedAt' in incoming()) &&
+            incoming().notificationStatus == 'pending' &&
+            exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          ) ||
+          (
+            isAdmin() &&
+            (!('reviewedAt' in incoming()) || incoming().reviewedAt == request.time) &&
+            exists(/databases/$(database)/documents/users/$(incoming().applicantUid))
+          )
+        );
+      allow update: if isActiveMember() && isValidId(requestId) &&
+        isValidLeaveRequest(incoming(), requestId) &&
+        incoming().requestId == existing().requestId &&
+        incoming().applicantUid == existing().applicantUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          // Action: Applicant cancels own pending leave request
+          (
+            existing().applicantUid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          // Action: Substitute staff accepts or declines handover request
+          (
+            existing().substituteUid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().substituteStatus in ['accepted', 'declined'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['substituteStatus', 'updatedAt'])
+          ) ||
+          // Action: Supervisor or HR approves/rejects a pending leave request
+          (
+            isSupervisorOrHr() &&
+            existing().status == 'pending' &&
+            incoming().status in ['approved', 'rejected'] &&
+            incoming().reviewedByUid == request.auth.uid &&
+            incoming().reviewedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'supervisorNote', 'reviewedByUid', 'reviewedByName',
+              'reviewedAt', 'notificationStatus', 'updatedAt'
+            ])
+          ) ||
+          // Action: Supervisor or HR updates notification delivery status after dispatch
+          (
+            isSupervisorOrHr() &&
+            existing().status in ['approved', 'rejected'] &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['notificationStatus', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /leave_coverage/{requestId} {
+      allow get: if isValidId(requestId) && isActiveMember() && (
+        existing().status in ['pending', 'approved'] ||
+        existing().createdByUid == request.auth.uid ||
+        isSupervisorOrHr()
+      );
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        resource.data.status in ['pending', 'approved'] ||
+        resource.data.createdByUid == request.auth.uid
+      );
+      allow create: if isActiveMember() && isValidId(requestId) &&
+        isValidLeaveCoverageSlot(incoming(), requestId) &&
+        (
+          (incoming().createdByUid == request.auth.uid && incoming().status == 'pending') ||
+          isAdmin()
+        ) &&
+        incoming().updatedAt == request.time;
+      allow update: if isActiveMember() && isValidId(requestId) &&
+        isValidLeaveCoverageSlot(incoming(), requestId) &&
+        incoming().requestId == existing().requestId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().createdByUid == request.auth.uid &&
+            existing().status == 'pending' &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          ) ||
+          (
+            isSupervisorOrHr() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (
+        existing().isPublished == true ||
+        (isActiveMember() && isSupervisorOrHr())
+      );
+      allow list: if resource.data.isPublished == true || (
+        isActiveMember() && (
+          isBootstrapAdmin() ||
+          resource.data.authorUid == request.auth.uid
+        )
+      );
+      allow create: if isActiveMember() && isValidId(announcementId) &&
+        isValidAnnouncement(incoming(), announcementId) &&
+        isSupervisorOrHr() &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isActiveMember() && isValidId(announcementId) &&
+        isValidAnnouncement(incoming(), announcementId) &&
+        isSupervisorOrHr() &&
+        incoming().announcementId == existing().announcementId &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'summary', 'imageUrl', 'publishedDate', 'isPinned', 'isPublished', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(announcementId) && isSupervisorOrHr();
+    }
+
+    match /activity_albums/{albumId} {
+      allow get: if isValidId(albumId) && (
+        existing().isPublished == true ||
+        (isActiveMember() && isSupervisorOrHr())
+      );
+      allow list: if resource.data.isPublished == true || (
+        isActiveMember() && (
+          isBootstrapAdmin() ||
+          resource.data.authorUid == request.auth.uid
+        )
+      );
+      allow create: if isActiveMember() && isValidId(albumId) &&
+        isValidActivityAlbum(incoming(), albumId) &&
+        isSupervisorOrHr() &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isActiveMember() && isValidId(albumId) &&
+        isValidActivityAlbum(incoming(), albumId) &&
+        isSupervisorOrHr() &&
+        incoming().albumId == existing().albumId &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'eventDate', 'description', 'imageUrl',
+            'photographer', 'isPinned', 'isPublished', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(albumId) && isSupervisorOrHr();
+    }
+
+    match /notification_logs/{logId} {
+      allow get: if isValidId(logId) && isActiveMember() && (
+        existing().recipientUid == request.auth.uid || isSupervisorOrHr()
+      );
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        resource.data.recipientUid == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedReviewerUids
+      );
+      allow create: if isActiveMember() && isValidId(logId) &&
+        isValidNotificationLog(incoming(), logId) &&
+        isSupervisorOrHr() &&
+        incoming().dispatchedByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(logId) && isAdmin();
+    }
+
+    match /shift_assignments/{shiftId} {
+      allow get: if isValidId(shiftId) && isActiveMember() && (
+        existing().staffUid == request.auth.uid || isSupervisorOrHr()
+      );
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        resource.data.staffUid == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedReviewerUids
+      );
+      allow create: if isActiveMember() && isValidId(shiftId) &&
+        isValidShiftAssignment(incoming(), shiftId) &&
+        isSupervisorOrHr() &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(incoming().staffUid));
+      allow update: if isActiveMember() && isValidId(shiftId) &&
+        isValidShiftAssignment(incoming(), shiftId) &&
+        isSupervisorOrHr() &&
+        incoming().shiftId == existing().shiftId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'staffUid', 'staffName', 'departmentGroup', 'date', 'shiftType', 'location', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(shiftId) && isSupervisorOrHr();
+    }
+
+    match /shift_swaps/{swapId} {
+      allow get: if isValidId(swapId) && isActiveMember() && (
+        existing().requesterUid == request.auth.uid ||
+        existing().targetUid == request.auth.uid ||
+        isSupervisorOrHr()
+      );
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        resource.data.requesterUid == request.auth.uid ||
+        resource.data.targetUid == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedReviewerUids
+      );
+      allow create: if isActiveMember() && isValidId(swapId) &&
+        isValidShiftSwapRequest(incoming(), swapId) &&
+        incoming().requesterUid == request.auth.uid &&
+        incoming().targetStatus == 'pending' &&
+        incoming().supervisorStatus == 'pending' &&
+        incoming().reviewedByUid == '' &&
+        incoming().reviewedByName == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/shift_assignments/$(incoming().shiftId)) &&
+        get(/databases/$(database)/documents/shift_assignments/$(incoming().shiftId)).data.staffUid == request.auth.uid;
+      allow update: if isActiveMember() && isValidId(swapId) &&
+        isValidShiftSwapRequest(incoming(), swapId) &&
+        incoming().swapId == existing().swapId &&
+        incoming().shiftId == existing().shiftId &&
+        incoming().requesterUid == existing().requesterUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().targetUid == request.auth.uid &&
+            existing().supervisorStatus == 'pending' &&
+            incoming().targetStatus in ['accepted', 'declined'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['targetStatus', 'updatedAt'])
+          ) ||
+          (
+            isSupervisorOrHr() &&
+            existing().supervisorStatus == 'pending' &&
+            incoming().supervisorStatus in ['approved', 'rejected'] &&
+            incoming().reviewedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'targetUid', 'targetName', 'targetStatus',
+              'supervisorStatus', 'reviewedByUid', 'reviewedByName', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(swapId) && (
+        isAdmin() ||
+        (isActiveMember() && existing().requesterUid == request.auth.uid && existing().supervisorStatus == 'pending')
+      );
+    }
+
+    match /audit_logs/{auditId} {
+      allow get: if isValidId(auditId) && isActiveMember() && isHrOrAdmin();
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        request.auth.uid in resource.data.authorizedReviewerUids
+      );
+      allow create: if isActiveMember() && isValidId(auditId) &&
+        isValidAuditLogEntry(incoming(), auditId) &&
+        isSupervisorOrHr() &&
+        incoming().actorUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /ita_feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && isActiveMember() && (
+        existing().senderUid == request.auth.uid || isHrOrAdmin()
+      );
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        resource.data.senderUid == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedReviewerUids
+      );
+      allow create: if isActiveMember() && isValidId(feedbackId) &&
+        isValidItaFeedback(incoming(), feedbackId) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().status == 'new' &&
+        incoming().adminReply == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isActiveMember() && isValidId(feedbackId) &&
+        isValidItaFeedback(incoming(), feedbackId) &&
+        isHrOrAdmin() &&
+        incoming().feedbackId == existing().feedbackId &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt'])
+        );
+      allow delete: if isValidId(feedbackId) && isAdmin();
+    }
+  }
+}
