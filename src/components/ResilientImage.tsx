@@ -8,6 +8,15 @@ interface ResilientImageProps {
   fallbackTitle?: string;
 }
 
+function resolveAssetSrc(src: string): string {
+  if (src.startsWith('/src/assets/')) {
+    const base = import.meta.env.BASE_URL || './';
+    const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+    return `${normalizedBase}${src.slice(1)}`;
+  }
+  return src;
+}
+
 export function ResilientImage({
   src,
   alt,
@@ -15,6 +24,7 @@ export function ResilientImage({
   fallbackTitle,
 }: ResilientImageProps) {
   const [failed, setFailed] = useState(false);
+  const resolvedSrc = resolveAssetSrc(src);
 
   if (failed) {
     return (
@@ -31,7 +41,7 @@ export function ResilientImage({
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}

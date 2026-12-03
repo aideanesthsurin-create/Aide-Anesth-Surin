@@ -699,9 +699,16 @@ export default function App() {
         setActiveView('leave');
       }
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'ไม่สามารถเข้าสู่ระบบด้วย Google ได้'
-      );
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `โดเมน ${window.location.hostname} ยังไม่ได้รับอนุญาตสำหรับ Google Sign-In กรุณาเพิ่มโดเมนนี้ใน Firebase Authentication → Authorized domains หรือเข้าสู่ระบบด้วย Username/Password`
+        );
+      } else {
+        setAuthError(
+          err instanceof Error ? err.message : 'ไม่สามารถเข้าสู่ระบบด้วย Google ได้'
+        );
+      }
     } finally {
       setSigningIn(false);
     }

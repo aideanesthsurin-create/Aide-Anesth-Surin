@@ -1,14 +1,23 @@
 import type { ActivityAlbumItem, Announcement } from '../types/anesthesiology';
 
+import heroOrImg from '../assets/images/hero_anesthesiology_or_1796186732943.jpg';
+import clinicalTeamImg from '../assets/images/dept_clinical_team_1796186731980.jpg';
+import pacuCareImg from '../assets/images/facility_pacu_care_1796186734648.jpg';
+import chiefPortraitImg from '../assets/images/avatar_dept_chief_1796186733755.jpg';
+import albumWorkshopImg from '../assets/images/album_airway_workshop_1796264969047.jpg';
+import albumConferenceImg from '../assets/images/album_anesthesia_conference_1796264970014.jpg';
+import albumOutreachImg from '../assets/images/album_patient_safety_day_1796264968485.jpg';
+import albumWellnessImg from '../assets/images/album_team_wellness_1796264969944.jpg';
+
 export const DEPARTMENT_IMAGES = {
-  heroOr: '/src/assets/images/hero_anesthesiology_or_1796186732943.jpg',
-  clinicalTeam: '/src/assets/images/dept_clinical_team_1796186731980.jpg',
-  pacuCare: '/src/assets/images/facility_pacu_care_1796186734648.jpg',
-  chiefPortrait: '/src/assets/images/avatar_dept_chief_1796186733755.jpg',
-  albumWorkshop: '/src/assets/images/album_airway_workshop_1796264969047.jpg',
-  albumConference: '/src/assets/images/album_anesthesia_conference_1796264970014.jpg',
-  albumOutreach: '/src/assets/images/album_patient_safety_day_1796264968485.jpg',
-  albumWellness: '/src/assets/images/album_team_wellness_1796264969944.jpg',
+  heroOr: heroOrImg,
+  clinicalTeam: clinicalTeamImg,
+  pacuCare: pacuCareImg,
+  chiefPortrait: chiefPortraitImg,
+  albumWorkshop: albumWorkshopImg,
+  albumConference: albumConferenceImg,
+  albumOutreach: albumOutreachImg,
+  albumWellness: albumWellnessImg,
 } as const;
 
 export interface ClinicalServiceItem {
