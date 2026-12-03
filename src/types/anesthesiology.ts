@@ -43,6 +43,7 @@ export const SCHEMA_LIMITS = {
   PHONE_MAX: 32,
   LINE_ID_MAX: 128,
   REASON_MAX: 500,
+  DAY_REASON_MAX: 200,
   NOTE_MAX: 500,
   CONTACT_LEAVE_MAX: 80,
   ATTACHMENT_NAME_MAX: 180,
@@ -161,6 +162,17 @@ export const DEFAULT_BOOKING_DEADLINES: BookingDeadlinesConfig = {
   monthlyOverrides: [],
 };
 
+export interface LeaveDayDetail {
+  date: string; // YYYY-MM-DD
+  leaveType: LeaveType;
+  reason: string;
+}
+
+export interface LeaveCoverageDayType {
+  date: string; // YYYY-MM-DD
+  leaveType: LeaveType;
+}
+
 export interface LeaveCoverageSlot {
   requestId: string;
   createdByUid: string;
@@ -170,6 +182,7 @@ export interface LeaveCoverageSlot {
   startDate: string;
   endDate: string;
   selectedDates?: string[];
+  dayLeaveTypes?: LeaveCoverageDayType[];
   dayPortion?: DayPortion;
   status: LeaveStatus;
   createdAt?: Timestamp | null;
@@ -186,6 +199,7 @@ export interface LeaveRequest {
   startDate: string;
   endDate: string;
   selectedDates?: string[];
+  dayDetails?: LeaveDayDetail[];
   totalDays: number;
   dayPortion?: DayPortion;
   reason: string;
@@ -536,6 +550,125 @@ export function formatRequestDateSummary(
   }
   const head = dates.slice(0, maxInline).map((d) => formatThaiShortDate(d)).join(', ');
   return `${head} (+อีก ${dates.length - maxInline} วัน)`;
+}
+
+export function resolveDayLeaveType(
+  item: {
+    leaveType?: LeaveType;
+    dayDetails?: LeaveDayDetail[];
+    dayLeaveTypes?: LeaveCoverageDayType[];
+  },
+  dateIso: string
+): LeaveType {
+  if (Array.isArray(item.dayDetails)) {
+    const found = item.dayDetails.find((d) => d.date === dateIso);
+    if (found && found.leaveType) return found.leaveType;
+  }
+  if (Array.isArray(item.dayLeaveTypes)) {
+    const found = item.dayLeaveTypes.find((d) => d.date === dateIso);
+    if (found && found.leaveType) return found.leaveType;
+  }
+  return item.leaveType || 'annual';
+}
+
+export function resolveDayReason(
+  item: {
+    reason: string;
+    dayDetails?: LeaveDayDetail[];
+  },
+  dateIso: string
+): string {
+  if (Array.isArray(item.dayDetails)) {
+    const found = item.dayDetails.find((d) => d.date === dateIso);
+    if (found && typeof found.reason === 'string' && found.reason.trim().length > 0) {
+      return found.reason.trim();
+    }
+  }
+  return item.reason;
+}
+
+export function resolveDayEntries(
+  item: {
+    leaveType: LeaveType;
+    reason: string;
+    startDate: string;
+    endDate: string;
+    selectedDates?: string[];
+    dayDetails?: LeaveDayDetail[];
+  },
+  maxDays = 90
+): LeaveDayDetail[] {
+  const dates = resolveRequestDates(item, maxDays);
+  return dates.map((date) => ({
+    date,
+    leaveType: resolveDayLeaveType(item, date),
+    reason: resolveDayReason(item, date),
+  }));
+}
+
+export function getRequestUniqueLeaveTypes(item: {
+  leaveType?: LeaveType;
+  startDate: string;
+  endDate: string;
+  selectedDates?: string[];
+  dayDetails?: LeaveDayDetail[];
+  dayLeaveTypes?: LeaveCoverageDayType[];
+}): LeaveType[] {
+  const dates = resolveRequestDates(item);
+  const seen = new Set<LeaveType>();
+  const ordered: LeaveType[] = [];
+  if (dates.length === 0) {
+    const fallback = item.leaveType || 'annual';
+    return [fallback];
+  }
+  for (const d of dates) {
+    const lt = resolveDayLeaveType(item, d);
+    if (!seen.has(lt)) {
+      seen.add(lt);
+      ordered.push(lt);
+    }
+  }
+  return ordered.length > 0 ? ordered : [item.leaveType || 'annual'];
+}
+
+export function hasMixedLeaveTypes(item: {
+  leaveType?: LeaveType;
+  startDate: string;
+  endDate: string;
+  selectedDates?: string[];
+  dayDetails?: LeaveDayDetail[];
+  dayLeaveTypes?: LeaveCoverageDayType[];
+}): boolean {
+  return getRequestUniqueLeaveTypes(item).length > 1;
+}
+
+export function hasMixedDayReasons(item: {
+  reason: string;
+  startDate: string;
+  endDate: string;
+  selectedDates?: string[];
+  dayDetails?: LeaveDayDetail[];
+}): boolean {
+  if (!Array.isArray(item.dayDetails) || item.dayDetails.length <= 1) return false;
+  const reasons = new Set(item.dayDetails.map((d) => d.reason.trim()).filter(Boolean));
+  return reasons.size > 1;
+}
+
+export function formatRequestLeaveTypeSummary(item: {
+  leaveType: LeaveType;
+  startDate: string;
+  endDate: string;
+  selectedDates?: string[];
+  dayDetails?: LeaveDayDetail[];
+  dayLeaveTypes?: LeaveCoverageDayType[];
+}): string {
+  const types = getRequestUniqueLeaveTypes(item);
+  if (types.length <= 1) {
+    return LEAVE_TYPE_LABELS[types[0] || item.leaveType];
+  }
+  return types
+    .map((lt) => `${LEAVE_TYPE_SHORT_CODES[lt].code} ${LEAVE_TYPE_SHORT_CODES[lt].shortLabel}`)
+    .join(', ');
 }
 
 export interface MonthDeadlineEvaluation {

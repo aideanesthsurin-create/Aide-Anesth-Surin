@@ -96,6 +96,39 @@ service cloud.firestore {
         isValidDateId(listVal[listVal.size() - 1]);
     }
 
+    function isValidLeaveDayDetailItem(item) {
+      return item is map &&
+        item.keys().hasAll(['date', 'leaveType', 'reason']) &&
+        item.keys().hasOnly(['date', 'leaveType', 'reason']) &&
+        isValidDateId(item.date) &&
+        isValidLeaveType(item.leaveType) &&
+        item.reason is string && item.reason.size() >= 1 && item.reason.size() <= 200;
+    }
+
+    function isValidLeaveDayDetailsList(listVal) {
+      return listVal is list &&
+        listVal.size() >= 1 &&
+        listVal.size() <= 60 &&
+        isValidLeaveDayDetailItem(listVal[0]) &&
+        isValidLeaveDayDetailItem(listVal[listVal.size() - 1]);
+    }
+
+    function isValidCoverageDayTypeItem(item) {
+      return item is map &&
+        item.keys().hasAll(['date', 'leaveType']) &&
+        item.keys().hasOnly(['date', 'leaveType']) &&
+        isValidDateId(item.date) &&
+        isValidLeaveType(item.leaveType);
+    }
+
+    function isValidCoverageDayTypesList(listVal) {
+      return listVal is list &&
+        listVal.size() >= 1 &&
+        listVal.size() <= 60 &&
+        isValidCoverageDayTypeItem(listVal[0]) &&
+        isValidCoverageDayTypeItem(listVal[listVal.size() - 1]);
+    }
+
     function isValidHolidayList(listVal) {
       return listVal is list &&
         listVal.size() <= 60 &&
@@ -233,7 +266,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'requestId', 'applicantUid', 'applicantName', 'applicantPosition',
-          'departmentGroup', 'leaveType', 'startDate', 'endDate', 'selectedDates', 'totalDays', 'dayPortion',
+          'departmentGroup', 'leaveType', 'startDate', 'endDate', 'selectedDates', 'dayDetails', 'totalDays', 'dayPortion',
           'reason', 'substituteUid', 'substituteName', 'substituteStatus',
           'contactDuringLeave', 'attachmentName', 'attachmentUrl', 'status',
           'supervisorNote', 'reviewedByUid', 'reviewedByName', 'reviewedAt',
@@ -249,6 +282,7 @@ service cloud.firestore {
         data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.endDate is string && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         (!('selectedDates' in data) || isValidSelectedDatesList(data.selectedDates)) &&
+        (!('dayDetails' in data) || isValidLeaveDayDetailsList(data.dayDetails)) &&
         data.totalDays is number && data.totalDays > 0 && data.totalDays <= 180 &&
         (!('dayPortion' in data) || data.dayPortion in ['full', 'morning', 'afternoon']) &&
         data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500 &&
@@ -275,7 +309,7 @@ service cloud.firestore {
       return data.keys().hasAll(['requestId', 'createdByUid', 'departmentGroup', 'startDate', 'endDate', 'status', 'updatedAt']) &&
         data.keys().hasOnly([
           'requestId', 'createdByUid', 'applicantName', 'departmentGroup',
-          'leaveType', 'startDate', 'endDate', 'selectedDates', 'dayPortion', 'status', 'createdAt', 'updatedAt'
+          'leaveType', 'startDate', 'endDate', 'selectedDates', 'dayLeaveTypes', 'dayPortion', 'status', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.requestId) && data.requestId == requestId &&
         isValidId(data.createdByUid) &&
@@ -285,6 +319,7 @@ service cloud.firestore {
         data.startDate is string && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         data.endDate is string && data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
         (!('selectedDates' in data) || isValidSelectedDatesList(data.selectedDates)) &&
+        (!('dayLeaveTypes' in data) || isValidCoverageDayTypesList(data.dayLeaveTypes)) &&
         (!('dayPortion' in data) || data.dayPortion in ['full', 'morning', 'afternoon']) &&
         data.status in ['pending', 'approved', 'rejected', 'cancelled'] &&
         (!('createdAt' in data) || data.createdAt is timestamp) &&

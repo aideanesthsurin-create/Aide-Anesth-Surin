@@ -1,4 +1,12 @@
-import type { HolidayItem } from '../types/anesthesiology';
+import {
+  LEAVE_TYPE_SHORT_CODES,
+  resolveDayLeaveType,
+  resolveRequestDates,
+  type DayPortion,
+  type HolidayItem,
+  type LeaveDayDetail,
+  type LeaveType,
+} from '../types/anesthesiology';
 
 export const DEFAULT_THAI_HOLIDAYS: HolidayItem[] = [
   // 2026 (พ.ศ. 2569)
@@ -124,3 +132,111 @@ export function calculateWorkingDaysWithHolidays(
 
   return calculateWorkingDaysForDates(dates, holidays, includeWeekendsAndHolidays);
 }
+
+export interface MixedDaysBreakdown {
+  workingDays: number;
+  calendarDays: number;
+  weekendDays: number;
+  matchedHolidays: HolidayItem[];
+  byType: Partial<Record<LeaveType, number>>;
+}
+
+export function calculateMixedDaysForEntries(
+  entries: Array<{ date: string; leaveType: LeaveType }>,
+  holidays: HolidayItem[],
+  includeWeekendsForRegularLeave = false,
+  dayPortion: DayPortion = 'full'
+): MixedDaysBreakdown {
+  const dedupedMap = new Map<string, LeaveType>();
+  for (const item of entries) {
+    if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(item.date)) {
+      dedupedMap.set(item.date, item.leaveType);
+    }
+  }
+  const sortedDates = Array.from(dedupedMap.keys()).sort();
+  if (sortedDates.length === 0) {
+    return { workingDays: 0, calendarDays: 0, weekendDays: 0, matchedHolidays: [], byType: {} };
+  }
+
+  const holidayMap = new Map<string, HolidayItem>();
+  holidays.forEach((h) => holidayMap.set(h.date, h));
+
+  let workingDays = 0;
+  let calendarDays = 0;
+  let weekendDays = 0;
+  const matchedHolidays: HolidayItem[] = [];
+  const byType: Partial<Record<LeaveType, number>> = {};
+
+  const singleDayMultiplier =
+    sortedDates.length === 1 && (dayPortion === 'morning' || dayPortion === 'afternoon') ? 0.5 : 1;
+
+  for (const iso of sortedDates) {
+    const lt = dedupedMap.get(iso) || 'annual';
+    const cur = new Date(`${iso}T00:00:00`);
+    if (Number.isNaN(cur.getTime())) continue;
+    calendarDays += 1;
+    const dayOfWeek = cur.getDay();
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+    const holiday = holidayMap.get(iso);
+    const isSchedule = Boolean(LEAVE_TYPE_SHORT_CODES[lt]?.isScheduleRequest);
+
+    if (isWeekend) {
+      weekendDays += 1;
+    } else if (holiday) {
+      matchedHolidays.push(holiday);
+    }
+
+    if (isSchedule || includeWeekendsForRegularLeave || (!isWeekend && !holiday)) {
+      workingDays += singleDayMultiplier;
+      byType[lt] = (byType[lt] || 0) + singleDayMultiplier;
+    }
+  }
+
+  return { workingDays, calendarDays, weekendDays, matchedHolidays, byType };
+}
+
+export function computeQuotaUsageByType(
+  req: {
+    leaveType: LeaveType;
+    startDate: string;
+    endDate: string;
+    selectedDates?: string[];
+    dayDetails?: LeaveDayDetail[];
+    dayPortion?: DayPortion;
+    totalDays: number;
+  },
+  holidays: HolidayItem[] = DEFAULT_THAI_HOLIDAYS
+): Partial<Record<LeaveType, number>> {
+  const dates = resolveRequestDates(req, 90);
+  if (dates.length === 0) {
+    return { [req.leaveType]: req.totalDays };
+  }
+  const entries = dates.map((date) => ({
+    date,
+    leaveType: resolveDayLeaveType(req, date),
+  }));
+  const uniqueTypes = Array.from(new Set(entries.map((e) => e.leaveType)));
+  if (uniqueTypes.length <= 1) {
+    return { [uniqueTypes[0] || req.leaveType]: req.totalDays };
+  }
+
+  const portion = req.dayPortion || 'full';
+  const workingCalc = calculateMixedDaysForEntries(entries, holidays, false, portion);
+  if (Math.abs(workingCalc.workingDays - req.totalDays) <= 0.01) {
+    return workingCalc.byType;
+  }
+
+  const allDaysCalc = calculateMixedDaysForEntries(entries, holidays, true, portion);
+  if (Math.abs(allDaysCalc.workingDays - req.totalDays) <= 0.01) {
+    return allDaysCalc.byType;
+  }
+
+  const baseSum = allDaysCalc.workingDays || entries.length;
+  const scaled: Partial<Record<LeaveType, number>> = {};
+  (Object.keys(allDaysCalc.byType) as LeaveType[]).forEach((lt) => {
+    const raw = ((allDaysCalc.byType[lt] || 0) / baseSum) * req.totalDays;
+    scaled[lt] = Math.round(raw * 2) / 2;
+  });
+  return scaled;
+}
+

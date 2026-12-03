@@ -3,21 +3,31 @@ import QRCode from 'qrcode';
 import { CalendarPlus, Printer, QrCode, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { downloadSingleLeaveIcs } from '../lib/calendarExport';
+import { computeQuotaUsageByType, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import {
   DAY_PORTION_LABELS,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  formatRequestLeaveTypeSummary,
+  getRequestUniqueLeaveTypes,
+  hasMixedDayReasons,
+  hasMixedLeaveTypes,
   isNonConsecutiveDates,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
+  LEAVE_TYPE_SHORT_CODES,
+  resolveDayEntries,
   resolveRequestDates,
+  type HolidayItem,
   type LeaveRequest,
+  type LeaveType,
   type UserProfile,
 } from '../types/anesthesiology';
 
 interface OfficialLeavePrintModalProps {
   request: LeaveRequest;
   applicantProfile?: UserProfile | null;
+  customHolidays?: HolidayItem[];
   onClose: () => void;
 }
 
@@ -41,36 +51,62 @@ function formatThaiDate(iso: string): string {
   return `${d} ${months[(m || 1) - 1]} พ.ศ. ${y + 543}`;
 }
 
+function getUsedBeforeByType(profile: UserProfile | null | undefined, lt: LeaveType): number {
+  switch (lt) {
+    case 'annual':
+      return profile?.annualUsed ?? 0;
+    case 'sick':
+      return profile?.sickUsed ?? 0;
+    case 'personal':
+      return profile?.personalUsed ?? 0;
+    case 'training':
+      return profile?.trainingUsed ?? 0;
+    case 'maternity':
+      return profile?.maternityUsed ?? 0;
+    case 'ordination':
+      return profile?.ordinationUsed ?? 0;
+    default:
+      return 0;
+  }
+}
+
 export function OfficialLeavePrintModal({
   request,
   applicantProfile,
+  customHolidays = [],
   onClose,
 }: OfficialLeavePrintModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
-  const isVacation = request.leaveType === 'annual';
+  const uniqueTypes = getRequestUniqueLeaveTypes(request);
+  const isMixedTypes = hasMixedLeaveTypes(request);
+  const isMixedReasons = hasMixedDayReasons(request);
+  const showPerDayTable = isMixedTypes || isMixedReasons;
+  const typeSummaryLabel = formatRequestLeaveTypeSummary(request);
+  const dayEntries = resolveDayEntries(request, 90);
+
+  const isVacation = !isMixedTypes && request.leaveType === 'annual';
   const formTitle = isVacation
     ? 'แบบใบลาพักผ่อนประจำปี'
     : 'แบบใบลาป่วย ลากิจส่วนตัว ลาคลอดบุตร และลาอื่น ๆ';
 
-  const usedBefore =
-    request.leaveType === 'annual'
-      ? applicantProfile?.annualUsed ?? 0
-      : request.leaveType === 'sick'
-      ? applicantProfile?.sickUsed ?? 0
-      : request.leaveType === 'personal'
-      ? applicantProfile?.personalUsed ?? 0
-      : request.leaveType === 'training'
-      ? applicantProfile?.trainingUsed ?? 0
-      : request.leaveType === 'maternity'
-      ? applicantProfile?.maternityUsed ?? 0
-      : request.leaveType === 'ordination'
-      ? applicantProfile?.ordinationUsed ?? 0
-      : 0;
+  const usageByType = computeQuotaUsageByType(request, [
+    ...DEFAULT_THAI_HOLIDAYS,
+    ...customHolidays,
+  ]);
+  const statRows = uniqueTypes.map((lt) => {
+    const usedBefore = getUsedBeforeByType(applicantProfile, lt);
+    const thisTime = usageByType[lt] ?? (uniqueTypes.length === 1 ? request.totalDays : 0);
+    const adjustedPrior =
+      request.status === 'approved' ? Math.max(0, usedBefore - thisTime) : usedBefore;
+    return {
+      leaveType: lt,
+      adjustedPrior,
+      thisTime,
+      totalWithThis: adjustedPrior + thisTime,
+    };
+  });
 
-  const adjustedPrior =
-    request.status === 'approved' ? Math.max(0, usedBefore - request.totalDays) : usedBefore;
-  const totalWithThis = adjustedPrior + request.totalDays;
   const docRefCode = `REF-${request.requestId.slice(-8).toUpperCase()}`;
 
   const resolvedDates = resolveRequestDates(request, 90);
@@ -84,7 +120,7 @@ export function OfficialLeavePrintModal({
     const verificationPayload = [
       `SURIN-ANESTH-DOC:${request.requestId}`,
       `STAFF:${request.applicantName}`,
-      `TYPE:${LEAVE_TYPE_LABELS[request.leaveType]}`,
+      `TYPE:${typeSummaryLabel}`,
       `DATE:${dateToken} (${request.totalDays}d)`,
       `STATUS:${LEAVE_STATUS_LABELS[request.status]}`,
       request.reviewedByName ? `APPROVER:${request.reviewedByName}` : '',
@@ -108,7 +144,7 @@ export function OfficialLeavePrintModal({
     return () => {
       active = false;
     };
-  }, [request]);
+  }, [request, nonConsecutive, resolvedDates, typeSummaryLabel]);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-start justify-center p-4 overflow-y-auto">
@@ -183,7 +219,7 @@ export function OfficialLeavePrintModal({
 
           <div className="space-y-2">
             <p>
-              <strong>เรื่อง</strong> ขออนุญาต{LEAVE_TYPE_LABELS[request.leaveType]}
+              <strong>เรื่อง</strong> ขออนุญาต{typeSummaryLabel}
             </p>
             <p>
               <strong>เรียน</strong> ผู้อำนวยการโรงพยาบาลสุรินทร์ (ผ่านหัวหน้ากลุ่มงานวิสัญญีวิทยา)
@@ -197,8 +233,15 @@ export function OfficialLeavePrintModal({
             {applicantProfile
               ? EMPLOYMENT_TYPE_LABELS[applicantProfile.employmentType]
               : 'บุคลากรโรงพยาบาลสุรินทร์'}
-            ) มีความประสงค์ขออนุญาต <strong>{LEAVE_TYPE_LABELS[request.leaveType]}</strong>{' '}
-            เนื่องจาก {request.reason}
+            ) มีความประสงค์ขออนุญาต <strong>{typeSummaryLabel}</strong>{' '}
+            {showPerDayTable ? (
+              <>
+                {request.reason ? <>({request.reason}) </> : null}
+                ตามรายละเอียดประเภทและวัตถุประสงค์แยกตามวันดังตารางด้านล่าง
+              </>
+            ) : (
+              <>เนื่องจาก {request.reason}</>
+            )}
           </p>
 
           <p className="indent-8">
@@ -232,10 +275,47 @@ export function OfficialLeavePrintModal({
             )}
           </p>
 
+          {showPerDayTable && (
+            <div className="pt-1">
+              <p className="text-xs font-bold mb-2">
+                รายละเอียดประเภทการลาและวัตถุประสงค์แยกตามรายวัน ({dayEntries.length} วัน)
+              </p>
+              <table className="w-full border-collapse border border-slate-400 text-xs">
+                <thead>
+                  <tr className="bg-slate-100">
+                    <th className="border border-slate-400 py-1.5 px-2.5 text-center w-12">ลำดับ</th>
+                    <th className="border border-slate-400 py-1.5 px-2.5 text-left">วันที่ขอ</th>
+                    <th className="border border-slate-400 py-1.5 px-2.5 text-left">รหัส / ประเภท</th>
+                    <th className="border border-slate-400 py-1.5 px-2.5 text-left">วัตถุประสงค์เฉพาะวัน</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {dayEntries.map((entry, idx) => (
+                    <tr key={entry.date}>
+                      <td className="border border-slate-400 py-1.5 px-2.5 text-center font-mono-nums">
+                        {idx + 1}
+                      </td>
+                      <td className="border border-slate-400 py-1.5 px-2.5 font-mono-nums whitespace-nowrap">
+                        {formatThaiDate(entry.date)}
+                      </td>
+                      <td className="border border-slate-400 py-1.5 px-2.5">
+                        <strong>{LEAVE_TYPE_SHORT_CODES[entry.leaveType].code}</strong> ·{' '}
+                        {LEAVE_TYPE_LABELS[entry.leaveType]}
+                      </td>
+                      <td className="border border-slate-400 py-1.5 px-2.5">
+                        {entry.reason || request.reason}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
           {/* Leave Statistics Table */}
           <div className="pt-2">
             <p className="text-xs font-bold mb-2">
-              สถิติการลาในปีงบประมาณนี้ ({LEAVE_TYPE_LABELS[request.leaveType]})
+              สถิติการลาในปีงบประมาณนี้ ({typeSummaryLabel})
             </p>
             <table className="w-full border-collapse border border-slate-400 text-xs text-center">
               <thead>
@@ -247,20 +327,22 @@ export function OfficialLeavePrintModal({
                 </tr>
               </thead>
               <tbody>
-                <tr>
-                  <td className="border border-slate-400 py-2 px-3 text-left">
-                    {LEAVE_TYPE_LABELS[request.leaveType]}
-                  </td>
-                  <td className="border border-slate-400 py-2 px-3 font-mono-nums">
-                    {adjustedPrior}
-                  </td>
-                  <td className="border border-slate-400 py-2 px-3 font-mono-nums">
-                    {request.totalDays}
-                  </td>
-                  <td className="border border-slate-400 py-2 px-3 font-mono-nums font-bold">
-                    {totalWithThis}
-                  </td>
-                </tr>
+                {statRows.map((row) => (
+                  <tr key={row.leaveType}>
+                    <td className="border border-slate-400 py-2 px-3 text-left">
+                      {LEAVE_TYPE_LABELS[row.leaveType]}
+                    </td>
+                    <td className="border border-slate-400 py-2 px-3 font-mono-nums">
+                      {row.adjustedPrior}
+                    </td>
+                    <td className="border border-slate-400 py-2 px-3 font-mono-nums">
+                      {row.thisTime}
+                    </td>
+                    <td className="border border-slate-400 py-2 px-3 font-mono-nums font-bold">
+                      {row.totalWithThis}
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>

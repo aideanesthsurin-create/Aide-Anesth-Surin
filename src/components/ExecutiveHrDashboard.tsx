@@ -61,14 +61,22 @@ import {
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
   formatRequestDateSummary,
+  formatRequestLeaveTypeSummary,
   formatThaiMonthYear,
+  formatThaiShortDate,
   getMonthDeadlineStatus,
+  getRequestUniqueLeaveTypes,
+  hasMixedDayReasons,
+  hasMixedLeaveTypes,
   isNonConsecutiveDates,
   ITA_CATEGORY_LABELS,
   ITA_STATUS_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
+  resolveDayEntries,
+  resolveDayLeaveType,
+  resolveDayReason,
   resolveRequestDates,
   ROLE_LABELS,
   SCHEMA_LIMITS,
@@ -499,7 +507,7 @@ export function ExecutiveHrDashboard({
           onLeaveList: onLeaveToday.map((r) => ({
             applicantName: r.applicantName,
             departmentGroup: r.departmentGroup,
-            leaveType: r.leaveType,
+            leaveType: resolveDayLeaveType(r, todayIso),
             substituteName: r.substituteName,
           })),
         }),
@@ -1007,6 +1015,11 @@ export function ExecutiveHrDashboard({
                     {pendingRequests.map((req) => {
                       const risk = getConcurrentApprovedRisk(req);
                       const riskExceeded = risk.count + 1 > risk.limit;
+                      const uniqueTypes = getRequestUniqueLeaveTypes(req);
+                      const mixedTypes = hasMixedLeaveTypes(req);
+                      const mixedReasons = hasMixedDayReasons(req);
+                      const dayEntries =
+                        mixedTypes || mixedReasons ? resolveDayEntries(req, 60) : [];
                       return (
                         <motion.div
                           layout
@@ -1026,14 +1039,19 @@ export function ExecutiveHrDashboard({
                                 {req.applicantPosition} · {DEPARTMENT_GROUP_LABELS[req.departmentGroup]}
                               </p>
                             </div>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md border text-[11px] font-bold ${LEAVE_TYPE_SHORT_CODES[req.leaveType].badgeClass}`}
-                              >
-                                {LEAVE_TYPE_SHORT_CODES[req.leaveType].code}
-                              </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {uniqueTypes.map((lt) => (
+                                <span
+                                  key={lt}
+                                  className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md border text-[11px] font-bold ${LEAVE_TYPE_SHORT_CODES[lt].badgeClass}`}
+                                >
+                                  {LEAVE_TYPE_SHORT_CODES[lt].code}
+                                  {mixedTypes ? ` ${LEAVE_TYPE_SHORT_CODES[lt].shortLabel}` : ''}
+                                </span>
+                              ))}
                               <span className="text-sm font-semibold text-violet-900 font-mono-nums">
-                                {LEAVE_TYPE_LABELS[req.leaveType]} · {req.totalDays} วัน
+                                {!mixedTypes ? `${LEAVE_TYPE_LABELS[req.leaveType]} · ` : ''}
+                                {req.totalDays} วัน
                                 {req.dayPortion && req.dayPortion !== 'full'
                                   ? ` (${DAY_PORTION_LABELS[req.dayPortion]})`
                                   : ''}
@@ -1051,8 +1069,38 @@ export function ExecutiveHrDashboard({
                                   หลายวันไม่ติดกัน
                                 </span>
                               )}
+                              {(mixedTypes || mixedReasons) && (
+                                <span className="px-1.5 py-0.5 rounded bg-purple-50 border border-purple-200 text-purple-900 text-[10px] font-semibold">
+                                  กำหนดแยกตามวัน
+                                </span>
+                              )}
                             </p>
-                            <p>เหตุผล: {req.reason}</p>
+                            {dayEntries.length > 0 ? (
+                              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
+                                <p className="text-[11px] font-semibold text-slate-700">
+                                  รายละเอียดแยกตามวัน ({dayEntries.length} วัน):
+                                </p>
+                                {dayEntries.map((entry) => (
+                                  <div
+                                    key={entry.date}
+                                    className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                                  >
+                                    <span className="font-mono-nums font-semibold text-slate-800">
+                                      {formatThaiShortDate(entry.date)}
+                                    </span>
+                                    <span
+                                      className={`inline-flex items-center px-1.5 py-0.2 rounded border text-[10px] font-bold ${LEAVE_TYPE_SHORT_CODES[entry.leaveType].badgeClass}`}
+                                    >
+                                      {LEAVE_TYPE_SHORT_CODES[entry.leaveType].code} ·{' '}
+                                      {LEAVE_TYPE_SHORT_CODES[entry.leaveType].shortLabel}
+                                    </span>
+                                    <span className="text-slate-600">— {entry.reason}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p>เหตุผล: {req.reason}</p>
+                            )}
                             {req.substituteName && (
                               <p>
                                 ผู้ปฏิบัติงานแทน: <strong className="text-slate-800">{req.substituteName}</strong>{' '}
@@ -1246,7 +1294,7 @@ export function ExecutiveHrDashboard({
                         </div>
                         <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
                           <span className="font-mono-nums">
-                            {LEAVE_TYPE_LABELS[req.leaveType]} · {formatRequestDateSummary(req, 3)} ({req.totalDays} วัน)
+                            {formatRequestLeaveTypeSummary(req)} · {formatRequestDateSummary(req, 3)} ({req.totalDays} วัน)
                           </span>
                           <button
                             type="button"
@@ -1854,17 +1902,20 @@ export function ExecutiveHrDashboard({
                           </p>
                         )}
                         <div className="space-y-1">
-                          {cell.leaves.slice(0, 3).map((lv, idx) => (
-                            <p
-                              key={lv.requestId}
-                              className={`text-[11px] truncate font-medium ${
-                                lv.status === 'approved' ? 'text-violet-900' : 'text-amber-700'
-                              }`}
-                            >
-                              #{idx + 1} {LEAVE_TYPE_SHORT_CODES[lv.leaveType]?.code || ''} {lv.applicantName.split(' ')[0]} ·{' '}
-                              {lv.status === 'approved' ? 'อนุมัติ' : 'รอ'}
-                            </p>
-                          ))}
+                          {cell.leaves.slice(0, 3).map((lv, idx) => {
+                            const dayType = resolveDayLeaveType(lv, cell.iso);
+                            return (
+                              <p
+                                key={lv.requestId}
+                                className={`text-[11px] truncate font-medium ${
+                                  lv.status === 'approved' ? 'text-violet-900' : 'text-amber-700'
+                                }`}
+                              >
+                                #{idx + 1} {LEAVE_TYPE_SHORT_CODES[dayType]?.code || ''} {lv.applicantName.split(' ')[0]} ·{' '}
+                                {lv.status === 'approved' ? 'อนุมัติ' : 'รอ'}
+                              </p>
+                            );
+                          })}
                           {cell.leaves.length > 3 && (
                             <p className="text-[10px] text-slate-500">
                               +{cell.leaves.length - 3} รายการ
@@ -1911,7 +1962,9 @@ export function ExecutiveHrDashboard({
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
                     {selectedDayLeaves.map((lv, idx) => {
-                      const codeMeta = LEAVE_TYPE_SHORT_CODES[lv.leaveType];
+                      const dayType = resolveDayLeaveType(lv, selectedCalIso);
+                      const dayReason = resolveDayReason(lv, selectedCalIso);
+                      const codeMeta = LEAVE_TYPE_SHORT_CODES[dayType];
                       const timeStr = formatThaiRequestTime(lv);
                       return (
                         <div
@@ -1941,9 +1994,12 @@ export function ExecutiveHrDashboard({
                             </span>
                           </div>
                           <p className="text-slate-600">
-                            {LEAVE_TYPE_LABELS[lv.leaveType]} · {DEPARTMENT_GROUP_LABELS[lv.departmentGroup]}
+                            {LEAVE_TYPE_LABELS[dayType]} · {DEPARTMENT_GROUP_LABELS[lv.departmentGroup]}
                             {timeStr ? ` · ขอ ${timeStr} น.` : ''}
                           </p>
+                          {dayReason && (
+                            <p className="text-slate-600">เหตุผล: {dayReason}</p>
+                          )}
                           {lv.substituteName && (
                             <p className="text-slate-500">
                               ผู้ปฏิบัติงานแทน: {lv.substituteName} ({SUBSTITUTE_STATUS_LABELS[lv.substituteStatus]})
@@ -2090,7 +2146,7 @@ export function ExecutiveHrDashboard({
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1 text-xs">
                     {duePreLeaveRequests.map((r) => (
                       <p key={r.requestId} className="text-slate-700">
-                        • <strong>{r.applicantName}</strong> ({LEAVE_TYPE_LABELS[r.leaveType]}
+                        • <strong>{r.applicantName}</strong> ({LEAVE_TYPE_LABELS[resolveDayLeaveType(r, reminderTargetDate)]}
                         {r.substituteName ? ` · แทนโดย ${r.substituteName}` : ''})
                       </p>
                     ))}
@@ -2872,6 +2928,7 @@ export function ExecutiveHrDashboard({
             applicantProfile={
               allUsers.find((u) => u.uid === printingRequest.applicantUid) || null
             }
+            customHolidays={customHolidays}
             onClose={() => setPrintingRequest(null)}
           />
         )}

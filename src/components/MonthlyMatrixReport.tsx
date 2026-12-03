@@ -8,6 +8,8 @@ import {
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
+  resolveDayLeaveType,
+  resolveDayReason,
   resolveRequestDates,
   type DepartmentGroup,
   type HolidayItem,
@@ -136,15 +138,18 @@ export function MonthlyMatrixReport({
         );
         const matched = matchedEntry?.lv;
         if (matched && matchedEntry) {
+          const dayType = resolveDayLeaveType(matched, md.iso);
+          const dayReason = resolveDayReason(matched, md.iso);
           const isHalf =
             matchedEntry.dates.length === 1 &&
             (matched.dayPortion === 'morning' ||
               matched.dayPortion === 'afternoon' ||
               matched.totalDays === 0.5);
-          typeCountsMonth[matched.leaveType] =
-            (typeCountsMonth[matched.leaveType] || 0) + (isHalf ? 0.5 : 1);
+          typeCountsMonth[dayType] =
+            (typeCountsMonth[dayType] || 0) + (isHalf ? 0.5 : 1);
+          return { lv: matched, dayType, dayReason };
         }
-        return matched || null;
+        return null;
       });
 
       const monthTotal = Object.values(typeCountsMonth).reduce((s, n) => s + n, 0);
@@ -210,12 +215,13 @@ export function MonthlyMatrixReport({
       row.staff.displayName,
       row.staff.position,
       DEPARTMENT_GROUP_LABELS[row.staff.departmentGroup],
-      ...row.dayCells.map((lv) => {
-        if (!lv) return '';
+      ...row.dayCells.map((cell) => {
+        if (!cell) return '';
+        const { lv, dayType } = cell;
         const isHalf =
           resolveRequestDates(lv, 90).length === 1 &&
           (lv.dayPortion === 'morning' || lv.dayPortion === 'afternoon' || lv.totalDays === 0.5);
-        return `${LEAVE_TYPE_SHORT_CODES[lv.leaveType]?.code || '?'}${isHalf ? '(0.5)' : ''}${lv.status === 'pending' ? '(รอ)' : ''}`;
+        return `${LEAVE_TYPE_SHORT_CODES[dayType]?.code || '?'}${isHalf ? '(0.5)' : ''}${lv.status === 'pending' ? '(รอ)' : ''}`;
       }),
       ...MATRIX_TYPE_ORDER.map((lt) => row.typeCountsMonth[lt] || 0),
       row.monthTotal,
@@ -476,8 +482,11 @@ export function MonthlyMatrixReport({
                     </p>
                   </td>
                   {monthDays.map((md, dayIdx) => {
-                    const lv = row.dayCells[dayIdx];
-                    const codeInfo = lv ? LEAVE_TYPE_SHORT_CODES[lv.leaveType] : null;
+                    const cell = row.dayCells[dayIdx];
+                    const lv = cell?.lv;
+                    const dayType = cell?.dayType;
+                    const dayReason = cell?.dayReason;
+                    const codeInfo = dayType ? LEAVE_TYPE_SHORT_CODES[dayType] : null;
                     const isHalf =
                       lv &&
                       resolveRequestDates(lv, 90).length === 1 &&
@@ -488,12 +497,12 @@ export function MonthlyMatrixReport({
                       <td
                         key={md.iso}
                         title={
-                          lv
-                            ? `${row.staff.displayName}: ${LEAVE_TYPE_LABELS[lv.leaveType]}${
+                          lv && dayType
+                            ? `${row.staff.displayName}: ${LEAVE_TYPE_LABELS[dayType]}${
                                 lv.dayPortion && lv.dayPortion !== 'full'
                                   ? ` (${DAY_PORTION_LABELS[lv.dayPortion]})`
                                   : ''
-                              } (${LEAVE_STATUS_LABELS[lv.status]}) - ${lv.reason}`
+                              } (${LEAVE_STATUS_LABELS[lv.status]}) - ${dayReason}`
                             : md.holidayName || md.iso
                         }
                         className={`border-r border-slate-200 p-0.5 text-center font-mono-nums ${

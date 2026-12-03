@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { AnimatedNumber } from './AnimatedNumber';
-import { DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
+import { computeQuotaUsageByType, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import {
   DAILY_LEAVE_HARD_CAP,
   DEPARTMENT_GROUP_LABELS,
@@ -137,8 +137,12 @@ export function ExecutiveAnalyticsTab({
       training: 0,
       ordination: 0,
     };
+    const allHolidays = [...DEFAULT_THAI_HOLIDAYS, ...customHolidays];
     approved.forEach((r) => {
-      byType[r.leaveType] = (byType[r.leaveType] || 0) + (r.totalDays || 0);
+      const usage = computeQuotaUsageByType(r, allHolidays);
+      (Object.entries(usage) as Array<[LeaveType, number]>).forEach(([lt, days]) => {
+        byType[lt] = (byType[lt] || 0) + (days || 0);
+      });
     });
     const maxTypeDays = Math.max(1, ...Object.values(byType));
 
@@ -176,7 +180,7 @@ export function ExecutiveAnalyticsTab({
       maxTypeDays,
       byUnit,
     };
-  }, [allRequests, allUsers, dailyLeaveCounts, selectedYear]);
+  }, [allRequests, allUsers, customHolidays, dailyLeaveCounts, selectedYear]);
 
   // Next 30 days capacity heatmap
   const next30Days = useMemo(() => {

@@ -26,11 +26,15 @@ import {
   DEFAULT_BOOKING_DEADLINES,
   evaluateBookingDeadline,
   formatRequestDateSummary,
+  formatRequestLeaveTypeSummary,
+  formatThaiShortDate,
   getAnnualCarryOverCap,
+  LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
   MAX_ALBUM_GALLERY_PHOTOS,
   MAX_MULTI_BOOKING_DATES,
   normalizeSelectedDates,
+  resolveDayLeaveType,
   resolveRequestDates,
   SCHEMA_LIMITS,
   STAFF_AUTH_EMAIL_DOMAIN,
@@ -47,6 +51,8 @@ import {
   type ItaFeedbackCategory,
   type ItaFeedbackItem,
   type ItaFeedbackStatus,
+  type LeaveCoverageDayType,
+  type LeaveDayDetail,
   type LeaveRequest,
   type LeaveStatus,
   type LeaveType,
@@ -61,6 +67,7 @@ import {
   type UserRole,
   type UsernameLookupRecord,
 } from '../types/anesthesiology';
+import { computeQuotaUsageByType, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 
 function clampString(value: string, maxLength: number): string {
   return value.trim().slice(0, maxLength);
@@ -70,6 +77,109 @@ function generateSafeId(prefix: string): string {
   const random = Math.random().toString(36).slice(2, 8);
   const ts = Date.now().toString(36);
   return `${prefix}_${ts}_${random}`.replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+const VALID_LEAVE_TYPE_SET = new Set<LeaveType>(Object.keys(LEAVE_TYPE_SHORT_CODES) as LeaveType[]);
+
+function sanitizeDayDetails(
+  dates: string[],
+  fallbackLeaveType: LeaveType,
+  fallbackReason: string,
+  rawDetails?: LeaveDayDetail[]
+): {
+  dayDetails?: LeaveDayDetail[];
+  dayLeaveTypes?: LeaveCoverageDayType[];
+  synthesizedReason: string;
+  primaryLeaveType: LeaveType;
+} {
+  const cleanFallbackReason = clampString(fallbackReason, SCHEMA_LIMITS.DAY_REASON_MAX);
+  const defaultTypeReason = LEAVE_TYPE_SHORT_CODES[fallbackLeaveType]?.shortLabel || 'ลาราชการ';
+  const effectiveFallbackReason = cleanFallbackReason || defaultTypeReason;
+
+  if (!Array.isArray(rawDetails) || rawDetails.length === 0 || dates.length > MAX_MULTI_BOOKING_DATES) {
+    return {
+      synthesizedReason: clampString(fallbackReason, SCHEMA_LIMITS.REASON_MAX) || defaultTypeReason,
+      primaryLeaveType: fallbackLeaveType,
+    };
+  }
+
+  const byDate = new Map<string, LeaveDayDetail>();
+  rawDetails.forEach((item) => {
+    if (item && typeof item.date === 'string' && SCHEMA_LIMITS.DATE_PATTERN.test(item.date)) {
+      const lt = VALID_LEAVE_TYPE_SET.has(item.leaveType) ? item.leaveType : fallbackLeaveType;
+      byDate.set(item.date, {
+        date: item.date,
+        leaveType: lt,
+        reason: clampString(item.reason || '', SCHEMA_LIMITS.DAY_REASON_MAX),
+      });
+    }
+  });
+
+  const normalized: LeaveDayDetail[] = dates.map((date) => {
+    const matched = byDate.get(date);
+    const lt = matched ? matched.leaveType : fallbackLeaveType;
+    const typeFallback = LEAVE_TYPE_SHORT_CODES[lt]?.shortLabel || defaultTypeReason;
+    const reason =
+      (matched?.reason && matched.reason.trim()) ||
+      cleanFallbackReason ||
+      typeFallback;
+    return {
+      date,
+      leaveType: lt,
+      reason: clampString(reason, SCHEMA_LIMITS.DAY_REASON_MAX) || typeFallback,
+    };
+  });
+
+  const dayLeaveTypes: LeaveCoverageDayType[] = normalized.map((d) => ({
+    date: d.date,
+    leaveType: d.leaveType,
+  }));
+
+  const uniqueReasons = Array.from(new Set(normalized.map((d) => d.reason)));
+  const synthesizedReason =
+    clampString(fallbackReason, SCHEMA_LIMITS.REASON_MAX) ||
+    (uniqueReasons.length === 1
+      ? uniqueReasons[0]
+      : clampString(
+          normalized.map((d) => `${formatThaiShortDate(d.date)}: ${d.reason}`).join(' | '),
+          SCHEMA_LIMITS.REASON_MAX
+        )) ||
+    effectiveFallbackReason;
+
+  return {
+    dayDetails: normalized,
+    dayLeaveTypes,
+    synthesizedReason,
+    primaryLeaveType: normalized[0]?.leaveType || fallbackLeaveType,
+  };
+}
+
+function buildQuotaDeltaUpdate(
+  appData: UserProfile,
+  deltas: Partial<Record<LeaveType, number>>
+): Record<string, unknown> | null {
+  const patch: Record<string, unknown> = {};
+  if (deltas.annual) {
+    patch.annualUsed = Math.max(0, Math.min(120, (appData.annualUsed || 0) + deltas.annual));
+  }
+  if (deltas.sick) {
+    patch.sickUsed = Math.max(0, Math.min(120, (appData.sickUsed || 0) + deltas.sick));
+  }
+  if (deltas.personal) {
+    patch.personalUsed = Math.max(0, Math.min(60, (appData.personalUsed || 0) + deltas.personal));
+  }
+  if (deltas.training) {
+    patch.trainingUsed = Math.max(0, Math.min(365, (appData.trainingUsed || 0) + deltas.training));
+  }
+  if (deltas.maternity) {
+    patch.maternityUsed = Math.max(0, Math.min(180, (appData.maternityUsed || 0) + deltas.maternity));
+  }
+  if (deltas.ordination) {
+    patch.ordinationUsed = Math.max(0, Math.min(120, (appData.ordinationUsed || 0) + deltas.ordination));
+  }
+  if (Object.keys(patch).length === 0) return null;
+  patch.updatedAt = serverTimestamp();
+  return patch;
 }
 
 export function enumerateDateSpan(startDate: string, endDate: string, maxDays = 90): string[] {
@@ -560,6 +670,7 @@ export async function submitLeaveRequest(params: {
   startDate: string;
   endDate: string;
   selectedDates?: string[];
+  dayDetails?: LeaveDayDetail[];
   totalDays: number;
   dayPortion?: DayPortion;
   reason: string;
@@ -588,6 +699,13 @@ export async function submitLeaveRequest(params: {
   const effectiveStartDate = dates[0];
   const effectiveEndDate = dates[dates.length - 1];
 
+  const { dayDetails, dayLeaveTypes, synthesizedReason, primaryLeaveType } = sanitizeDayDetails(
+    dates,
+    params.leaveType,
+    params.reason,
+    params.dayDetails
+  );
+
   let activeDeadlines = params.bookingDeadlines;
   if (!activeDeadlines) {
     try {
@@ -602,7 +720,8 @@ export async function submitLeaveRequest(params: {
 
   const nowDate = new Date();
   for (const d of dates) {
-    const evalResult = evaluateBookingDeadline(d, params.leaveType, activeDeadlines, nowDate);
+    const dayType = resolveDayLeaveType({ leaveType: primaryLeaveType, dayDetails }, d);
+    const evalResult = evaluateBookingDeadline(d, dayType, activeDeadlines, nowDate);
     if (!evalResult.allowed) {
       throw new BusinessValidationError(evalResult.reasonIfBlocked);
     }
@@ -625,8 +744,9 @@ export async function submitLeaveRequest(params: {
       ? Math.max(0.5, Math.min(180, Number(params.totalDays) || dates.length))
       : 0.5;
 
-  const defaultReason = LEAVE_TYPE_SHORT_CODES[params.leaveType]?.shortLabel || 'ลาราชการ';
   const storedSelectedDates = dates.length <= MAX_MULTI_BOOKING_DATES ? { selectedDates: dates } : {};
+  const storedDayDetails = dayDetails ? { dayDetails } : {};
+  const storedDayLeaveTypes = dayLeaveTypes ? { dayLeaveTypes } : {};
 
   const payload: Record<string, unknown> = {
     requestId,
@@ -634,13 +754,14 @@ export async function submitLeaveRequest(params: {
     applicantName: clampString(params.profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
     applicantPosition: clampString(params.profile.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
     departmentGroup: params.profile.departmentGroup,
-    leaveType: params.leaveType,
+    leaveType: primaryLeaveType,
     startDate: effectiveStartDate,
     endDate: effectiveEndDate,
     ...storedSelectedDates,
+    ...storedDayDetails,
     totalDays: effectiveTotalDays,
     dayPortion: effectivePortion,
-    reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || defaultReason,
+    reason: synthesizedReason,
     substituteUid: safeSubUid,
     substituteName: clampString(params.substituteName, SCHEMA_LIMITS.NAME_MAX),
     substituteStatus,
@@ -664,10 +785,11 @@ export async function submitLeaveRequest(params: {
     createdByUid: params.profile.uid,
     applicantName: clampString(params.profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
     departmentGroup: params.profile.departmentGroup,
-    leaveType: params.leaveType,
+    leaveType: primaryLeaveType,
     startDate: effectiveStartDate,
     endDate: effectiveEndDate,
     ...storedSelectedDates,
+    ...storedDayLeaveTypes,
     dayPortion: effectivePortion,
     status: 'pending',
     createdAt: serverTimestamp(),
@@ -854,37 +976,10 @@ export async function reviewLeaveRequest(params: {
       }
 
       if (params.decision === 'approved' && applicantData) {
-        const days = reqData.totalDays;
-        if (reqData.leaveType === 'annual') {
-          tx.update(applicantRef, {
-            annualUsed: Math.min(120, (applicantData.annualUsed || 0) + days),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (reqData.leaveType === 'sick') {
-          tx.update(applicantRef, {
-            sickUsed: Math.min(120, (applicantData.sickUsed || 0) + days),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (reqData.leaveType === 'personal') {
-          tx.update(applicantRef, {
-            personalUsed: Math.min(60, (applicantData.personalUsed || 0) + days),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (reqData.leaveType === 'training') {
-          tx.update(applicantRef, {
-            trainingUsed: Math.min(365, (applicantData.trainingUsed || 0) + days),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (reqData.leaveType === 'maternity') {
-          tx.update(applicantRef, {
-            maternityUsed: Math.min(180, (applicantData.maternityUsed || 0) + days),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (reqData.leaveType === 'ordination') {
-          tx.update(applicantRef, {
-            ordinationUsed: Math.min(120, (applicantData.ordinationUsed || 0) + days),
-            updatedAt: serverTimestamp(),
-          });
+        const usageByType = computeQuotaUsageByType(reqData, DEFAULT_THAI_HOLIDAYS);
+        const quotaPatch = buildQuotaDeltaUpdate(applicantData, usageByType);
+        if (quotaPatch) {
+          tx.update(applicantRef, quotaPatch);
         }
       }
     });
@@ -935,6 +1030,7 @@ export async function reviewLeaveRequest(params: {
           recipientEmail,
           recipientLineUserId,
           leaveType: params.request.leaveType,
+          leaveTypeLabelOverride: formatRequestLeaveTypeSummary(params.request),
           startDate: params.request.startDate,
           endDate: params.request.endDate,
           totalDays: params.request.totalDays,
@@ -1418,6 +1514,7 @@ export async function adminCreateLeaveRequest(params: {
   startDate: string;
   endDate: string;
   selectedDates?: string[];
+  dayDetails?: LeaveDayDetail[];
   totalDays: number;
   dayPortion?: DayPortion;
   reason: string;
@@ -1436,6 +1533,15 @@ export async function adminCreateLeaveRequest(params: {
   const effectiveStartDate = dates[0];
   const effectiveEndDate = dates[dates.length - 1];
   const storedSelectedDates = dates.length <= MAX_MULTI_BOOKING_DATES ? { selectedDates: dates } : {};
+  const { dayDetails, dayLeaveTypes, synthesizedReason, primaryLeaveType } = sanitizeDayDetails(
+    dates,
+    params.leaveType,
+    params.reason || 'ลาราชการ (บันทึกโดยแอดมิน)',
+    params.dayDetails
+  );
+  const storedDayDetails = dayDetails ? { dayDetails } : {};
+  const storedDayLeaveTypes = dayLeaveTypes ? { dayLeaveTypes } : {};
+
   const requestId = generateSafeId('lr');
   const reviewerUids = await getActiveReviewerUids();
   const mergedReviewers = Array.from(
@@ -1462,13 +1568,14 @@ export async function adminCreateLeaveRequest(params: {
     applicantName: clampString(params.applicant.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
     applicantPosition: clampString(params.applicant.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
     departmentGroup: params.applicant.departmentGroup,
-    leaveType: params.leaveType,
+    leaveType: primaryLeaveType,
     startDate: effectiveStartDate,
     endDate: effectiveEndDate,
     ...storedSelectedDates,
+    ...storedDayDetails,
     totalDays: effectiveDays,
     dayPortion: effectivePortion,
-    reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || 'ลาราชการ (บันทึกโดยแอดมิน)',
+    reason: synthesizedReason,
     substituteUid: '',
     substituteName: clampString(params.substituteName, SCHEMA_LIMITS.NAME_MAX),
     substituteStatus: 'none' as SubstituteStatus,
@@ -1522,10 +1629,11 @@ export async function adminCreateLeaveRequest(params: {
         createdByUid: params.applicant.uid,
         applicantName: clampString(params.applicant.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
         departmentGroup: params.applicant.departmentGroup,
-        leaveType: params.leaveType,
+        leaveType: primaryLeaveType,
         startDate: effectiveStartDate,
         endDate: effectiveEndDate,
         ...storedSelectedDates,
+        ...storedDayLeaveTypes,
         dayPortion: effectivePortion,
         status: params.status,
         createdAt: serverTimestamp(),
@@ -1534,36 +1642,21 @@ export async function adminCreateLeaveRequest(params: {
 
       if (params.status === 'approved' && appSnap?.exists()) {
         const appData = appSnap.data() as UserProfile;
-        if (params.leaveType === 'annual') {
-          tx.update(applicantRef, {
-            annualUsed: Math.min(120, (appData.annualUsed || 0) + effectiveDays),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (params.leaveType === 'sick') {
-          tx.update(applicantRef, {
-            sickUsed: Math.min(120, (appData.sickUsed || 0) + effectiveDays),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (params.leaveType === 'personal') {
-          tx.update(applicantRef, {
-            personalUsed: Math.min(60, (appData.personalUsed || 0) + effectiveDays),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (params.leaveType === 'training') {
-          tx.update(applicantRef, {
-            trainingUsed: Math.min(365, (appData.trainingUsed || 0) + effectiveDays),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (params.leaveType === 'maternity') {
-          tx.update(applicantRef, {
-            maternityUsed: Math.min(180, (appData.maternityUsed || 0) + effectiveDays),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (params.leaveType === 'ordination') {
-          tx.update(applicantRef, {
-            ordinationUsed: Math.min(120, (appData.ordinationUsed || 0) + effectiveDays),
-            updatedAt: serverTimestamp(),
-          });
+        const usageByType = computeQuotaUsageByType(
+          {
+            leaveType: primaryLeaveType,
+            startDate: effectiveStartDate,
+            endDate: effectiveEndDate,
+            selectedDates: dates,
+            dayDetails,
+            dayPortion: effectivePortion,
+            totalDays: effectiveDays,
+          },
+          DEFAULT_THAI_HOLIDAYS
+        );
+        const quotaPatch = buildQuotaDeltaUpdate(appData, usageByType);
+        if (quotaPatch) {
+          tx.update(applicantRef, quotaPatch);
         }
       }
     });
@@ -1593,6 +1686,7 @@ export async function adminUpdateLeaveRequest(params: {
     startDate: string;
     endDate: string;
     selectedDates?: string[];
+    dayDetails?: LeaveDayDetail[];
     totalDays: number;
     dayPortion?: DayPortion;
     reason: string;
@@ -1617,6 +1711,15 @@ export async function adminUpdateLeaveRequest(params: {
   const effectiveEndDate = resolvedNewDates[resolvedNewDates.length - 1];
   const selectedDatesUpdate =
     resolvedNewDates.length <= MAX_MULTI_BOOKING_DATES ? resolvedNewDates : deleteField();
+
+  const { dayDetails, dayLeaveTypes, synthesizedReason, primaryLeaveType } = sanitizeDayDetails(
+    resolvedNewDates,
+    params.updates.leaveType,
+    params.updates.reason || 'ลาราชการ',
+    params.updates.dayDetails
+  );
+  const dayDetailsUpdate = dayDetails ? dayDetails : deleteField();
+  const dayLeaveTypesUpdate = dayLeaveTypes ? dayLeaveTypes : deleteField();
 
   const oldDates =
     params.existingRequest.status === 'pending' || params.existingRequest.status === 'approved'
@@ -1683,13 +1786,14 @@ export async function adminUpdateLeaveRequest(params: {
           : 0.5;
 
       tx.update(reqRef, {
-        leaveType: params.updates.leaveType,
+        leaveType: primaryLeaveType,
         startDate: effectiveStartDate,
         endDate: effectiveEndDate,
         selectedDates: selectedDatesUpdate,
+        dayDetails: dayDetailsUpdate,
         totalDays: safeTotalDays,
         dayPortion: effectivePortion,
-        reason: clampString(params.updates.reason, SCHEMA_LIMITS.REASON_MAX) || 'ลาราชการ',
+        reason: synthesizedReason,
         substituteName: clampString(params.updates.substituteName, SCHEMA_LIMITS.NAME_MAX),
         status: params.updates.status,
         supervisorNote: clampString(params.updates.supervisorNote, SCHEMA_LIMITS.NOTE_MAX),
@@ -1706,10 +1810,11 @@ export async function adminUpdateLeaveRequest(params: {
       if (covSnap.exists()) {
         tx.update(covRef, {
           applicantName: clampString(params.existingRequest.applicantName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
-          leaveType: params.updates.leaveType,
+          leaveType: primaryLeaveType,
           startDate: effectiveStartDate,
           endDate: effectiveEndDate,
           selectedDates: selectedDatesUpdate,
+          dayLeaveTypes: dayLeaveTypesUpdate,
           dayPortion: effectivePortion,
           status: params.updates.status,
           updatedAt: serverTimestamp(),
@@ -1719,53 +1824,35 @@ export async function adminUpdateLeaveRequest(params: {
       // Reconcile user leave balance counters if approved days changed
       if (appSnap.exists()) {
         const appData = appSnap.data() as UserProfile;
-        let annualDelta = 0;
-        let sickDelta = 0;
-        let personalDelta = 0;
-        let trainingDelta = 0;
-        let maternityDelta = 0;
-        let ordinationDelta = 0;
+        const deltas: Partial<Record<LeaveType, number>> = {};
 
         if (params.existingRequest.status === 'approved') {
-          if (params.existingRequest.leaveType === 'annual') annualDelta -= params.existingRequest.totalDays;
-          if (params.existingRequest.leaveType === 'sick') sickDelta -= params.existingRequest.totalDays;
-          if (params.existingRequest.leaveType === 'personal') personalDelta -= params.existingRequest.totalDays;
-          if (params.existingRequest.leaveType === 'training') trainingDelta -= params.existingRequest.totalDays;
-          if (params.existingRequest.leaveType === 'maternity') maternityDelta -= params.existingRequest.totalDays;
-          if (params.existingRequest.leaveType === 'ordination') ordinationDelta -= params.existingRequest.totalDays;
+          const prevUsage = computeQuotaUsageByType(params.existingRequest, DEFAULT_THAI_HOLIDAYS);
+          (Object.keys(prevUsage) as LeaveType[]).forEach((lt) => {
+            deltas[lt] = (deltas[lt] || 0) - (prevUsage[lt] || 0);
+          });
         }
         if (params.updates.status === 'approved') {
-          if (params.updates.leaveType === 'annual') annualDelta += safeTotalDays;
-          if (params.updates.leaveType === 'sick') sickDelta += safeTotalDays;
-          if (params.updates.leaveType === 'personal') personalDelta += safeTotalDays;
-          if (params.updates.leaveType === 'training') trainingDelta += safeTotalDays;
-          if (params.updates.leaveType === 'maternity') maternityDelta += safeTotalDays;
-          if (params.updates.leaveType === 'ordination') ordinationDelta += safeTotalDays;
+          const nextUsage = computeQuotaUsageByType(
+            {
+              leaveType: primaryLeaveType,
+              startDate: effectiveStartDate,
+              endDate: effectiveEndDate,
+              selectedDates: resolvedNewDates,
+              dayDetails,
+              dayPortion: effectivePortion,
+              totalDays: safeTotalDays,
+            },
+            DEFAULT_THAI_HOLIDAYS
+          );
+          (Object.keys(nextUsage) as LeaveType[]).forEach((lt) => {
+            deltas[lt] = (deltas[lt] || 0) + (nextUsage[lt] || 0);
+          });
         }
 
-        if (
-          annualDelta !== 0 ||
-          sickDelta !== 0 ||
-          personalDelta !== 0 ||
-          trainingDelta !== 0 ||
-          maternityDelta !== 0 ||
-          ordinationDelta !== 0
-        ) {
-          tx.update(applicantRef, {
-            annualUsed: Math.max(0, Math.min(120, (appData.annualUsed || 0) + annualDelta)),
-            sickUsed: Math.max(0, Math.min(120, (appData.sickUsed || 0) + sickDelta)),
-            personalUsed: Math.max(0, Math.min(60, (appData.personalUsed || 0) + personalDelta)),
-            ...(trainingDelta !== 0
-              ? { trainingUsed: Math.max(0, Math.min(365, (appData.trainingUsed || 0) + trainingDelta)) }
-              : {}),
-            ...(maternityDelta !== 0
-              ? { maternityUsed: Math.max(0, Math.min(180, (appData.maternityUsed || 0) + maternityDelta)) }
-              : {}),
-            ...(ordinationDelta !== 0
-              ? { ordinationUsed: Math.max(0, Math.min(120, (appData.ordinationUsed || 0) + ordinationDelta)) }
-              : {}),
-            updatedAt: serverTimestamp(),
-          });
+        const quotaPatch = buildQuotaDeltaUpdate(appData, deltas);
+        if (quotaPatch) {
+          tx.update(applicantRef, quotaPatch);
         }
       }
     });
@@ -1816,21 +1903,14 @@ export async function adminDeleteLeaveRequest(req: LeaveRequest): Promise<void> 
 
       if (appSnap?.exists() && curReq.status === 'approved') {
         const appData = appSnap.data() as UserProfile;
-        if (curReq.leaveType === 'annual') {
-          tx.update(applicantRef, {
-            annualUsed: Math.max(0, (appData.annualUsed || 0) - curReq.totalDays),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (curReq.leaveType === 'sick') {
-          tx.update(applicantRef, {
-            sickUsed: Math.max(0, (appData.sickUsed || 0) - curReq.totalDays),
-            updatedAt: serverTimestamp(),
-          });
-        } else if (curReq.leaveType === 'personal') {
-          tx.update(applicantRef, {
-            personalUsed: Math.max(0, (appData.personalUsed || 0) - curReq.totalDays),
-            updatedAt: serverTimestamp(),
-          });
+        const prevUsage = computeQuotaUsageByType(curReq, DEFAULT_THAI_HOLIDAYS);
+        const refundDeltas: Partial<Record<LeaveType, number>> = {};
+        (Object.keys(prevUsage) as LeaveType[]).forEach((lt) => {
+          refundDeltas[lt] = -(prevUsage[lt] || 0);
+        });
+        const quotaPatch = buildQuotaDeltaUpdate(appData, refundDeltas);
+        if (quotaPatch) {
+          tx.update(applicantRef, quotaPatch);
         }
       }
 
@@ -2628,11 +2708,13 @@ export async function dispatchPreLeaveReminders(params: {
       } catch {
         // Non-fatal fallback
       }
+      const targetDayType = resolveDayLeaveType(r, params.targetDate);
       return {
         requestId: r.requestId,
         applicantUid: r.applicantUid,
         applicantName: r.applicantName,
-        leaveType: r.leaveType,
+        leaveType: targetDayType,
+        leaveTypeLabelOverride: LEAVE_TYPE_LABELS[targetDayType],
         startDate: r.startDate,
         endDate: r.endDate,
         totalDays: r.totalDays,

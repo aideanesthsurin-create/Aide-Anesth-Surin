@@ -1,11 +1,12 @@
 import {
   formatRequestDateSummary,
-  isNonConsecutiveDates,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
-  resolveRequestDates,
+  resolveDayEntries,
   SHIFT_TYPE_LABELS,
+  type LeaveDayDetail,
   type LeaveRequest,
+  type LeaveType,
   type ShiftAssignment,
   type ShiftType,
 } from '../types/anesthesiology';
@@ -58,47 +59,57 @@ function formatUtcStamp(): string {
     .replace(/\.\d{3}Z$/, 'Z');
 }
 
-function groupConsecutiveDateRuns(sortedDates: string[]): Array<{ start: string; end: string }> {
-  if (sortedDates.length === 0) return [];
-  const runs: Array<{ start: string; end: string }> = [];
-  let runStart = sortedDates[0];
-  let prev = sortedDates[0];
-  for (let i = 1; i < sortedDates.length; i += 1) {
-    const cur = sortedDates[i];
-    const expectedNext = addDaysIso(prev, 1);
-    if (cur === expectedNext) {
-      prev = cur;
+function groupConsecutiveDayRuns(
+  entries: LeaveDayDetail[]
+): Array<{ start: string; end: string; leaveType: LeaveType; reason: string }> {
+  if (entries.length === 0) return [];
+  const runs: Array<{ start: string; end: string; leaveType: LeaveType; reason: string }> = [];
+  let runStart = entries[0].date;
+  let prevDate = entries[0].date;
+  let prevType = entries[0].leaveType;
+  let prevReason = entries[0].reason;
+
+  for (let i = 1; i < entries.length; i += 1) {
+    const cur = entries[i];
+    const expectedNext = addDaysIso(prevDate, 1);
+    if (cur.date === expectedNext && cur.leaveType === prevType && cur.reason === prevReason) {
+      prevDate = cur.date;
     } else {
-      runs.push({ start: runStart, end: prev });
-      runStart = cur;
-      prev = cur;
+      runs.push({ start: runStart, end: prevDate, leaveType: prevType, reason: prevReason });
+      runStart = cur.date;
+      prevDate = cur.date;
+      prevType = cur.leaveType;
+      prevReason = cur.reason;
     }
   }
-  runs.push({ start: runStart, end: prev });
+  runs.push({ start: runStart, end: prevDate, leaveType: prevType, reason: prevReason });
   return runs;
 }
 
 function buildLeaveEventLines(req: LeaveRequest, dtStamp: string): string[] {
-  const dates = resolveRequestDates(req);
-  const nonConsecutive = isNonConsecutiveDates(dates);
-  const summary = `${LEAVE_TYPE_LABELS[req.leaveType]} (${LEAVE_STATUS_LABELS[req.status]}) - ${req.applicantName}`;
-  const description = [
-    `ผู้ขอลา: ${req.applicantName} (${req.applicantPosition})`,
-    `ประเภท: ${LEAVE_TYPE_LABELS[req.leaveType]} (${req.totalDays} วัน)`,
-    `วันที่เลือก: ${formatRequestDateSummary(req, 10)}`,
-    `เหตุผล: ${req.reason}`,
-    req.substituteName ? `ผู้ปฏิบัติงานแทน: ${req.substituteName}` : '',
-    `เลขที่อ้างอิง: ${req.requestId}`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const entries = resolveDayEntries(req, 90);
+  const runs =
+    entries.length > 0
+      ? groupConsecutiveDayRuns(entries)
+      : [{ start: req.startDate, end: req.endDate, leaveType: req.leaveType, reason: req.reason }];
 
-  const runs = nonConsecutive ? groupConsecutiveDateRuns(dates) : [{ start: req.startDate, end: req.endDate }];
   const lines: string[] = [];
   runs.forEach((run, idx) => {
     const startCompact = toCompactDate(run.start);
     const exclusiveEndCompact = toCompactDate(addDaysIso(run.end, 1));
     const uidSuffix = runs.length > 1 ? `-${idx + 1}` : '';
+    const summary = `${LEAVE_TYPE_LABELS[run.leaveType]} (${LEAVE_STATUS_LABELS[req.status]}) - ${req.applicantName}`;
+    const description = [
+      `ผู้ขอลา: ${req.applicantName} (${req.applicantPosition})`,
+      `ประเภท: ${LEAVE_TYPE_LABELS[run.leaveType]} (รวมทั้งคำขอ ${req.totalDays} วัน)`,
+      `วันที่ในคำขอ: ${formatRequestDateSummary(req, 10)}`,
+      `เหตุผล: ${run.reason}`,
+      req.substituteName ? `ผู้ปฏิบัติงานแทน: ${req.substituteName}` : '',
+      `เลขที่อ้างอิง: ${req.requestId}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
     lines.push(
       'BEGIN:VEVENT',
       `UID:leave-${req.requestId}${uidSuffix}@anesth-surin.hospital`,

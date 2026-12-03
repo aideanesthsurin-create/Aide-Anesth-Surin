@@ -34,7 +34,7 @@ import { LeavePlannerTools } from './LeavePlannerTools';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { PWAInstallButton } from './PWAPromptBanner';
 import {
-  calculateWorkingDaysForDates,
+  calculateMixedDaysForEntries,
   DEFAULT_THAI_HOLIDAYS,
 } from '../data/thaiHolidays';
 import { downloadPersonalScheduleIcs, downloadSingleLeaveIcs, downloadSingleShiftIcs } from '../lib/calendarExport';
@@ -62,10 +62,14 @@ import {
   EMPLOYMENT_TYPE_LABELS,
   evaluateBookingDeadline,
   formatRequestDateSummary,
+  formatRequestLeaveTypeSummary,
   formatThaiMonthYear,
   formatThaiShortDate,
   getAnnualCarryOverCap,
   getMonthDeadlineStatus,
+  getRequestUniqueLeaveTypes,
+  hasMixedDayReasons,
+  hasMixedLeaveTypes,
   isNonConsecutiveDates,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
@@ -73,6 +77,8 @@ import {
   MAX_MULTI_BOOKING_DATES,
   normalizeSelectedDates,
   NOTIFICATION_STATUS_LABELS,
+  resolveDayEntries,
+  resolveDayLeaveType,
   resolveRequestDates,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
@@ -86,6 +92,7 @@ import {
   type EmploymentType,
   type HolidayItem,
   type LeaveCoverageSlot,
+  type LeaveDayDetail,
   type LeaveRequest,
   type LeaveStatus,
   type LeaveType,
@@ -228,6 +235,9 @@ export function LeaveBookingView({
   const [calMonth, setCalMonth] = useState<number>(nowObj.getMonth());
   const [includeWeekends, setIncludeWeekends] = useState<boolean>(false);
   const [reason, setReason] = useState<string>('');
+  const [dayOverrides, setDayOverrides] = useState<
+    Record<string, { leaveType?: LeaveType; reason?: string }>
+  >({});
   const [substituteName, setSubstituteName] = useState<string>('');
   const [contactDuringLeave, setContactDuringLeave] = useState<string>(contact.phone || '');
   const [attachmentName, setAttachmentName] = useState<string>('');
@@ -336,34 +346,73 @@ export function LeaveBookingView({
     [customHolidays]
   );
 
-  const daysBreakdown = useMemo(
+  const resolvedDayEntries = useMemo<LeaveDayDetail[]>(
     () =>
-      calculateWorkingDaysForDates(
-        effectiveSelectedDates,
-        mergedHolidays,
-        includeWeekends
-      ),
-    [effectiveSelectedDates, mergedHolidays, includeWeekends]
+      effectiveSelectedDates.map((date) => {
+        const ov = dayOverrides[date];
+        return {
+          date,
+          leaveType: ov?.leaveType || leaveType,
+          reason: ov?.reason !== undefined ? ov.reason : reason,
+        };
+      }),
+    [effectiveSelectedDates, dayOverrides, leaveType, reason]
   );
 
-  const isScheduleRequest = LEAVE_TYPE_SHORT_CODES[leaveType]?.isScheduleRequest ?? false;
+  const hasPerDayCustomization = useMemo(
+    () =>
+      Object.values(dayOverrides).some(
+        (ov) => ov.leaveType !== undefined || ov.reason !== undefined
+      ),
+    [dayOverrides]
+  );
+
+  const hasMixedSelectedTypes = useMemo(
+    () => new Set(resolvedDayEntries.map((d) => d.leaveType)).size > 1,
+    [resolvedDayEntries]
+  );
+
   const isSingleDay = effectiveSelectedDates.length === 1;
   const effectivePortion: DayPortion = isSingleDay ? dayPortion : 'full';
-  const rawDaysCount = isScheduleRequest
-    ? daysBreakdown.calendarDays
-    : daysBreakdown.workingDays;
-  const computedDays =
-    rawDaysCount > 0 && effectivePortion !== 'full' ? 0.5 : rawDaysCount;
+  const primaryDayType = resolvedDayEntries[0]?.leaveType || leaveType;
+  const isScheduleRequest =
+    resolvedDayEntries.length > 0
+      ? resolvedDayEntries.every(
+          (d) => LEAVE_TYPE_SHORT_CODES[d.leaveType]?.isScheduleRequest ?? false
+        )
+      : LEAVE_TYPE_SHORT_CODES[leaveType]?.isScheduleRequest ?? false;
 
-  const selectedQuotaRemaining = useMemo(() => {
-    if (leaveType === 'annual') return remainingAnnual;
-    if (leaveType === 'sick') return remainingSick;
-    if (leaveType === 'personal') return remainingPersonal;
-    return null;
-  }, [leaveType, remainingAnnual, remainingSick, remainingPersonal]);
+  const daysBreakdown = useMemo(
+    () =>
+      calculateMixedDaysForEntries(
+        resolvedDayEntries,
+        mergedHolidays,
+        includeWeekends,
+        effectivePortion
+      ),
+    [resolvedDayEntries, mergedHolidays, includeWeekends, effectivePortion]
+  );
 
-  const exceedsBalance =
-    selectedQuotaRemaining !== null && computedDays > selectedQuotaRemaining;
+  const computedDays = daysBreakdown.workingDays;
+
+  const exceededQuotaMessages = useMemo(() => {
+    const msgs: string[] = [];
+    const annualReq = daysBreakdown.byType.annual || 0;
+    const sickReq = daysBreakdown.byType.sick || 0;
+    const personalReq = daysBreakdown.byType.personal || 0;
+    if (annualReq > remainingAnnual) {
+      msgs.push(`ลาพักผ่อน (V) ขอ ${annualReq} วัน เกินคงเหลือ ${remainingAnnual} วัน`);
+    }
+    if (sickReq > remainingSick) {
+      msgs.push(`ลาป่วย (ป) ขอ ${sickReq} วัน เกินคงเหลือ ${remainingSick} วัน`);
+    }
+    if (personalReq > remainingPersonal) {
+      msgs.push(`ลากิจ (B) ขอ ${personalReq} วัน เกินคงเหลือ ${remainingPersonal} วัน`);
+    }
+    return msgs;
+  }, [daysBreakdown.byType, remainingAnnual, remainingSick, remainingPersonal]);
+
+  const exceedsBalance = exceededQuotaMessages.length > 0;
 
   const nextMonthTarget = useMemo(() => {
     const nextDate = new Date(nowObj.getFullYear(), nowObj.getMonth() + 1, 1);
@@ -382,8 +431,13 @@ export function LeaveBookingView({
 
   const deadlineEvaluation = useMemo(() => {
     const fallbackMonth = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-01`;
-    const evalDates = effectiveSelectedDates.length > 0 ? effectiveSelectedDates : [fallbackMonth];
-    const evals = evalDates.map((d) => evaluateBookingDeadline(d, leaveType, bookingDeadlines, new Date()));
+    const evalPairs =
+      resolvedDayEntries.length > 0
+        ? resolvedDayEntries.map((d) => ({ date: d.date, leaveType: d.leaveType }))
+        : [{ date: fallbackMonth, leaveType }];
+    const evals = evalPairs.map((item) =>
+      evaluateBookingDeadline(item.date, item.leaveType, bookingDeadlines, new Date())
+    );
     const blocked = evals.find((ev) => !ev.allowed) || null;
     const primary = evals[0];
     return {
@@ -391,7 +445,7 @@ export function LeaveBookingView({
       blockedReason: blocked?.reasonIfBlocked || '',
       primary,
     };
-  }, [effectiveSelectedDates, calYear, calMonth, leaveType, bookingDeadlines]);
+  }, [resolvedDayEntries, calYear, calMonth, leaveType, bookingDeadlines]);
 
   const dailyCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -459,7 +513,10 @@ export function LeaveBookingView({
           requestId: slot.requestId,
           applicantName: resolvedName,
           departmentGroup: slot.departmentGroup,
-          leaveType: slot.leaveType || myReq?.leaveType,
+          leaveType:
+            (slot.dayLeaveTypes ? resolveDayLeaveType(slot, iso) : undefined) ||
+            (myReq ? resolveDayLeaveType(myReq, iso) : undefined) ||
+            slot.leaveType,
           dayPortion: slot.dayPortion,
           status: slot.status,
           createdAtMs,
@@ -479,7 +536,7 @@ export function LeaveBookingView({
           requestId: req.requestId,
           applicantName: req.applicantName || profile.displayName,
           departmentGroup: req.departmentGroup,
-          leaveType: req.leaveType,
+          leaveType: resolveDayLeaveType(req, iso),
           dayPortion: req.dayPortion,
           status: req.status,
           createdAtMs,
@@ -693,8 +750,12 @@ export function LeaveBookingView({
       });
       return;
     }
-    if (!reason.trim()) {
-      setSubmitMessage({ type: 'err', text: 'กรุณาระบุเหตุผลการลา' });
+    const missingReasonDay = resolvedDayEntries.find((d) => !d.reason.trim());
+    if (missingReasonDay) {
+      setSubmitMessage({
+        type: 'err',
+        text: `กรุณาระบุเหตุผล/วัตถุประสงค์สำหรับวันที่ ${formatThaiShortDate(missingReasonDay.date)} หรือกรอกเหตุผลหลัก`,
+      });
       return;
     }
 
@@ -708,15 +769,27 @@ export function LeaveBookingView({
 
     setSubmitting(true);
     try {
+      const normalizedDetails: LeaveDayDetail[] | undefined =
+        hasPerDayCustomization || hasMixedSelectedTypes
+          ? resolvedDayEntries.map((d) => ({
+              date: d.date,
+              leaveType: d.leaveType,
+              reason: d.reason.trim(),
+            }))
+          : undefined;
+
       await submitLeaveRequest({
         profile,
-        leaveType,
+        leaveType: primaryDayType,
         startDate: effectiveSelectedDates[0],
         endDate: effectiveSelectedDates[effectiveSelectedDates.length - 1],
         selectedDates: effectiveSelectedDates,
+        dayDetails: normalizedDetails,
         totalDays: computedDays,
         dayPortion: effectivePortion,
-        reason,
+        reason:
+          reason.trim() ||
+          resolvedDayEntries.map((d) => `${formatThaiShortDate(d.date)}: ${d.reason.trim()}`).join(' | '),
         substituteUid: '',
         substituteName: substituteName.trim(),
         contactDuringLeave,
@@ -727,6 +800,7 @@ export function LeaveBookingView({
         bookingDeadlines,
       });
       setReason('');
+      setDayOverrides({});
       setDayPortion('full');
       setSubstituteName('');
       setAttachmentName('');
@@ -893,20 +967,33 @@ export function LeaveBookingView({
   }
 
   function handleExportMyCsv() {
-    const header = ['รหัสคำขอ', 'ประเภทการลา', 'ช่วงเวลา', 'วันเริ่มต้น', 'วันสิ้นสุด', 'วันที่เลือกทั้งหมด', 'จำนวนวัน', 'สถานะ', 'เหตุผล', 'ผู้ปฏิบัติงานแทน', 'ผู้พิจารณา'];
-    const rows = myRequests.map((r) => [
-      r.requestId,
-      LEAVE_TYPE_LABELS[r.leaveType],
-      DAY_PORTION_LABELS[r.dayPortion || 'full'],
-      r.startDate,
-      r.endDate,
-      resolveRequestDates(r).join(', '),
-      String(r.totalDays),
-      LEAVE_STATUS_LABELS[r.status],
-      r.reason,
-      r.substituteName || '-',
-      r.reviewedByName || '-',
-    ]);
+    const header = ['รหัสคำขอ', 'ประเภทการลา', 'รายละเอียดรายวัน', 'ช่วงเวลา', 'วันเริ่มต้น', 'วันสิ้นสุด', 'วันที่เลือกทั้งหมด', 'จำนวนวัน', 'สถานะ', 'เหตุผล', 'ผู้ปฏิบัติงานแทน', 'ผู้พิจารณา'];
+    const rows = myRequests.map((r) => {
+      const entries = resolveDayEntries(r);
+      const perDayText =
+        hasMixedLeaveTypes(r) || hasMixedDayReasons(r)
+          ? entries
+              .map(
+                (d) =>
+                  `${d.date} [${LEAVE_TYPE_SHORT_CODES[d.leaveType].code}] ${d.reason}`
+              )
+              .join(' | ')
+          : '-';
+      return [
+        r.requestId,
+        formatRequestLeaveTypeSummary(r),
+        perDayText,
+        DAY_PORTION_LABELS[r.dayPortion || 'full'],
+        r.startDate,
+        r.endDate,
+        resolveRequestDates(r).join(', '),
+        String(r.totalDays),
+        LEAVE_STATUS_LABELS[r.status],
+        r.reason,
+        r.substituteName || '-',
+        r.reviewedByName || '-',
+      ];
+    });
     const csvContent =
       '\uFEFF' +
       [header, ...rows]
@@ -1775,14 +1862,16 @@ export function LeaveBookingView({
                       </p>
                     ) : (
                       <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
-                        {effectiveSelectedDates.map((iso) => {
+                        {resolvedDayEntries.map((entry) => {
+                          const iso = entry.date;
                           const isDayFull = (dailyCountMap.get(iso) || 0) >= DAILY_LEAVE_HARD_CAP;
                           const isDayDeadlineBlocked = !evaluateBookingDeadline(
                             iso,
-                            leaveType,
+                            entry.leaveType,
                             bookingDeadlines,
                             new Date()
                           ).allowed;
+                          const codeMeta = LEAVE_TYPE_SHORT_CODES[entry.leaveType];
                           const hasWarning = isDayFull || isDayDeadlineBlocked;
                           return (
                             <span
@@ -1792,7 +1881,7 @@ export function LeaveBookingView({
                                   ? `${iso}: โควต้าเต็ม 3/3`
                                   : isDayDeadlineBlocked
                                   ? `${iso}: เกินกำหนดเวลาของเดือนนี้`
-                                  : iso
+                                  : `${iso}: ${LEAVE_TYPE_LABELS[entry.leaveType]}`
                               }
                               className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border ${
                                 hasWarning
@@ -1800,6 +1889,11 @@ export function LeaveBookingView({
                                   : 'bg-white border-violet-200 text-violet-950'
                               }`}
                             >
+                              <span
+                                className={`inline-flex items-center justify-center px-1 py-0.2 rounded text-[9px] font-bold border ${codeMeta.badgeClass}`}
+                              >
+                                {codeMeta.code}
+                              </span>
                               <span className="font-mono-nums">{formatThaiShortDate(iso)}</span>
                               <button
                                 type="button"
@@ -1901,6 +1995,124 @@ export function LeaveBookingView({
               )}
             </AnimatePresence>
 
+            {/* Per-Day Leave Type & Reason Customizer */}
+            {resolvedDayEntries.length > 0 && (
+              <div className="border border-violet-200/80 rounded-2xl p-3.5 bg-violet-50/35 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">
+                      กำหนดประเภทและวัตถุประสงค์แยกตามวัน ({resolvedDayEntries.length} วัน)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      ปรับรหัสประเภทการลาและเหตุผลเฉพาะวันได้ตามต้องการ (เช่น วันแรกขอหยุด F, วันถัดไปลาพักผ่อน V)
+                    </p>
+                  </div>
+                  {hasPerDayCustomization && (
+                    <button
+                      type="button"
+                      onClick={() => setDayOverrides({})}
+                      className="text-[11px] font-semibold text-violet-900 hover:underline cursor-pointer shrink-0"
+                    >
+                      ใช้ประเภท &amp; เหตุผลหลักกับทุกวัน
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                  {resolvedDayEntries.map((entry) => {
+                    const codeMeta = LEAVE_TYPE_SHORT_CODES[entry.leaveType];
+                    const ov = dayOverrides[entry.date];
+                    const isCustom =
+                      ov?.leaveType !== undefined || ov?.reason !== undefined;
+                    const isDayFull =
+                      (dailyCountMap.get(entry.date) || 0) >= DAILY_LEAVE_HARD_CAP;
+                    const dayDeadline = evaluateBookingDeadline(
+                      entry.date,
+                      entry.leaveType,
+                      bookingDeadlines,
+                      new Date()
+                    );
+                    return (
+                      <div
+                        key={entry.date}
+                        className={`rounded-xl border p-2.5 space-y-2 ${
+                          isDayFull || !dayDeadline.allowed
+                            ? 'bg-red-50/75 border-red-300'
+                            : isCustom
+                            ? 'bg-white border-violet-300'
+                            : 'bg-white/90 border-slate-200'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`inline-flex items-center justify-center min-w-[22px] px-1.5 py-0.5 rounded border text-[10px] font-bold ${codeMeta.badgeClass}`}
+                            >
+                              {codeMeta.code}
+                            </span>
+                            <span className="text-xs font-bold text-slate-900 font-mono-nums">
+                              {formatThaiShortDate(entry.date)}
+                            </span>
+                            {holidayMap.get(entry.date) && (
+                              <span className="text-[10px] text-rose-700 font-medium">
+                                · {holidayMap.get(entry.date)}
+                              </span>
+                            )}
+                            {!dayDeadline.allowed && (
+                              <span className="text-[10px] text-red-700 font-semibold">
+                                · เกินกำหนดปิดรับ
+                              </span>
+                            )}
+                          </div>
+                          <select
+                            value={entry.leaveType}
+                            onChange={(e) => {
+                              const nextLt = e.target.value as LeaveType;
+                              setDayOverrides((prev) => ({
+                                ...prev,
+                                [entry.date]: {
+                                  ...prev[entry.date],
+                                  leaveType: nextLt,
+                                },
+                              }));
+                            }}
+                            className="min-h-[34px] px-2.5 py-1 border border-slate-200 rounded-lg text-xs bg-white text-slate-800 focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                          >
+                            {(Object.keys(LEAVE_TYPE_LABELS) as LeaveType[]).map((lt) => (
+                              <option key={lt} value={lt}>
+                                {LEAVE_TYPE_LABELS[lt]}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <input
+                          type="text"
+                          maxLength={SCHEMA_LIMITS.DAY_REASON_MAX}
+                          value={ov?.reason !== undefined ? ov.reason : ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDayOverrides((prev) => ({
+                              ...prev,
+                              [entry.date]: {
+                                ...prev[entry.date],
+                                reason: val,
+                              },
+                            }));
+                          }}
+                          placeholder={
+                            reason.trim()
+                              ? `วัตถุประสงค์เฉพาะวันนี้ (เว้นว่าง = "${reason.trim().slice(0, 40)}")`
+                              : 'ระบุวัตถุประสงค์/เหตุผลสำหรับวันนี้ (หรือกรอกเหตุผลหลักด้านล่าง)'
+                          }
+                          className="w-full min-h-[34px] px-2.5 py-1 border border-slate-200 rounded-lg text-xs bg-slate-50/70 focus:bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Working Days & Holiday Breakdown Card */}
             <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1908,7 +2120,7 @@ export function LeaveBookingView({
                   <p className="text-xs text-slate-500">
                     {isScheduleRequest
                       ? 'จำนวนวันขอหยุด / ขอเข้าเวร (นับทุกวันรวมเสาร์-อาทิตย์และนักขัตฤกษ์)'
-                      : 'จำนวนวันลาสุทธิ (หักวันหยุดแล้ว)'}
+                      : 'จำนวนวันลาสุทธิ (คำนวณตามประเภทแต่ละวัน)'}
                   </p>
                   <p className="text-lg font-bold text-slate-900 font-mono-nums">
                     {computedDays} {isScheduleRequest ? 'วัน' : 'วันทำการ'}
@@ -1918,6 +2130,23 @@ export function LeaveBookingView({
                       </span>
                     )}
                   </p>
+                  {hasMixedSelectedTypes && (
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                      {(Object.keys(daysBreakdown.byType) as LeaveType[]).map((lt) => {
+                        const cnt = daysBreakdown.byType[lt] || 0;
+                        if (cnt <= 0) return null;
+                        const cm = LEAVE_TYPE_SHORT_CODES[lt];
+                        return (
+                          <span
+                            key={lt}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold ${cm.badgeClass}`}
+                          >
+                            {cm.code} {cm.shortLabel}: {cnt} วัน
+                          </span>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
                 {!isScheduleRequest && (
                   <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer min-h-[36px]">
@@ -1938,9 +2167,9 @@ export function LeaveBookingView({
                   <p className="text-[11px] text-slate-600 border-t border-slate-200/80 pt-2">
                     รวมทั้งหมด {daysBreakdown.calendarDays} วันปฏิทิน
                     {daysBreakdown.weekendDays > 0 &&
-                      ` · หักวันหยุดสุดสัปดาห์ ${daysBreakdown.weekendDays} วัน`}
+                      ` · พบวันหยุดสุดสัปดาห์ ${daysBreakdown.weekendDays} วัน`}
                     {daysBreakdown.matchedHolidays.length > 0 &&
-                      ` · หักวันหยุดราชการ ${daysBreakdown.matchedHolidays.length} วัน (${daysBreakdown.matchedHolidays
+                      ` · วันหยุดราชการ ${daysBreakdown.matchedHolidays.length} วัน (${daysBreakdown.matchedHolidays
                         .map((h) => h.name)
                         .join(', ')})`}
                   </p>
@@ -2223,8 +2452,7 @@ export function LeaveBookingView({
                 >
                   <Info className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    จำนวนวันที่ขอ ({computedDays} วัน) เกินยอดวันลาคงเหลือปัจจุบัน ({selectedQuotaRemaining}{' '}
-                    วัน) หัวหน้างานจะพิจารณาเป็นกรณีพิเศษ
+                    {exceededQuotaMessages.join(' · ')} — หัวหน้างานจะพิจารณาเป็นกรณีพิเศษ
                   </span>
                 </motion.div>
               )}
@@ -2232,15 +2460,15 @@ export function LeaveBookingView({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                3. เหตุผลการลา
+                3. เหตุผล / วัตถุประสงค์หลัก (ใช้เป็นค่าเริ่มต้นสำหรับทุกวันที่ไม่ได้ระบุแยก)
               </label>
               <textarea
                 rows={3}
-                required
+                required={resolvedDayEntries.some((d) => !d.reason.trim())}
                 maxLength={SCHEMA_LIMITS.REASON_MAX}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="ระบุเหตุผลสั้นๆ เพื่อประกอบการพิจารณาของหัวหน้างาน"
+                placeholder="ระบุเหตุผลสั้นๆ เพื่อประกอบการพิจารณาของหัวหน้างาน (หรือกำหนดแยกตามวันด้านบน)"
                 className="w-full px-3.5 py-2.5 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
               />
             </div>
@@ -2479,13 +2707,18 @@ export function LeaveBookingView({
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                        <span
-                          className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md border text-[11px] font-bold ${LEAVE_TYPE_SHORT_CODES[req.leaveType].badgeClass}`}
-                        >
-                          {LEAVE_TYPE_SHORT_CODES[req.leaveType].code}
-                        </span>
+                        <div className="inline-flex items-center gap-1">
+                          {getRequestUniqueLeaveTypes(req).map((lt) => (
+                            <span
+                              key={lt}
+                              className={`inline-flex items-center justify-center px-2 py-0.5 rounded-md border text-[11px] font-bold ${LEAVE_TYPE_SHORT_CODES[lt].badgeClass}`}
+                            >
+                              {LEAVE_TYPE_SHORT_CODES[lt].code}
+                            </span>
+                          ))}
+                        </div>
                         <span className="font-semibold text-slate-900 text-sm">
-                          {LEAVE_TYPE_LABELS[req.leaveType]}
+                          {formatRequestLeaveTypeSummary(req)}
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-nums text-slate-700">
@@ -2504,6 +2737,35 @@ export function LeaveBookingView({
                     </div>
 
                     <p className="text-sm text-slate-700">{req.reason}</p>
+
+                    {(hasMixedLeaveTypes(req) || hasMixedDayReasons(req)) && (
+                      <div className="bg-violet-50/55 border border-violet-100 rounded-xl px-3 py-2 space-y-1">
+                        <p className="text-[11px] font-semibold text-violet-950">รายละเอียดแยกตามวัน</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {resolveDayEntries(req).map((entry) => {
+                            const cm = LEAVE_TYPE_SHORT_CODES[entry.leaveType];
+                            return (
+                              <div
+                                key={entry.date}
+                                className="flex items-start gap-1.5 text-[11px] bg-white/90 border border-violet-100 rounded-lg px-2 py-1"
+                              >
+                                <span
+                                  className={`inline-flex items-center justify-center px-1.5 py-0.2 rounded border text-[10px] font-bold shrink-0 mt-0.5 ${cm.badgeClass}`}
+                                >
+                                  {cm.code}
+                                </span>
+                                <div className="min-w-0">
+                                  <span className="font-mono-nums font-semibold text-slate-900">
+                                    {formatThaiShortDate(entry.date)}
+                                  </span>
+                                  <span className="text-slate-600 ml-1.5 break-words">{entry.reason}</span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
 
                     {/* 3-Step Animated Approval Progress Stepper */}
                     <div className="bg-slate-50/80 border border-slate-200/70 rounded-xl px-3.5 py-2.5 space-y-2">
@@ -2886,6 +3148,7 @@ export function LeaveBookingView({
           <OfficialLeavePrintModal
             request={printingRequest}
             applicantProfile={profile}
+            customHolidays={customHolidays}
             onClose={() => setPrintingRequest(null)}
           />
         )}

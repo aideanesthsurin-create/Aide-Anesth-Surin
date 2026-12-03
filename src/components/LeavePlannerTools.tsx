@@ -8,7 +8,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AnimatedNumber } from './AnimatedNumber';
-import { DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
+import { computeQuotaUsageByType, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import {
   DAILY_LEAVE_HARD_CAP,
   LEAVE_TYPE_LABELS,
@@ -101,8 +101,12 @@ export function LeavePlannerTools({
       ordination: 0,
     };
 
+    const allHolidays = [...DEFAULT_THAI_HOLIDAYS, ...customHolidays];
     approved.forEach((req) => {
-      byType[req.leaveType] = (byType[req.leaveType] || 0) + req.totalDays;
+      const usage = computeQuotaUsageByType(req, allHolidays);
+      (Object.entries(usage) as Array<[LeaveType, number]>).forEach(([lt, days]) => {
+        byType[lt] = (byType[lt] || 0) + (days || 0);
+      });
       const dates = resolveRequestDates(req, 90);
       const totalSelected = Math.max(1, dates.length);
       const yearPrefix = `${currentYear}-`;
@@ -135,7 +139,7 @@ export function LeavePlannerTools({
       remAnnual,
       totalAnnualAllowance,
     };
-  }, [myRequests, currentYear, profile]);
+  }, [myRequests, currentYear, profile, customHolidays]);
 
   const bridgeSuggestions = useMemo(() => {
     const holidayMap = new Map<string, string>();

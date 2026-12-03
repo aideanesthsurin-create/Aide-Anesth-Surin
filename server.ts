@@ -167,12 +167,15 @@ function sanitizeSingleLine(value: unknown, maxLen: number): string {
 }
 
 const LEAVE_TYPE_TH: Record<string, string> = {
-  annual: 'ลาพักผ่อนประจำปี',
-  sick: 'ลาป่วย',
-  personal: 'ลากิจส่วนตัว',
-  maternity: 'ลาคลอดบุตร',
-  training: 'ลาไปศึกษา ฝึกอบรม ดูงาน',
-  ordination: 'ลาอุปสมบท / ประกอบพิธีฮัจญ์',
+  off_day: 'F = หยุด (ขอหยุดประจำเดือน)',
+  annual: 'V = ลาพักผ่อนประจำปี',
+  personal: 'B = ลากิจส่วนตัว',
+  single_morning: 'N = เวรเช้าเดียว (08.00–16.00 น.)',
+  night_shift: 'ด = เวรเวลา (00.00–08.00 น.)',
+  sick: 'ป = ลาป่วย',
+  maternity: 'ค = ลาคลอดบุตร',
+  training: 'อ = ลาไปศึกษา ฝึกอบรม ดูงาน',
+  ordination: 'บ = ลาอุปสมบท / ประกอบพิธีฮัจญ์',
 };
 
 const DEPT_GROUP_TH: Record<string, string> = {
@@ -588,6 +591,7 @@ async function startServer() {
     const recipientEmail = sanitizeSingleLine(body.recipientEmail, 160);
     const recipientLineUserId = sanitizeSingleLine(body.recipientLineUserId, 128);
     const leaveType = sanitizeSingleLine(body.leaveType, 40);
+    const leaveTypeLabelOverride = sanitizeSingleLine(body.leaveTypeLabelOverride, 200);
     const startDate = sanitizeSingleLine(body.startDate, 20);
     const endDate = sanitizeSingleLine(body.endDate, 20);
     const totalDays = Number(body.totalDays);
@@ -601,7 +605,7 @@ async function startServer() {
       return;
     }
 
-    const leaveTypeLabel = LEAVE_TYPE_TH[leaveType] || 'ลาราชการ';
+    const leaveTypeLabel = leaveTypeLabelOverride || LEAVE_TYPE_TH[leaveType] || 'ลาราชการ';
     const statusLabel = STATUS_TH[status] || status;
 
     let emailResult = { sent: false, detail: 'ผู้ขอไม่ได้เปิดรับแจ้งเตือนอีเมล' };
@@ -775,6 +779,7 @@ async function startServer() {
       const applicantUid = sanitizeSingleLine(item.applicantUid, 64);
       const applicantName = sanitizeSingleLine(item.applicantName, 120) || 'เจ้าหน้าที่';
       const leaveType = sanitizeSingleLine(item.leaveType, 40);
+      const leaveTypeLabelOverride = sanitizeSingleLine(item.leaveTypeLabelOverride, 200);
       const startDate = sanitizeSingleLine(item.startDate, 20) || targetDate;
       const endDate = sanitizeSingleLine(item.endDate, 20) || targetDate;
       const totalDays = Math.max(0.5, Math.min(180, Number(item.totalDays) || 1));
@@ -785,7 +790,7 @@ async function startServer() {
       const notifyEmail = Boolean(item.notifyEmail);
       const notifyLine = Boolean(item.notifyLine);
 
-      const leaveTypeLabel = LEAVE_TYPE_TH[leaveType] || 'ลาราชการ';
+      const leaveTypeLabel = leaveTypeLabelOverride || LEAVE_TYPE_TH[leaveType] || 'ลาราชการ';
       const portionText =
         dayPortion === 'morning'
           ? ' (ครึ่งวันเช้า)'

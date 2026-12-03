@@ -33,7 +33,10 @@ import { AnimatedNumber } from './AnimatedNumber';
 import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { ResilientImage } from './ResilientImage';
-import { calculateWorkingDaysForDates, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
+import {
+  calculateMixedDaysForEntries,
+  DEFAULT_THAI_HOLIDAYS,
+} from '../data/thaiHolidays';
 import {
   adminCreateLeaveRequest,
   adminCreateStaffMember,
@@ -73,10 +76,14 @@ import {
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
   formatRequestDateSummary,
+  formatRequestLeaveTypeSummary,
   formatThaiMonthYear,
   formatThaiShortDate,
   getAnnualCarryOverCap,
   getMonthDeadlineStatus,
+  getRequestUniqueLeaveTypes,
+  hasMixedDayReasons,
+  hasMixedLeaveTypes,
   isNonConsecutiveDates,
   ITA_CATEGORY_LABELS,
   ITA_STATUS_LABELS,
@@ -86,6 +93,8 @@ import {
   MAX_ALBUM_GALLERY_PHOTOS,
   MAX_MULTI_BOOKING_DATES,
   normalizeSelectedDates,
+  resolveDayEntries,
+  resolveDayLeaveType,
   resolveRequestDates,
   ROLE_LABELS,
   SCHEMA_LIMITS,
@@ -108,6 +117,7 @@ import {
   type HolidayItem,
   type ItaFeedbackItem,
   type ItaFeedbackStatus,
+  type LeaveDayDetail,
   type LeaveRequest,
   type LeaveStatus,
   type LeaveType,
@@ -257,6 +267,7 @@ export function AdminBackofficeView({
     totalDays: 1,
     dayPortion: 'full' as DayPortion,
     reason: '',
+    dayOverrides: {} as Record<string, { leaveType?: LeaveType; reason?: string }>,
     substituteName: '',
     contactDuringLeave: '',
     status: 'approved' as LeaveStatus,
@@ -275,6 +286,7 @@ export function AdminBackofficeView({
     totalDays: 1,
     dayPortion: 'full' as DayPortion,
     reason: '',
+    dayOverrides: {} as Record<string, { leaveType?: LeaveType; reason?: string }>,
     substituteName: '',
     status: 'pending' as LeaveStatus,
     supervisorNote: '',
@@ -426,6 +438,7 @@ export function AdminBackofficeView({
       return (
         r.applicantName.toLowerCase().includes(q) ||
         r.reason.toLowerCase().includes(q) ||
+        (r.dayDetails || []).some((d) => d.reason.toLowerCase().includes(q)) ||
         r.startDate.includes(q) ||
         resolveRequestDates(r, 90).some((d) => d.includes(q)) ||
         r.requestId.toLowerCase().includes(q)
@@ -617,6 +630,13 @@ export function AdminBackofficeView({
     return enumerateDateSpan(newReqForm.startDate, newReqForm.endDate, 90);
   }, [newReqForm.dateMode, newReqForm.selectedDates, newReqForm.startDate, newReqForm.endDate]);
 
+  const editReqResolvedDates = useMemo(() => {
+    if (editReqForm.dateMode === 'multi') {
+      return normalizeSelectedDates(editReqForm.selectedDates, MAX_MULTI_BOOKING_DATES);
+    }
+    return enumerateDateSpan(editReqForm.startDate, editReqForm.endDate, 90);
+  }, [editReqForm.dateMode, editReqForm.selectedDates, editReqForm.startDate, editReqForm.endDate]);
+
   const newReqBlockedDates = useMemo(() => {
     if (newReqForm.status !== 'pending' && newReqForm.status !== 'approved') return [];
     return newReqResolvedDates.filter(
@@ -624,13 +644,42 @@ export function AdminBackofficeView({
     );
   }, [newReqResolvedDates, newReqForm.status, dailyCountMap]);
 
-  function computeAdminFormDays(dates: string[], lt: LeaveType, portion: DayPortion): number {
+  function computeAdminFormDays(
+    dates: string[],
+    defaultLt: LeaveType,
+    portion: DayPortion,
+    overrides: Record<string, { leaveType?: LeaveType; reason?: string }> = {}
+  ): number {
     if (dates.length === 0) return 0;
     if (dates.length === 1 && portion !== 'full') return 0.5;
-    const isSched = LEAVE_TYPE_SHORT_CODES[lt]?.isScheduleRequest ?? false;
-    const bd = calculateWorkingDaysForDates(dates, mergedHolidays, isSched);
-    const raw = isSched ? bd.calendarDays : bd.workingDays;
-    return Math.max(0.5, raw || dates.length);
+    const entries = dates.map((d) => ({
+      date: d,
+      leaveType: overrides[d]?.leaveType || defaultLt,
+    }));
+    const bd = calculateMixedDaysForEntries(entries, mergedHolidays, false, portion);
+    return Math.max(0.5, bd.workingDays || dates.length);
+  }
+
+  function buildAdminDayDetails(
+    dates: string[],
+    defaultLt: LeaveType,
+    defaultReason: string,
+    overrides: Record<string, { leaveType?: LeaveType; reason?: string }>
+  ): LeaveDayDetail[] | undefined {
+    const entries: LeaveDayDetail[] = dates.map((d) => {
+      const ov = overrides[d];
+      const lt = ov?.leaveType || defaultLt;
+      const rsn =
+        ov?.reason !== undefined && ov.reason.trim()
+          ? ov.reason.trim()
+          : defaultReason.trim() || LEAVE_TYPE_SHORT_CODES[lt]?.shortLabel || 'ลาราชการ';
+      return { date: d, leaveType: lt, reason: rsn };
+    });
+    const hasCustom = Object.values(overrides).some(
+      (ov) => ov.leaveType !== undefined || (ov.reason !== undefined && ov.reason.trim().length > 0)
+    );
+    const hasMixed = new Set(entries.map((e) => e.leaveType)).size > 1;
+    return hasCustom || hasMixed ? entries : undefined;
   }
 
   async function handleCreateRequestSubmit(e: React.FormEvent) {
@@ -644,19 +693,30 @@ export function AdminBackofficeView({
       setFeedback({ type: 'err', text: 'กรุณาเลือกวันที่อย่างน้อย 1 วัน' });
       return;
     }
+    const dayDetails = buildAdminDayDetails(
+      newReqResolvedDates,
+      newReqForm.leaveType,
+      newReqForm.reason || 'ลาราชการ (บันทึกโดยแอดมิน)',
+      newReqForm.dayOverrides
+    );
+    const primaryType = dayDetails?.[0]?.leaveType || newReqForm.leaveType;
     setCreatingReq(true);
     setFeedback(null);
     try {
       await adminCreateLeaveRequest({
         applicant,
         adminUser: currentUser,
-        leaveType: newReqForm.leaveType,
+        leaveType: primaryType,
         startDate: newReqResolvedDates[0],
         endDate: newReqResolvedDates[newReqResolvedDates.length - 1],
         selectedDates: newReqResolvedDates,
+        dayDetails,
         totalDays: newReqForm.totalDays,
         dayPortion: newReqResolvedDates.length === 1 ? newReqForm.dayPortion : 'full',
-        reason: newReqForm.reason || 'ลาราชการ (บันทึกโดยแอดมิน)',
+        reason:
+          newReqForm.reason.trim() ||
+          dayDetails?.map((d) => `${formatThaiShortDate(d.date)}: ${d.reason}`).join(' | ') ||
+          'ลาราชการ (บันทึกโดยแอดมิน)',
         substituteName: newReqForm.substituteName,
         contactDuringLeave: newReqForm.contactDuringLeave,
         status: newReqForm.status,
@@ -666,6 +726,7 @@ export function AdminBackofficeView({
         type: 'ok',
         text: `สร้างรายการวันลาให้ "${applicant.displayName}" เรียบร้อยแล้ว`,
       });
+      setNewReqForm((prev) => ({ ...prev, reason: '', dayOverrides: {} }));
       setShowCreateRequest(false);
     } catch (err) {
       setFeedback({
@@ -680,6 +741,15 @@ export function AdminBackofficeView({
   function openEditRequest(req: LeaveRequest) {
     const resolved = resolveRequestDates(req, 90);
     const nonConsec = isNonConsecutiveDates(resolved);
+    const initialOverrides: Record<string, { leaveType?: LeaveType; reason?: string }> = {};
+    if (Array.isArray(req.dayDetails)) {
+      req.dayDetails.forEach((d) => {
+        initialOverrides[d.date] = {
+          leaveType: d.leaveType,
+          reason: d.reason,
+        };
+      });
+    }
     setEditingRequest(req);
     setEditReqForm({
       leaveType: req.leaveType,
@@ -691,6 +761,7 @@ export function AdminBackofficeView({
       totalDays: req.totalDays,
       dayPortion: req.dayPortion || 'full',
       reason: req.reason,
+      dayOverrides: initialOverrides,
       substituteName: req.substituteName || '',
       status: req.status,
       supervisorNote: req.supervisorNote || '',
@@ -700,14 +771,18 @@ export function AdminBackofficeView({
   async function handleUpdateRequestSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!editingRequest) return;
-    const resolvedDates =
-      editReqForm.dateMode === 'multi'
-        ? normalizeSelectedDates(editReqForm.selectedDates, MAX_MULTI_BOOKING_DATES)
-        : enumerateDateSpan(editReqForm.startDate, editReqForm.endDate, 90);
+    const resolvedDates = editReqResolvedDates;
     if (resolvedDates.length === 0) {
       setFeedback({ type: 'err', text: 'กรุณาเลือกวันที่อย่างน้อย 1 วัน' });
       return;
     }
+    const dayDetails = buildAdminDayDetails(
+      resolvedDates,
+      editReqForm.leaveType,
+      editReqForm.reason || 'ลาราชการ',
+      editReqForm.dayOverrides
+    );
+    const primaryType = dayDetails?.[0]?.leaveType || editReqForm.leaveType;
     setSavingReqEdit(true);
     setFeedback(null);
     try {
@@ -715,13 +790,17 @@ export function AdminBackofficeView({
         existingRequest: editingRequest,
         adminUser: currentUser,
         updates: {
-          leaveType: editReqForm.leaveType,
+          leaveType: primaryType,
           startDate: resolvedDates[0],
           endDate: resolvedDates[resolvedDates.length - 1],
           selectedDates: resolvedDates,
+          dayDetails,
           totalDays: editReqForm.totalDays,
           dayPortion: resolvedDates.length === 1 ? editReqForm.dayPortion : 'full',
-          reason: editReqForm.reason,
+          reason:
+            editReqForm.reason.trim() ||
+            dayDetails?.map((d) => `${formatThaiShortDate(d.date)}: ${d.reason}`).join(' | ') ||
+            'ลาราชการ',
           substituteName: editReqForm.substituteName,
           status: editReqForm.status,
           supervisorNote: editReqForm.supervisorNote,
@@ -1685,13 +1764,32 @@ export function AdminBackofficeView({
                     </td>
                     <td className="py-3.5 px-3 text-xs text-slate-800">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span
-                          className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${LEAVE_TYPE_SHORT_CODES[req.leaveType].badgeClass}`}
-                        >
-                          {LEAVE_TYPE_SHORT_CODES[req.leaveType].code}
-                        </span>
-                        <span>{LEAVE_TYPE_LABELS[req.leaveType]}</span>
+                        {getRequestUniqueLeaveTypes(req).map((lt) => (
+                          <span
+                            key={lt}
+                            className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${LEAVE_TYPE_SHORT_CODES[lt].badgeClass}`}
+                          >
+                            {LEAVE_TYPE_SHORT_CODES[lt].code}
+                          </span>
+                        ))}
+                        <span>{formatRequestLeaveTypeSummary(req)}</span>
                       </div>
+                      {(hasMixedLeaveTypes(req) || hasMixedDayReasons(req)) && (
+                        <div className="mt-1 space-y-0.5">
+                          {resolveDayEntries(req)
+                            .slice(0, 3)
+                            .map((d) => (
+                              <p key={d.date} className="text-[10px] text-slate-500 truncate max-w-[240px]">
+                                {formatThaiShortDate(d.date)} [{LEAVE_TYPE_SHORT_CODES[d.leaveType].code}]: {d.reason}
+                              </p>
+                            ))}
+                          {resolveDayEntries(req).length > 3 && (
+                            <p className="text-[10px] text-violet-800 font-medium">
+                              +{resolveDayEntries(req).length - 3} วัน (กดแก้ไข/PDF เพื่อดูทั้งหมด)
+                            </p>
+                          )}
+                        </div>
+                      )}
                       {req.dayPortion && req.dayPortion !== 'full' && (
                         <span className="block text-[11px] text-violet-900 font-medium mt-0.5">
                           {DAY_PORTION_LABELS[req.dayPortion]}
@@ -2734,7 +2832,7 @@ export function AdminBackofficeView({
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-700 space-y-1">
                 {duePreLeaveRequests.map((r) => (
                   <p key={r.requestId}>
-                    • <strong>{r.applicantName}</strong> ({LEAVE_TYPE_LABELS[r.leaveType]}
+                    • <strong>{r.applicantName}</strong> ({LEAVE_TYPE_LABELS[resolveDayLeaveType(r, reminderTargetDate)]}
                     {r.substituteName ? ` · แทนโดย ${r.substituteName}` : ''})
                   </p>
                 ))}
@@ -3517,7 +3615,7 @@ export function AdminBackofficeView({
                         setNewReqForm((p) => ({
                           ...p,
                           leaveType: lt,
-                          totalDays: computeAdminFormDays(dates, lt, dates.length === 1 ? p.dayPortion : 'full'),
+                          totalDays: computeAdminFormDays(dates, lt, dates.length === 1 ? p.dayPortion : 'full', p.dayOverrides),
                         }));
                       }}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
@@ -3555,7 +3653,7 @@ export function AdminBackofficeView({
                               ...p,
                               dateMode: 'multi',
                               selectedDates: nextDates,
-                              totalDays: computeAdminFormDays(nextDates, p.leaveType, nextDates.length === 1 ? p.dayPortion : 'full'),
+                              totalDays: computeAdminFormDays(nextDates, p.leaveType, nextDates.length === 1 ? p.dayPortion : 'full', p.dayOverrides),
                             }));
                           }}
                           className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
@@ -3577,7 +3675,7 @@ export function AdminBackofficeView({
                               startDate: sd,
                               endDate: ed,
                               dayPortion: span.length === 1 ? p.dayPortion : 'full',
-                              totalDays: computeAdminFormDays(span, p.leaveType, span.length === 1 ? p.dayPortion : 'full'),
+                              totalDays: computeAdminFormDays(span, p.leaveType, span.length === 1 ? p.dayPortion : 'full', p.dayOverrides),
                             }));
                           }}
                           className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
@@ -3613,7 +3711,7 @@ export function AdminBackofficeView({
                                 startDate: nextDates[0] || p.startDate,
                                 endDate: nextDates[nextDates.length - 1] || p.endDate,
                                 dayPortion: nextPortion,
-                                totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion),
+                                totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion, p.dayOverrides),
                               }));
                             }}
                             className="min-h-[38px] px-3 py-1.5 bg-violet-900 text-white text-xs font-semibold rounded-lg hover:bg-violet-800 cursor-pointer shrink-0"
@@ -3637,7 +3735,7 @@ export function AdminBackofficeView({
                                     ...p,
                                     selectedDates: nextDates,
                                     dayPortion: nextPortion,
-                                    totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion),
+                                    totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion, p.dayOverrides),
                                   }));
                                 }}
                                 className="text-slate-400 hover:text-red-700 font-bold cursor-pointer"
@@ -3669,7 +3767,7 @@ export function AdminBackofficeView({
                                 startDate: sd,
                                 endDate: ed,
                                 dayPortion: nextPortion,
-                                totalDays: computeAdminFormDays(span, p.leaveType, nextPortion),
+                                totalDays: computeAdminFormDays(span, p.leaveType, nextPortion, p.dayOverrides),
                               }));
                             }}
                             className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums bg-white"
@@ -3690,7 +3788,7 @@ export function AdminBackofficeView({
                                 ...p,
                                 endDate: ed,
                                 dayPortion: nextPortion,
-                                totalDays: computeAdminFormDays(span, p.leaveType, nextPortion),
+                                totalDays: computeAdminFormDays(span, p.leaveType, nextPortion, p.dayOverrides),
                               }));
                             }}
                             className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums bg-white"
@@ -3699,6 +3797,95 @@ export function AdminBackofficeView({
                       </div>
                     )}
                   </div>
+
+                  {newReqResolvedDates.length > 0 && (
+                    <div className="sm:col-span-2 border border-violet-200/80 rounded-xl p-3 bg-violet-50/35 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-violet-950">
+                          กำหนดประเภทและวัตถุประสงค์แยกตามวัน ({newReqResolvedDates.length} วัน)
+                        </span>
+                        {Object.keys(newReqForm.dayOverrides).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNewReqForm((p) => ({
+                                ...p,
+                                dayOverrides: {},
+                                totalDays: computeAdminFormDays(newReqResolvedDates, p.leaveType, p.dayPortion, {}),
+                              }))
+                            }
+                            className="text-[11px] font-semibold text-violet-800 hover:underline cursor-pointer"
+                          >
+                            รีเซ็ตให้เหมือนค่าหลักทุกวัน
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                        {newReqResolvedDates.map((iso) => {
+                          const ov = newReqForm.dayOverrides[iso];
+                          const effLt = ov?.leaveType || newReqForm.leaveType;
+                          return (
+                            <div
+                              key={iso}
+                              className="bg-white border border-slate-200 rounded-lg p-2 space-y-1.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-900 font-mono-nums">
+                                  {formatThaiShortDate(iso)}
+                                </span>
+                                <select
+                                  value={effLt}
+                                  onChange={(e) => {
+                                    const nextLt = e.target.value as LeaveType;
+                                    setNewReqForm((p) => {
+                                      const nextOverrides = {
+                                        ...p.dayOverrides,
+                                        [iso]: { ...p.dayOverrides[iso], leaveType: nextLt },
+                                      };
+                                      return {
+                                        ...p,
+                                        dayOverrides: nextOverrides,
+                                        totalDays: computeAdminFormDays(
+                                          newReqResolvedDates,
+                                          p.leaveType,
+                                          newReqResolvedDates.length === 1 ? p.dayPortion : 'full',
+                                          nextOverrides
+                                        ),
+                                      };
+                                    });
+                                  }}
+                                  className="min-h-[32px] px-2 py-1 border border-slate-200 rounded-lg text-xs bg-white"
+                                >
+                                  {(Object.keys(LEAVE_TYPE_LABELS) as LeaveType[]).map((lt) => (
+                                    <option key={lt} value={lt}>
+                                      {LEAVE_TYPE_LABELS[lt]}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <input
+                                type="text"
+                                maxLength={SCHEMA_LIMITS.DAY_REASON_MAX}
+                                value={ov?.reason ?? ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setNewReqForm((p) => ({
+                                    ...p,
+                                    dayOverrides: {
+                                      ...p.dayOverrides,
+                                      [iso]: { ...p.dayOverrides[iso], reason: val },
+                                    },
+                                  }));
+                                }}
+                                placeholder="เหตุผลเฉพาะวันนี้ (เว้นว่างเพื่อใช้เหตุผลหลักด้านล่าง)"
+                                className="w-full min-h-[32px] px-2.5 py-1 border border-slate-200 rounded-lg text-xs bg-slate-50/70 focus:bg-white"
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {newReqResolvedDates.length === 1 && (
                     <div className="sm:col-span-2">
@@ -3753,10 +3940,12 @@ export function AdminBackofficeView({
                   </div>
                 )}
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">เหตุผลการลา</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">เหตุผลการลา (หลัก)</label>
                   <textarea
                     rows={2}
-                    required
+                    required={newReqResolvedDates.some(
+                      (d) => !(newReqForm.dayOverrides[d]?.reason || '').trim()
+                    )}
                     value={newReqForm.reason}
                     onChange={(e) => setNewReqForm((p) => ({ ...p, reason: e.target.value }))}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
@@ -3817,7 +4006,19 @@ export function AdminBackofficeView({
                     <label className="block text-xs font-medium text-slate-700 mb-1">ประเภทการลา</label>
                     <select
                       value={editReqForm.leaveType}
-                      onChange={(e) => setEditReqForm((p) => ({ ...p, leaveType: e.target.value as LeaveType }))}
+                      onChange={(e) => {
+                        const lt = e.target.value as LeaveType;
+                        setEditReqForm((p) => ({
+                          ...p,
+                          leaveType: lt,
+                          totalDays: computeAdminFormDays(
+                            editReqResolvedDates,
+                            lt,
+                            editReqResolvedDates.length === 1 ? p.dayPortion : 'full',
+                            p.dayOverrides
+                          ),
+                        }));
+                      }}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
                       {(Object.keys(LEAVE_TYPE_LABELS) as LeaveType[]).map((lt) => (
@@ -3855,7 +4056,7 @@ export function AdminBackofficeView({
                               ...p,
                               dateMode: 'multi',
                               selectedDates: nextDates,
-                              totalDays: computeAdminFormDays(nextDates, p.leaveType, nextDates.length === 1 ? p.dayPortion : 'full'),
+                              totalDays: computeAdminFormDays(nextDates, p.leaveType, nextDates.length === 1 ? p.dayPortion : 'full', p.dayOverrides),
                             }));
                           }}
                           className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
@@ -3877,7 +4078,7 @@ export function AdminBackofficeView({
                               startDate: sd,
                               endDate: ed,
                               dayPortion: span.length === 1 ? p.dayPortion : 'full',
-                              totalDays: computeAdminFormDays(span, p.leaveType, span.length === 1 ? p.dayPortion : 'full'),
+                              totalDays: computeAdminFormDays(span, p.leaveType, span.length === 1 ? p.dayPortion : 'full', p.dayOverrides),
                             }));
                           }}
                           className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
@@ -3913,7 +4114,7 @@ export function AdminBackofficeView({
                                 startDate: nextDates[0] || p.startDate,
                                 endDate: nextDates[nextDates.length - 1] || p.endDate,
                                 dayPortion: nextPortion,
-                                totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion),
+                                totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion, p.dayOverrides),
                               }));
                             }}
                             className="min-h-[38px] px-3 py-1.5 bg-violet-900 text-white text-xs font-semibold rounded-lg hover:bg-violet-800 cursor-pointer shrink-0"
@@ -3937,7 +4138,7 @@ export function AdminBackofficeView({
                                     ...p,
                                     selectedDates: nextDates,
                                     dayPortion: nextPortion,
-                                    totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion),
+                                    totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion, p.dayOverrides),
                                   }));
                                 }}
                                 className="text-slate-400 hover:text-red-700 font-bold cursor-pointer"
@@ -3967,7 +4168,7 @@ export function AdminBackofficeView({
                                   startDate: sd,
                                   endDate: ed,
                                   dayPortion: nextPortion,
-                                  totalDays: nextPortion === 'full' ? p.totalDays : 0.5,
+                                  totalDays: computeAdminFormDays(span, p.leaveType, nextPortion, p.dayOverrides),
                                 };
                               });
                             }}
@@ -3990,7 +4191,7 @@ export function AdminBackofficeView({
                                   ...p,
                                   endDate: ed,
                                   dayPortion: nextPortion,
-                                  totalDays: nextPortion === 'full' ? p.totalDays : 0.5,
+                                  totalDays: computeAdminFormDays(span, p.leaveType, nextPortion, p.dayOverrides),
                                 };
                               });
                             }}
@@ -4000,6 +4201,95 @@ export function AdminBackofficeView({
                       </div>
                     )}
                   </div>
+
+                  {editReqResolvedDates.length > 0 && (
+                    <div className="sm:col-span-2 border border-violet-200/80 rounded-xl p-3 bg-violet-50/35 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-violet-950">
+                          กำหนดประเภทและวัตถุประสงค์แยกตามวัน ({editReqResolvedDates.length} วัน)
+                        </span>
+                        {Object.keys(editReqForm.dayOverrides).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEditReqForm((p) => ({
+                                ...p,
+                                dayOverrides: {},
+                                totalDays: computeAdminFormDays(editReqResolvedDates, p.leaveType, p.dayPortion, {}),
+                              }))
+                            }
+                            className="text-[11px] font-semibold text-violet-800 hover:underline cursor-pointer"
+                          >
+                            รีเซ็ตให้เหมือนค่าหลักทุกวัน
+                          </button>
+                        )}
+                      </div>
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                        {editReqResolvedDates.map((iso) => {
+                          const ov = editReqForm.dayOverrides[iso];
+                          const effLt = ov?.leaveType || editReqForm.leaveType;
+                          return (
+                            <div
+                              key={iso}
+                              className="bg-white border border-slate-200 rounded-lg p-2 space-y-1.5"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-bold text-slate-900 font-mono-nums">
+                                  {formatThaiShortDate(iso)}
+                                </span>
+                                <select
+                                  value={effLt}
+                                  onChange={(e) => {
+                                    const nextLt = e.target.value as LeaveType;
+                                    setEditReqForm((p) => {
+                                      const nextOverrides = {
+                                        ...p.dayOverrides,
+                                        [iso]: { ...p.dayOverrides[iso], leaveType: nextLt },
+                                      };
+                                      return {
+                                        ...p,
+                                        dayOverrides: nextOverrides,
+                                        totalDays: computeAdminFormDays(
+                                          editReqResolvedDates,
+                                          p.leaveType,
+                                          editReqResolvedDates.length === 1 ? p.dayPortion : 'full',
+                                          nextOverrides
+                                        ),
+                                      };
+                                    });
+                                  }}
+                                  className="min-h-[32px] px-2 py-1 border border-slate-200 rounded-lg text-xs bg-white"
+                                >
+                                  {(Object.keys(LEAVE_TYPE_LABELS) as LeaveType[]).map((lt) => (
+                                    <option key={lt} value={lt}>
+                                      {LEAVE_TYPE_LABELS[lt]}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                              <input
+                                type="text"
+                                maxLength={SCHEMA_LIMITS.DAY_REASON_MAX}
+                                value={ov?.reason ?? ''}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setEditReqForm((p) => ({
+                                    ...p,
+                                    dayOverrides: {
+                                      ...p.dayOverrides,
+                                      [iso]: { ...p.dayOverrides[iso], reason: val },
+                                    },
+                                  }));
+                                }}
+                                placeholder="เหตุผลเฉพาะวันนี้ (เว้นว่างเพื่อใช้เหตุผลหลักด้านล่าง)"
+                                className="w-full min-h-[32px] px-2.5 py-1 border border-slate-200 rounded-lg text-xs bg-slate-50/70 focus:bg-white"
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {((editReqForm.dateMode === 'multi' && editReqForm.selectedDates.length === 1) ||
                     (editReqForm.dateMode === 'range' && editReqForm.startDate === editReqForm.endDate)) && (
@@ -4050,10 +4340,12 @@ export function AdminBackofficeView({
                   </div>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">เหตุผลการลา</label>
+                  <label className="block text-xs font-medium text-slate-700 mb-1">เหตุผลการลา (หลัก)</label>
                   <textarea
                     rows={2}
-                    required
+                    required={editReqResolvedDates.some(
+                      (d) => !(editReqForm.dayOverrides[d]?.reason || '').trim()
+                    )}
                     value={editReqForm.reason}
                     onChange={(e) => setEditReqForm((p) => ({ ...p, reason: e.target.value }))}
                     className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm"
@@ -4501,6 +4793,7 @@ export function AdminBackofficeView({
             applicantProfile={
               allUsers.find((u) => u.uid === printingRequest.applicantUid) || null
             }
+            customHolidays={customHolidays}
             onClose={() => setPrintingRequest(null)}
           />
         )}
