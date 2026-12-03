@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import http from 'http';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -364,6 +365,7 @@ function detectFileSignature(
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
 
   app.get('/api/health', (_req, res) => {
     const emailConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
@@ -932,7 +934,12 @@ async function startServer() {
 
   if (!IS_PROD) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -944,7 +951,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Surin Anesthesiology Portal listening on http://0.0.0.0:${PORT}`);
   });
 }
