@@ -13,6 +13,7 @@ import {
   DAILY_LEAVE_HARD_CAP,
   DEPARTMENT_GROUP_LABELS,
   LEAVE_TYPE_LABELS,
+  resolveRequestDates,
   type DailyLeaveCount,
   type DepartmentGroup,
   type HolidayItem,
@@ -72,7 +73,9 @@ export function ExecutiveAnalyticsTab({
 
   const metrics = useMemo(() => {
     const yearPrefix = `${selectedYear}-`;
-    const yearReqs = allRequests.filter((r) => r.startDate.startsWith(yearPrefix));
+    const yearReqs = allRequests.filter((r) =>
+      resolveRequestDates(r, 90).some((d) => d.startsWith(yearPrefix))
+    );
     const approved = yearReqs.filter((r) => r.status === 'approved');
     const pending = yearReqs.filter((r) => r.status === 'pending');
     const rejected = yearReqs.filter((r) => r.status === 'rejected');
@@ -95,15 +98,27 @@ export function ExecutiveAnalyticsTab({
     const monthlyRequestCount = Array.from({ length: 12 }, () => 0);
 
     yearReqs.forEach((req) => {
-      const m = Number(req.startDate.slice(5, 7)) - 1;
-      if (m < 0 || m > 11) return;
-      if (req.status === 'approved') {
-        monthlyApprovedDays[m] += req.totalDays || 0;
-        monthlyRequestCount[m] += 1;
-      } else if (req.status === 'pending') {
-        monthlyPendingDays[m] += req.totalDays || 0;
-        monthlyRequestCount[m] += 1;
-      }
+      if (req.status !== 'approved' && req.status !== 'pending') return;
+      const dates = resolveRequestDates(req, 90);
+      const totalSelected = Math.max(1, dates.length);
+      const monthCounts = new Map<number, number>();
+      dates.forEach((iso) => {
+        if (!iso.startsWith(yearPrefix)) return;
+        const m = Number(iso.slice(5, 7)) - 1;
+        if (m >= 0 && m <= 11) {
+          monthCounts.set(m, (monthCounts.get(m) || 0) + 1);
+        }
+      });
+      monthCounts.forEach((cnt, m) => {
+        const share = Math.round((((req.totalDays || 0) * cnt) / totalSelected) * 10) / 10;
+        if (req.status === 'approved') {
+          monthlyApprovedDays[m] += share;
+          monthlyRequestCount[m] += 1;
+        } else {
+          monthlyPendingDays[m] += share;
+          monthlyRequestCount[m] += 1;
+        }
+      });
     });
 
     const maxMonthly = Math.max(

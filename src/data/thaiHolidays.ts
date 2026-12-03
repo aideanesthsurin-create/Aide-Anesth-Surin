@@ -55,6 +55,48 @@ export interface WorkingDaysBreakdown {
   matchedHolidays: HolidayItem[];
 }
 
+export function calculateWorkingDaysForDates(
+  dates: string[],
+  holidays: HolidayItem[],
+  includeWeekendsAndHolidays = false
+): WorkingDaysBreakdown {
+  const validDates = Array.from(
+    new Set(dates.filter((d) => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(d)))
+  ).sort();
+  if (validDates.length === 0) {
+    return { workingDays: 0, calendarDays: 0, weekendDays: 0, matchedHolidays: [] };
+  }
+
+  const holidayMap = new Map<string, HolidayItem>();
+  holidays.forEach((h) => holidayMap.set(h.date, h));
+
+  let workingDays = 0;
+  let calendarDays = 0;
+  let weekendDays = 0;
+  const matchedHolidays: HolidayItem[] = [];
+
+  for (const iso of validDates) {
+    const cur = new Date(`${iso}T00:00:00`);
+    if (Number.isNaN(cur.getTime())) continue;
+    calendarDays += 1;
+    const dayOfWeek = cur.getDay();
+    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+    const holiday = holidayMap.get(iso);
+
+    if (isWeekend) {
+      weekendDays += 1;
+    } else if (holiday) {
+      matchedHolidays.push(holiday);
+    }
+
+    if (includeWeekendsAndHolidays || (!isWeekend && !holiday)) {
+      workingDays += 1;
+    }
+  }
+
+  return { workingDays, calendarDays, weekendDays, matchedHolidays };
+}
+
 export function calculateWorkingDaysWithHolidays(
   startDate: string,
   endDate: string,
@@ -70,36 +112,15 @@ export function calculateWorkingDaysWithHolidays(
     return { workingDays: 0, calendarDays: 0, weekendDays: 0, matchedHolidays: [] };
   }
 
-  const holidayMap = new Map<string, HolidayItem>();
-  holidays.forEach((h) => holidayMap.set(h.date, h));
-
-  let workingDays = 0;
-  let calendarDays = 0;
-  let weekendDays = 0;
-  const matchedHolidays: HolidayItem[] = [];
-
+  const dates: string[] = [];
   const cur = new Date(start);
-  while (cur <= end && calendarDays < 180) {
-    calendarDays += 1;
+  while (cur <= end && dates.length < 180) {
     const yyyy = cur.getFullYear();
     const mm = String(cur.getMonth() + 1).padStart(2, '0');
     const dd = String(cur.getDate()).padStart(2, '0');
-    const iso = `${yyyy}-${mm}-${dd}`;
-    const dayOfWeek = cur.getDay();
-    const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
-    const holiday = holidayMap.get(iso);
-
-    if (isWeekend) {
-      weekendDays += 1;
-    } else if (holiday) {
-      matchedHolidays.push(holiday);
-    }
-
-    if (includeWeekendsAndHolidays || (!isWeekend && !holiday)) {
-      workingDays += 1;
-    }
+    dates.push(`${yyyy}-${mm}-${dd}`);
     cur.setDate(cur.getDate() + 1);
   }
 
-  return { workingDays, calendarDays, weekendDays, matchedHolidays };
+  return calculateWorkingDaysForDates(dates, holidays, includeWeekendsAndHolidays);
 }

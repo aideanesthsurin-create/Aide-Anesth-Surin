@@ -8,6 +8,7 @@ import {
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
+  resolveRequestDates,
   type DepartmentGroup,
   type HolidayItem,
   type LeaveRequest,
@@ -124,13 +125,19 @@ export function MonthlyMatrixReport({
         ordination: 0,
       };
 
+      const userLeaveWithDates = userLeaves.map((lv) => ({
+        lv,
+        dates: resolveRequestDates(lv, 90),
+      }));
+
       const dayCells = monthDays.map((md) => {
-        const matched = userLeaves.find(
-          (lv) => lv.startDate <= md.iso && lv.endDate >= md.iso
+        const matchedEntry = userLeaveWithDates.find((entry) =>
+          entry.dates.includes(md.iso)
         );
-        if (matched) {
+        const matched = matchedEntry?.lv;
+        if (matched && matchedEntry) {
           const isHalf =
-            matched.startDate === matched.endDate &&
+            matchedEntry.dates.length === 1 &&
             (matched.dayPortion === 'morning' ||
               matched.dayPortion === 'afternoon' ||
               matched.totalDays === 0.5);
@@ -206,7 +213,7 @@ export function MonthlyMatrixReport({
       ...row.dayCells.map((lv) => {
         if (!lv) return '';
         const isHalf =
-          lv.startDate === lv.endDate &&
+          resolveRequestDates(lv, 90).length === 1 &&
           (lv.dayPortion === 'morning' || lv.dayPortion === 'afternoon' || lv.totalDays === 0.5);
         return `${LEAVE_TYPE_SHORT_CODES[lv.leaveType]?.code || '?'}${isHalf ? '(0.5)' : ''}${lv.status === 'pending' ? '(รอ)' : ''}`;
       }),
@@ -473,7 +480,7 @@ export function MonthlyMatrixReport({
                     const codeInfo = lv ? LEAVE_TYPE_SHORT_CODES[lv.leaveType] : null;
                     const isHalf =
                       lv &&
-                      lv.startDate === lv.endDate &&
+                      resolveRequestDates(lv, 90).length === 1 &&
                       (lv.dayPortion === 'morning' ||
                         lv.dayPortion === 'afternoon' ||
                         lv.totalDays === 0.5);

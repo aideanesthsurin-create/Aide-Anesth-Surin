@@ -34,7 +34,7 @@ import { LeavePlannerTools } from './LeavePlannerTools';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { PWAInstallButton } from './PWAPromptBanner';
 import {
-  calculateWorkingDaysWithHolidays,
+  calculateWorkingDaysForDates,
   DEFAULT_THAI_HOLIDAYS,
 } from '../data/thaiHolidays';
 import { downloadPersonalScheduleIcs, downloadSingleLeaveIcs, downloadSingleShiftIcs } from '../lib/calendarExport';
@@ -61,13 +61,19 @@ import {
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
   evaluateBookingDeadline,
+  formatRequestDateSummary,
   formatThaiMonthYear,
+  formatThaiShortDate,
   getAnnualCarryOverCap,
   getMonthDeadlineStatus,
+  isNonConsecutiveDates,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
+  MAX_MULTI_BOOKING_DATES,
+  normalizeSelectedDates,
   NOTIFICATION_STATUS_LABELS,
+  resolveRequestDates,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
   SUBSTITUTE_STATUS_LABELS,
@@ -211,6 +217,9 @@ export function LeaveBookingView({
   const nowObj = new Date();
 
   const [leaveType, setLeaveType] = useState<LeaveType>('annual');
+  const [dateSelectionMode, setDateSelectionMode] = useState<'multi' | 'range'>('multi');
+  const [pickedDates, setPickedDates] = useState<string[]>([today]);
+  const [multiDraftDate, setMultiDraftDate] = useState<string>(today);
   const [startDate, setStartDate] = useState<string>(today);
   const [endDate, setEndDate] = useState<string>(today);
   const [selectedInspectorDate, setSelectedInspectorDate] = useState<string>(today);
@@ -293,11 +302,23 @@ export function LeaveBookingView({
     }
   }, [contact]);
 
+  const effectiveSelectedDates = useMemo(() => {
+    if (dateSelectionMode === 'multi') {
+      return normalizeSelectedDates(pickedDates, MAX_MULTI_BOOKING_DATES);
+    }
+    return enumerateDateSpan(startDate, endDate, 90);
+  }, [dateSelectionMode, pickedDates, startDate, endDate]);
+
+  const effectiveSelectedDateSet = useMemo(
+    () => new Set(effectiveSelectedDates),
+    [effectiveSelectedDates]
+  );
+
   useEffect(() => {
-    if (startDate !== endDate && dayPortion !== 'full') {
+    if (effectiveSelectedDates.length !== 1 && dayPortion !== 'full') {
       setDayPortion('full');
     }
-  }, [startDate, endDate, dayPortion]);
+  }, [effectiveSelectedDates.length, dayPortion]);
 
   useEffect(() => {
     if (!swapShiftId && myShifts.length > 0) {
@@ -317,17 +338,16 @@ export function LeaveBookingView({
 
   const daysBreakdown = useMemo(
     () =>
-      calculateWorkingDaysWithHolidays(
-        startDate,
-        endDate,
+      calculateWorkingDaysForDates(
+        effectiveSelectedDates,
         mergedHolidays,
         includeWeekends
       ),
-    [startDate, endDate, mergedHolidays, includeWeekends]
+    [effectiveSelectedDates, mergedHolidays, includeWeekends]
   );
 
   const isScheduleRequest = LEAVE_TYPE_SHORT_CODES[leaveType]?.isScheduleRequest ?? false;
-  const isSingleDay = startDate === endDate;
+  const isSingleDay = effectiveSelectedDates.length === 1;
   const effectivePortion: DayPortion = isSingleDay ? dayPortion : 'full';
   const rawDaysCount = isScheduleRequest
     ? daysBreakdown.calendarDays
@@ -361,11 +381,9 @@ export function LeaveBookingView({
   }, [bookingDeadlines]);
 
   const deadlineEvaluation = useMemo(() => {
-    const span = enumerateDateSpan(startDate, endDate, 90);
-    const evals =
-      span.length > 0
-        ? span.map((d) => evaluateBookingDeadline(d, leaveType, bookingDeadlines, new Date()))
-        : [evaluateBookingDeadline(startDate, leaveType, bookingDeadlines, new Date())];
+    const fallbackMonth = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-01`;
+    const evalDates = effectiveSelectedDates.length > 0 ? effectiveSelectedDates : [fallbackMonth];
+    const evals = evalDates.map((d) => evaluateBookingDeadline(d, leaveType, bookingDeadlines, new Date()));
     const blocked = evals.find((ev) => !ev.allowed) || null;
     const primary = evals[0];
     return {
@@ -373,7 +391,7 @@ export function LeaveBookingView({
       blockedReason: blocked?.reasonIfBlocked || '',
       primary,
     };
-  }, [startDate, endDate, leaveType, bookingDeadlines]);
+  }, [effectiveSelectedDates, calYear, calMonth, leaveType, bookingDeadlines]);
 
   const dailyCountMap = useMemo(() => {
     const map = new Map<string, number>();
@@ -387,10 +405,10 @@ export function LeaveBookingView({
     return map;
   }, [mergedHolidays]);
 
-  const blockedDatesInSelection = useMemo(() => {
-    const span = enumerateDateSpan(startDate, endDate, 90);
-    return span.filter((d) => (dailyCountMap.get(d) || 0) >= DAILY_LEAVE_HARD_CAP);
-  }, [startDate, endDate, dailyCountMap]);
+  const blockedDatesInSelection = useMemo(
+    () => effectiveSelectedDates.filter((d) => (dailyCountMap.get(d) || 0) >= DAILY_LEAVE_HARD_CAP),
+    [effectiveSelectedDates, dailyCountMap]
+  );
 
   const colleaguesByDate = useMemo(() => {
     type ColleagueSlotEntry = {
@@ -435,7 +453,7 @@ export function LeaveBookingView({
         myReq?.createdAt?.toMillis?.() ??
         slot.updatedAt?.toMillis?.() ??
         Number.MAX_SAFE_INTEGER;
-      const span = enumerateDateSpan(slot.startDate, slot.endDate, 90);
+      const span = resolveRequestDates(slot, 90);
       span.forEach((iso) => {
         upsertEntry(iso, {
           requestId: slot.requestId,
@@ -455,7 +473,7 @@ export function LeaveBookingView({
         req.createdAt?.toMillis?.() ??
         req.updatedAt?.toMillis?.() ??
         Number.MAX_SAFE_INTEGER;
-      const span = enumerateDateSpan(req.startDate, req.endDate, 90);
+      const span = resolveRequestDates(req, 90);
       span.forEach((iso) => {
         upsertEntry(iso, {
           requestId: req.requestId,
@@ -527,8 +545,8 @@ export function LeaveBookingView({
   );
 
   const conflictingShiftsInSelection = useMemo(
-    () => myShifts.filter((s) => s.date >= startDate && s.date <= endDate),
-    [myShifts, startDate, endDate]
+    () => myShifts.filter((s) => effectiveSelectedDateSet.has(s.date)),
+    [myShifts, effectiveSelectedDateSet]
   );
 
   const incomingPendingSwaps = useMemo(
@@ -588,9 +606,60 @@ export function LeaveBookingView({
     }
   }
 
+  function handleTogglePickedDate(iso: string) {
+    setPickedDates((prev) => {
+      const exists = prev.includes(iso);
+      const next = exists
+        ? prev.filter((d) => d !== iso)
+        : normalizeSelectedDates([...prev, iso], MAX_MULTI_BOOKING_DATES);
+      if (next.length > 0) {
+        setStartDate(next[0]);
+        setEndDate(next[next.length - 1]);
+      }
+      return next;
+    });
+  }
+
+  function handleAddPickedDate(iso: string) {
+    if (!SCHEMA_LIMITS.DATE_PATTERN.test(iso)) return;
+    setPickedDates((prev) => {
+      if (prev.includes(iso)) return prev;
+      const next = normalizeSelectedDates([...prev, iso], MAX_MULTI_BOOKING_DATES);
+      if (next.length > 0) {
+        setStartDate(next[0]);
+        setEndDate(next[next.length - 1]);
+      }
+      return next;
+    });
+    setSelectedInspectorDate(iso);
+    const parsed = new Date(`${iso}T00:00:00`);
+    if (!Number.isNaN(parsed.getTime())) {
+      setCalYear(parsed.getFullYear());
+      setCalMonth(parsed.getMonth());
+    }
+  }
+
+  function handleSwitchDateMode(nextMode: 'multi' | 'range') {
+    if (nextMode === dateSelectionMode) return;
+    if (nextMode === 'multi') {
+      const fromRange = enumerateDateSpan(startDate, endDate, MAX_MULTI_BOOKING_DATES);
+      setPickedDates(fromRange.length > 0 ? fromRange : [today]);
+      setMultiDraftDate(startDate || today);
+    } else {
+      const sorted = normalizeSelectedDates(pickedDates, MAX_MULTI_BOOKING_DATES);
+      const first = sorted[0] || today;
+      const last = sorted[sorted.length - 1] || first;
+      setStartDate(first);
+      setEndDate(last);
+    }
+    setDateSelectionMode(nextMode);
+  }
+
   function handleJumpToNextMonth() {
     setStartDate(nextMonthTarget.firstIso);
     setEndDate(nextMonthTarget.firstIso);
+    setPickedDates([nextMonthTarget.firstIso]);
+    setMultiDraftDate(nextMonthTarget.firstIso);
     setSelectedInspectorDate(nextMonthTarget.firstIso);
     setCalYear(nextMonthTarget.year);
     setCalMonth(nextMonthTarget.monthIndex);
@@ -600,12 +669,20 @@ export function LeaveBookingView({
     e.preventDefault();
     setSubmitMessage(null);
 
+    if (effectiveSelectedDates.length === 0) {
+      setSubmitMessage({
+        type: 'err',
+        text: 'กรุณาเลือกวันที่ที่ต้องการขอลา / ขอหยุดอย่างน้อย 1 วัน',
+      });
+      return;
+    }
+
     if (computedDays <= 0) {
       setSubmitMessage({
         type: 'err',
         text: isScheduleRequest
-          ? 'กรุณาเลือกช่วงวันที่ที่ต้องการขอหยุด / ขอเข้าเวรอย่างน้อย 1 วัน'
-          : 'ช่วงวันที่ที่เลือกตรงกับวันหยุดราชการ/วันหยุดสุดสัปดาห์ทั้งหมด กรุณาเลือกวันทำการอย่างน้อย 1 วัน หรือเลือก "นับรวมวันหยุด"',
+          ? 'กรุณาเลือกวันที่ที่ต้องการขอหยุด / ขอเข้าเวรอย่างน้อย 1 วัน'
+          : 'วันที่ที่เลือกตรงกับวันหยุดราชการ/วันหยุดสุดสัปดาห์ทั้งหมด กรุณาเลือกวันทำการอย่างน้อย 1 วัน หรือเลือก "นับรวมวันหยุด"',
       });
       return;
     }
@@ -634,8 +711,9 @@ export function LeaveBookingView({
       await submitLeaveRequest({
         profile,
         leaveType,
-        startDate,
-        endDate,
+        startDate: effectiveSelectedDates[0],
+        endDate: effectiveSelectedDates[effectiveSelectedDates.length - 1],
+        selectedDates: effectiveSelectedDates,
         totalDays: computedDays,
         dayPortion: effectivePortion,
         reason,
@@ -655,7 +733,7 @@ export function LeaveBookingView({
       setAttachmentUrl('');
       setSubmitMessage({
         type: 'ok',
-        text: 'ส่งคำขอเรียบร้อยแล้ว ระบบจัดเรียงลำดับคิวตามเวลาที่ยื่นและแจ้งหัวหน้างานแบบเรียลไทม์',
+        text: `ส่งคำขอเรียบร้อยแล้ว (${effectiveSelectedDates.length} วัน) ระบบจัดเรียงลำดับคิวตามเวลาที่ยื่นและแจ้งหัวหน้างานแบบเรียลไทม์`,
       });
     } catch (err) {
       setSubmitMessage({
@@ -815,13 +893,14 @@ export function LeaveBookingView({
   }
 
   function handleExportMyCsv() {
-    const header = ['รหัสคำขอ', 'ประเภทการลา', 'ช่วงเวลา', 'วันเริ่มต้น', 'วันสิ้นสุด', 'จำนวนวันทำการ', 'สถานะ', 'เหตุผล', 'ผู้ปฏิบัติงานแทน', 'ผู้พิจารณา'];
+    const header = ['รหัสคำขอ', 'ประเภทการลา', 'ช่วงเวลา', 'วันเริ่มต้น', 'วันสิ้นสุด', 'วันที่เลือกทั้งหมด', 'จำนวนวัน', 'สถานะ', 'เหตุผล', 'ผู้ปฏิบัติงานแทน', 'ผู้พิจารณา'];
     const rows = myRequests.map((r) => [
       r.requestId,
       LEAVE_TYPE_LABELS[r.leaveType],
       DAY_PORTION_LABELS[r.dayPortion || 'full'],
       r.startDate,
       r.endDate,
+      resolveRequestDates(r).join(', '),
       String(r.totalDays),
       LEAVE_STATUS_LABELS[r.status],
       r.reason,
@@ -1261,7 +1340,7 @@ export function LeaveBookingView({
                       </span>
                     </div>
                     <p className="text-slate-600 font-mono-nums">
-                      ช่วงวันที่: {req.startDate} ถึง {req.endDate}
+                      วันที่ขอ: {formatRequestDateSummary(req, 5)}
                     </p>
                     <p className="text-slate-700">เหตุผล: {req.reason}</p>
                   </div>
@@ -1463,8 +1542,10 @@ export function LeaveBookingView({
         dailyCountMap={dailyCountMap}
         onApplyDates={(startIso, endIso, note) => {
           setLeaveType('annual');
+          setDateSelectionMode('range');
           setStartDate(startIso);
           setEndDate(endIso);
+          setPickedDates(enumerateDateSpan(startIso, endIso, MAX_MULTI_BOOKING_DATES));
           setSelectedInspectorDate(startIso);
           const parsed = new Date(`${startIso}T00:00:00`);
           if (!Number.isNaN(parsed.getTime())) {
@@ -1530,7 +1611,7 @@ export function LeaveBookingView({
               </div>
             </div>
 
-            {nextMonthTarget.yyyyMm !== startDate.slice(0, 7) && (
+            {!effectiveSelectedDates.some((d) => d.startsWith(nextMonthTarget.yyyyMm)) && (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-current/10">
                 <span className="text-[11px] opacity-90">
                   {nextMonthTarget.status.allowed
@@ -1606,44 +1687,179 @@ export function LeaveBookingView({
               </select>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  2. ตั้งแต่วันที่
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="block text-xs font-semibold text-slate-700">
+                  2. เลือกวันที่ต้องการขอลา / ขอหยุด
                 </label>
-                <input
-                  type="date"
-                  required
-                  value={startDate}
-                  onChange={(e) => {
-                    setStartDate(e.target.value);
-                    setSelectedInspectorDate(e.target.value);
-                    const parsed = new Date(`${e.target.value}T00:00:00`);
-                    if (!Number.isNaN(parsed.getTime())) {
-                      setCalYear(parsed.getFullYear());
-                      setCalMonth(parsed.getMonth());
-                    }
-                    if (e.target.value > endDate) {
-                      setEndDate(e.target.value);
-                    }
-                  }}
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
-                />
+                <div className="inline-flex p-0.5 bg-slate-100 rounded-xl border border-slate-200/80">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchDateMode('multi')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                      dateSelectionMode === 'multi'
+                        ? 'bg-violet-900 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    เลือกหลายวัน (ไม่ติดกันได้)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchDateMode('range')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                      dateSelectionMode === 'range'
+                        ? 'bg-violet-900 text-white shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    ช่วงวันต่อเนื่อง
+                  </button>
+                </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                  ถึงวันที่
-                </label>
-                <input
-                  type="date"
-                  required
-                  min={startDate}
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
-                />
-              </div>
+              {dateSelectionMode === 'multi' ? (
+                <div className="space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="date"
+                      value={multiDraftDate}
+                      onChange={(e) => {
+                        setMultiDraftDate(e.target.value);
+                        const parsed = new Date(`${e.target.value}T00:00:00`);
+                        if (!Number.isNaN(parsed.getTime())) {
+                          setCalYear(parsed.getFullYear());
+                          setCalMonth(parsed.getMonth());
+                        }
+                      }}
+                      className="flex-1 min-w-[160px] min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        !SCHEMA_LIMITS.DATE_PATTERN.test(multiDraftDate) ||
+                        effectiveSelectedDateSet.has(multiDraftDate) ||
+                        effectiveSelectedDates.length >= MAX_MULTI_BOOKING_DATES
+                      }
+                      onClick={() => handleAddPickedDate(multiDraftDate)}
+                      className="min-h-[42px] px-3.5 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-50 cursor-pointer shrink-0"
+                    >
+                      + เพิ่มวันนี้
+                    </button>
+                  </div>
+
+                  <div className="bg-violet-50/65 border border-violet-200/80 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-violet-950">
+                        วันที่เลือกไว้ ({effectiveSelectedDates.length} วัน)
+                        {isNonConsecutiveDates(effectiveSelectedDates) && (
+                          <span className="ml-1.5 text-[11px] font-medium text-violet-700">
+                            · แบบไม่ติดกัน
+                          </span>
+                        )}
+                      </span>
+                      {effectiveSelectedDates.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setPickedDates([])}
+                          className="text-[11px] font-medium text-red-700 hover:underline cursor-pointer"
+                        >
+                          ล้างทั้งหมด
+                        </button>
+                      )}
+                    </div>
+
+                    {effectiveSelectedDates.length === 0 ? (
+                      <p className="text-[11px] text-slate-500">
+                        คลิกเลือกวันบนปฏิทินด้านล่าง หรือเลือกวันที่แล้วกด "+ เพิ่มวันนี้" (เลือกข้ามวันได้สูงสุด {MAX_MULTI_BOOKING_DATES} วัน)
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto">
+                        {effectiveSelectedDates.map((iso) => {
+                          const isDayFull = (dailyCountMap.get(iso) || 0) >= DAILY_LEAVE_HARD_CAP;
+                          const isDayDeadlineBlocked = !evaluateBookingDeadline(
+                            iso,
+                            leaveType,
+                            bookingDeadlines,
+                            new Date()
+                          ).allowed;
+                          const hasWarning = isDayFull || isDayDeadlineBlocked;
+                          return (
+                            <span
+                              key={iso}
+                              title={
+                                isDayFull
+                                  ? `${iso}: โควต้าเต็ม 3/3`
+                                  : isDayDeadlineBlocked
+                                  ? `${iso}: เกินกำหนดเวลาของเดือนนี้`
+                                  : iso
+                              }
+                              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-medium border ${
+                                hasWarning
+                                  ? 'bg-red-50 border-red-300 text-red-800'
+                                  : 'bg-white border-violet-200 text-violet-950'
+                              }`}
+                            >
+                              <span className="font-mono-nums">{formatThaiShortDate(iso)}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleTogglePickedDate(iso)}
+                                className="text-slate-400 hover:text-red-700 font-bold leading-none cursor-pointer"
+                                aria-label={`นำวันที่ ${iso} ออก`}
+                              >
+                                ×
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <p className="text-[10px] text-slate-500">
+                      เคล็ดลับ: คลิกวันบนปฏิทินด้านล่างเพื่อเพิ่ม/เอาออกทีละวันได้ทันที
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      ตั้งแต่วันที่
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={startDate}
+                      onChange={(e) => {
+                        setStartDate(e.target.value);
+                        setSelectedInspectorDate(e.target.value);
+                        const parsed = new Date(`${e.target.value}T00:00:00`);
+                        if (!Number.isNaN(parsed.getTime())) {
+                          setCalYear(parsed.getFullYear());
+                          setCalMonth(parsed.getMonth());
+                        }
+                        if (e.target.value > endDate) {
+                          setEndDate(e.target.value);
+                        }
+                      }}
+                      className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      ถึงวันที่
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      min={startDate}
+                      value={endDate}
+                      onChange={(e) => setEndDate(e.target.value)}
+                      className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm tabular-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Half-Day Selector when single date is picked */}
@@ -1816,10 +2032,12 @@ export function LeaveBookingView({
                 ))}
               </div>
               <div className="grid grid-cols-7 gap-1">
-                {calendarCells.map((cell) =>
-                  cell.day === null ? (
-                    <div key={cell.iso} className="min-h-[68px]" />
-                  ) : (
+                {calendarCells.map((cell) => {
+                  if (cell.day === null) {
+                    return <div key={cell.iso} className="min-h-[68px]" />;
+                  }
+                  const isSelectedDay = !cell.isFull && effectiveSelectedDateSet.has(cell.iso);
+                  return (
                     <button
                       key={cell.iso}
                       type="button"
@@ -1830,7 +2048,11 @@ export function LeaveBookingView({
                       }
                       onClick={() => {
                         setSelectedInspectorDate(cell.iso);
-                        if (!cell.isFull) {
+                        if (dateSelectionMode === 'multi') {
+                          if (!cell.isFull || effectiveSelectedDateSet.has(cell.iso)) {
+                            handleTogglePickedDate(cell.iso);
+                          }
+                        } else if (!cell.isFull) {
                           setStartDate(cell.iso);
                           setEndDate(cell.iso);
                         }
@@ -1840,7 +2062,7 @@ export function LeaveBookingView({
                           ? selectedInspectorDate === cell.iso
                             ? 'bg-red-100 border-red-400 text-red-900 ring-1 ring-red-400'
                             : 'bg-red-50 border-red-200 text-red-700 hover:border-red-400'
-                          : cell.iso >= startDate && cell.iso <= endDate
+                          : isSelectedDay
                           ? 'bg-violet-900 border-violet-900 text-white'
                           : selectedInspectorDate === cell.iso
                           ? 'bg-violet-100/80 border-violet-600 text-violet-950'
@@ -1857,7 +2079,7 @@ export function LeaveBookingView({
                           className={`text-[9px] font-mono-nums leading-none ${
                             cell.isFull
                               ? 'text-red-700 font-bold'
-                              : cell.iso >= startDate && cell.iso <= endDate
+                              : isSelectedDay
                               ? 'text-purple-200'
                               : cell.count > 0
                               ? 'text-violet-800 font-semibold'
@@ -1871,12 +2093,11 @@ export function LeaveBookingView({
                         {cell.colleagues.slice(0, 2).map((col, idx) => {
                           const shortName = col.applicantName.split(' ')[0] || col.applicantName;
                           const code = col.leaveType ? LEAVE_TYPE_SHORT_CODES[col.leaveType]?.code : '';
-                          const isSelectedRange = !cell.isFull && cell.iso >= startDate && cell.iso <= endDate;
                           return (
                             <span
                               key={col.requestId}
                               className={`block text-[9px] leading-tight truncate rounded px-1 py-[1px] font-medium ${
-                                isSelectedRange
+                                isSelectedDay
                                   ? 'bg-purple-800/80 text-purple-100'
                                   : cell.isFull
                                   ? 'bg-red-100/80 text-red-900'
@@ -1890,9 +2111,7 @@ export function LeaveBookingView({
                         {cell.colleagues.length > 2 && (
                           <span
                             className={`block text-[8px] font-mono-nums leading-none px-0.5 ${
-                              !cell.isFull && cell.iso >= startDate && cell.iso <= endDate
-                                ? 'text-purple-200'
-                                : 'text-slate-500'
+                              isSelectedDay ? 'text-purple-200' : 'text-slate-500'
                             }`}
                           >
                             +{cell.colleagues.length - 2} คน
@@ -1900,8 +2119,8 @@ export function LeaveBookingView({
                         )}
                       </div>
                     </button>
-                  )
-                )}
+                  );
+                })}
               </div>
 
               {/* Selected Date Booked Colleagues Inspector */}
@@ -2150,18 +2369,21 @@ export function LeaveBookingView({
               disabled={
                 submitting ||
                 uploadingFile ||
+                effectiveSelectedDates.length === 0 ||
                 blockedDatesInSelection.length > 0 ||
                 !deadlineEvaluation.allowed
               }
               className="w-full min-h-[48px] px-5 py-3 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              {!deadlineEvaluation.allowed
+              {effectiveSelectedDates.length === 0
+                ? 'กรุณาเลือกวันที่อย่างน้อย 1 วัน'
+                : !deadlineEvaluation.allowed
                 ? 'เกินกำหนดเวลาขอลาหยุดของเดือนที่เลือก'
                 : blockedDatesInSelection.length > 0
                 ? `ไม่สามารถจองได้ (ครบโควต้า ${DAILY_LEAVE_HARD_CAP} คน/วัน)`
                 : submitting
                 ? 'กำลังส่งคำขอขึ้นระบบคลาวด์...'
-                : 'ยืนยันส่งคำขอจองวันลา / ขอหยุด'}
+                : `ยืนยันส่งคำขอจอง (${effectiveSelectedDates.length} วัน)`}
             </motion.button>
           </form>
         </section>
@@ -2267,11 +2489,16 @@ export function LeaveBookingView({
                         </span>
                         <span aria-hidden="true">·</span>
                         <span className="font-mono-nums text-slate-700">
-                          {req.startDate} ถึง {req.endDate} ({req.totalDays} วัน
+                          {formatRequestDateSummary(req, 5)} ({req.totalDays} วัน
                           {req.dayPortion && req.dayPortion !== 'full'
                             ? ` · ${req.dayPortion === 'morning' ? 'ครึ่งวันเช้า' : 'ครึ่งวันบ่าย'}`
                             : ''})
                         </span>
+                        {isNonConsecutiveDates(resolveRequestDates(req)) && (
+                          <span className="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-800 text-[10px] font-semibold">
+                            เลือกหลายวันไม่ติดกัน
+                          </span>
+                        )}
                       </div>
                       <StatusBadgeText status={req.status} />
                     </div>

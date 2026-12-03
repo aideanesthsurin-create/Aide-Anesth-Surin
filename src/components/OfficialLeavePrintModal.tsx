@@ -7,8 +7,10 @@ import {
   DAY_PORTION_LABELS,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  isNonConsecutiveDates,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
+  resolveRequestDates,
   type LeaveRequest,
   type UserProfile,
 } from '../types/anesthesiology';
@@ -71,13 +73,19 @@ export function OfficialLeavePrintModal({
   const totalWithThis = adjustedPrior + request.totalDays;
   const docRefCode = `REF-${request.requestId.slice(-8).toUpperCase()}`;
 
+  const resolvedDates = resolveRequestDates(request, 90);
+  const nonConsecutive = isNonConsecutiveDates(resolvedDates);
+
   useEffect(() => {
     let active = true;
+    const dateToken = nonConsecutive
+      ? resolvedDates.join(',')
+      : `${request.startDate}..${request.endDate}`;
     const verificationPayload = [
       `SURIN-ANESTH-DOC:${request.requestId}`,
       `STAFF:${request.applicantName}`,
       `TYPE:${LEAVE_TYPE_LABELS[request.leaveType]}`,
-      `DATE:${request.startDate}..${request.endDate} (${request.totalDays}d)`,
+      `DATE:${dateToken} (${request.totalDays}d)`,
       `STATUS:${LEAVE_STATUS_LABELS[request.status]}`,
       request.reviewedByName ? `APPROVER:${request.reviewedByName}` : '',
       `ORIGIN:${window.location.origin}`,
@@ -194,9 +202,19 @@ export function OfficialLeavePrintModal({
           </p>
 
           <p className="indent-8">
-            ตั้งแต่วันที่ <strong>{formatThaiDate(request.startDate)}</strong> ถึงวันที่{' '}
-            <strong>{formatThaiDate(request.endDate)}</strong> มีกำหนด{' '}
-            <strong className="font-mono-nums">{request.totalDays}</strong> วันทำการ
+            {nonConsecutive ? (
+              <>
+                ในวันที่เลือกไว้แบบไม่ติดกัน ได้แก่{' '}
+                <strong>{resolvedDates.map((d) => formatThaiDate(d)).join(', ')}</strong> มีกำหนด{' '}
+                <strong className="font-mono-nums">{request.totalDays}</strong> วัน
+              </>
+            ) : (
+              <>
+                ตั้งแต่วันที่ <strong>{formatThaiDate(request.startDate)}</strong> ถึงวันที่{' '}
+                <strong>{formatThaiDate(request.endDate)}</strong> มีกำหนด{' '}
+                <strong className="font-mono-nums">{request.totalDays}</strong> วันทำการ
+              </>
+            )}
             {request.dayPortion && request.dayPortion !== 'full' && (
               <> ({DAY_PORTION_LABELS[request.dayPortion]})</>
             )}

@@ -1,5 +1,6 @@
 import {
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   runTransaction,
@@ -24,9 +25,13 @@ import {
   DAILY_LEAVE_HARD_CAP,
   DEFAULT_BOOKING_DEADLINES,
   evaluateBookingDeadline,
+  formatRequestDateSummary,
   getAnnualCarryOverCap,
   LEAVE_TYPE_SHORT_CODES,
   MAX_ALBUM_GALLERY_PHOTOS,
+  MAX_MULTI_BOOKING_DATES,
+  normalizeSelectedDates,
+  resolveRequestDates,
   SCHEMA_LIMITS,
   STAFF_AUTH_EMAIL_DOMAIN,
   type ActivityAlbumItem,
@@ -554,6 +559,7 @@ export async function submitLeaveRequest(params: {
   leaveType: LeaveType;
   startDate: string;
   endDate: string;
+  selectedDates?: string[];
   totalDays: number;
   dayPortion?: DayPortion;
   reason: string;
@@ -566,13 +572,21 @@ export async function submitLeaveRequest(params: {
   notifyLine: boolean;
   bookingDeadlines?: BookingDeadlinesConfig;
 }): Promise<string> {
-  const dates = enumerateDateSpan(params.startDate, params.endDate, 90);
+  const hasExplicitDates = Array.isArray(params.selectedDates) && params.selectedDates.length > 0;
+  if (hasExplicitDates && params.selectedDates!.length > MAX_MULTI_BOOKING_DATES) {
+    throw new Error(`สามารถเลือกวันแบบไม่ติดกันได้สูงสุด ${MAX_MULTI_BOOKING_DATES} วันต่อ 1 คำขอ`);
+  }
+  const dates = hasExplicitDates
+    ? normalizeSelectedDates(params.selectedDates!, MAX_MULTI_BOOKING_DATES)
+    : enumerateDateSpan(params.startDate, params.endDate, 90);
   if (dates.length === 0) {
-    throw new Error('กรุณาเลือกช่วงวันที่ลาให้ถูกต้อง');
+    throw new Error('กรุณาเลือกวันที่ที่ต้องการขอลา/ขอหยุดให้ถูกต้อง');
   }
   if (dates.length > 90) {
     throw new Error('การยื่นคำขอลา 1 ครั้งต้องมีระยะเวลาไม่เกิน 90 วันปฏิทิน');
   }
+  const effectiveStartDate = dates[0];
+  const effectiveEndDate = dates[dates.length - 1];
 
   let activeDeadlines = params.bookingDeadlines;
   if (!activeDeadlines) {
@@ -603,15 +617,16 @@ export async function submitLeaveRequest(params: {
   const safeSubUid = clampString(params.substituteUid, SCHEMA_LIMITS.ID_MAX);
   const substituteStatus: SubstituteStatus = safeSubUid ? 'pending_acceptance' : 'none';
   const effectivePortion: DayPortion =
-    params.startDate === params.endDate && (params.dayPortion === 'morning' || params.dayPortion === 'afternoon')
+    dates.length === 1 && (params.dayPortion === 'morning' || params.dayPortion === 'afternoon')
       ? params.dayPortion
       : 'full';
   const effectiveTotalDays =
     effectivePortion === 'full'
-      ? Math.max(0.5, Math.min(180, Number(params.totalDays) || 1))
+      ? Math.max(0.5, Math.min(180, Number(params.totalDays) || dates.length))
       : 0.5;
 
   const defaultReason = LEAVE_TYPE_SHORT_CODES[params.leaveType]?.shortLabel || 'ลาราชการ';
+  const storedSelectedDates = dates.length <= MAX_MULTI_BOOKING_DATES ? { selectedDates: dates } : {};
 
   const payload: Record<string, unknown> = {
     requestId,
@@ -620,8 +635,9 @@ export async function submitLeaveRequest(params: {
     applicantPosition: clampString(params.profile.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
     departmentGroup: params.profile.departmentGroup,
     leaveType: params.leaveType,
-    startDate: params.startDate,
-    endDate: params.endDate,
+    startDate: effectiveStartDate,
+    endDate: effectiveEndDate,
+    ...storedSelectedDates,
     totalDays: effectiveTotalDays,
     dayPortion: effectivePortion,
     reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || defaultReason,
@@ -649,8 +665,9 @@ export async function submitLeaveRequest(params: {
     applicantName: clampString(params.profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
     departmentGroup: params.profile.departmentGroup,
     leaveType: params.leaveType,
-    startDate: params.startDate,
-    endDate: params.endDate,
+    startDate: effectiveStartDate,
+    endDate: effectiveEndDate,
+    ...storedSelectedDates,
     dayPortion: effectivePortion,
     status: 'pending',
     createdAt: serverTimestamp(),
@@ -730,7 +747,7 @@ export async function cancelOwnLeaveRequest(requestId: string): Promise<void> {
       }
 
       const covSnap = await tx.get(covRef);
-      const dates = enumerateDateSpan(reqData.startDate, reqData.endDate, 90);
+      const dates = resolveRequestDates(reqData, 90);
       const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
       const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
 
@@ -802,7 +819,7 @@ export async function reviewLeaveRequest(params: {
 
       const dates =
         params.decision === 'rejected'
-          ? enumerateDateSpan(reqData.startDate, reqData.endDate, 90)
+          ? resolveRequestDates(reqData, 90)
           : [];
       const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
       const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
@@ -1400,6 +1417,7 @@ export async function adminCreateLeaveRequest(params: {
   leaveType: LeaveType;
   startDate: string;
   endDate: string;
+  selectedDates?: string[];
   totalDays: number;
   dayPortion?: DayPortion;
   reason: string;
@@ -1408,10 +1426,16 @@ export async function adminCreateLeaveRequest(params: {
   status: LeaveStatus;
   supervisorNote: string;
 }): Promise<string> {
-  const dates = enumerateDateSpan(params.startDate, params.endDate, 90);
+  const hasExplicitDates = Array.isArray(params.selectedDates) && params.selectedDates.length > 0;
+  const dates = hasExplicitDates
+    ? normalizeSelectedDates(params.selectedDates!, MAX_MULTI_BOOKING_DATES)
+    : enumerateDateSpan(params.startDate, params.endDate, 90);
   if (dates.length === 0) {
     throw new BusinessValidationError('ช่วงวันที่ไม่ถูกต้อง');
   }
+  const effectiveStartDate = dates[0];
+  const effectiveEndDate = dates[dates.length - 1];
+  const storedSelectedDates = dates.length <= MAX_MULTI_BOOKING_DATES ? { selectedDates: dates } : {};
   const requestId = generateSafeId('lr');
   const reviewerUids = await getActiveReviewerUids();
   const mergedReviewers = Array.from(
@@ -1424,12 +1448,12 @@ export async function adminCreateLeaveRequest(params: {
   const applicantRef = doc(db, 'users', params.applicant.uid);
 
   const effectivePortion: DayPortion =
-    params.startDate === params.endDate && (params.dayPortion === 'morning' || params.dayPortion === 'afternoon')
+    dates.length === 1 && (params.dayPortion === 'morning' || params.dayPortion === 'afternoon')
       ? params.dayPortion
       : 'full';
   const effectiveDays =
     effectivePortion === 'full'
-      ? Math.max(0.5, Math.min(180, Number(params.totalDays) || 1))
+      ? Math.max(0.5, Math.min(180, Number(params.totalDays) || dates.length))
       : 0.5;
 
   const payload: Record<string, unknown> = {
@@ -1439,8 +1463,9 @@ export async function adminCreateLeaveRequest(params: {
     applicantPosition: clampString(params.applicant.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
     departmentGroup: params.applicant.departmentGroup,
     leaveType: params.leaveType,
-    startDate: params.startDate,
-    endDate: params.endDate,
+    startDate: effectiveStartDate,
+    endDate: effectiveEndDate,
+    ...storedSelectedDates,
     totalDays: effectiveDays,
     dayPortion: effectivePortion,
     reason: clampString(params.reason, SCHEMA_LIMITS.REASON_MAX) || 'ลาราชการ (บันทึกโดยแอดมิน)',
@@ -1498,8 +1523,9 @@ export async function adminCreateLeaveRequest(params: {
         applicantName: clampString(params.applicant.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
         departmentGroup: params.applicant.departmentGroup,
         leaveType: params.leaveType,
-        startDate: params.startDate,
-        endDate: params.endDate,
+        startDate: effectiveStartDate,
+        endDate: effectiveEndDate,
+        ...storedSelectedDates,
         dayPortion: effectivePortion,
         status: params.status,
         createdAt: serverTimestamp(),
@@ -1547,7 +1573,7 @@ export async function adminCreateLeaveRequest(params: {
       action: 'admin_create_leave',
       targetType: 'leave_request',
       targetId: requestId,
-      summary: `แอดมินสร้างใบลาให้ ${params.applicant.displayName} (${params.startDate}–${params.endDate}, ${effectiveDays} วัน, สถานะ ${params.status})`,
+      summary: `แอดมินสร้างใบลาให้ ${params.applicant.displayName} (${formatRequestDateSummary({ startDate: effectiveStartDate, endDate: effectiveEndDate, selectedDates: dates })}, ${effectiveDays} วัน, สถานะ ${params.status})`,
       reviewerUids: mergedReviewers,
     });
     return requestId;
@@ -1566,6 +1592,7 @@ export async function adminUpdateLeaveRequest(params: {
     leaveType: LeaveType;
     startDate: string;
     endDate: string;
+    selectedDates?: string[];
     totalDays: number;
     dayPortion?: DayPortion;
     reason: string;
@@ -1578,19 +1605,32 @@ export async function adminUpdateLeaveRequest(params: {
   const covRef = doc(db, 'leave_coverage', params.existingRequest.requestId);
   const applicantRef = doc(db, 'users', params.existingRequest.applicantUid);
 
+  const hasExplicitNewDates =
+    Array.isArray(params.updates.selectedDates) && params.updates.selectedDates.length > 0;
+  const resolvedNewDates = hasExplicitNewDates
+    ? normalizeSelectedDates(params.updates.selectedDates!, MAX_MULTI_BOOKING_DATES)
+    : enumerateDateSpan(params.updates.startDate, params.updates.endDate, 90);
+  if (resolvedNewDates.length === 0) {
+    throw new BusinessValidationError('กรุณาเลือกวันที่ให้ถูกต้อง');
+  }
+  const effectiveStartDate = resolvedNewDates[0];
+  const effectiveEndDate = resolvedNewDates[resolvedNewDates.length - 1];
+  const selectedDatesUpdate =
+    resolvedNewDates.length <= MAX_MULTI_BOOKING_DATES ? resolvedNewDates : deleteField();
+
   const oldDates =
     params.existingRequest.status === 'pending' || params.existingRequest.status === 'approved'
-      ? enumerateDateSpan(params.existingRequest.startDate, params.existingRequest.endDate, 90)
+      ? resolveRequestDates(params.existingRequest, 90)
       : [];
   const newDates =
     params.updates.status === 'pending' || params.updates.status === 'approved'
-      ? enumerateDateSpan(params.updates.startDate, params.updates.endDate, 90)
+      ? resolvedNewDates
       : [];
 
   const allAffectedDates = Array.from(new Set([...oldDates, ...newDates]));
 
   const effectivePortion: DayPortion =
-    params.updates.startDate === params.updates.endDate &&
+    resolvedNewDates.length === 1 &&
     (params.updates.dayPortion === 'morning' || params.updates.dayPortion === 'afternoon')
       ? params.updates.dayPortion
       : 'full';
@@ -1639,13 +1679,14 @@ export async function adminUpdateLeaveRequest(params: {
 
       const safeTotalDays =
         effectivePortion === 'full'
-          ? Math.max(0.5, Math.min(180, Number(params.updates.totalDays) || 1))
+          ? Math.max(0.5, Math.min(180, Number(params.updates.totalDays) || resolvedNewDates.length))
           : 0.5;
 
       tx.update(reqRef, {
         leaveType: params.updates.leaveType,
-        startDate: params.updates.startDate,
-        endDate: params.updates.endDate,
+        startDate: effectiveStartDate,
+        endDate: effectiveEndDate,
+        selectedDates: selectedDatesUpdate,
         totalDays: safeTotalDays,
         dayPortion: effectivePortion,
         reason: clampString(params.updates.reason, SCHEMA_LIMITS.REASON_MAX) || 'ลาราชการ',
@@ -1666,8 +1707,9 @@ export async function adminUpdateLeaveRequest(params: {
         tx.update(covRef, {
           applicantName: clampString(params.existingRequest.applicantName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
           leaveType: params.updates.leaveType,
-          startDate: params.updates.startDate,
-          endDate: params.updates.endDate,
+          startDate: effectiveStartDate,
+          endDate: effectiveEndDate,
+          selectedDates: selectedDatesUpdate,
           dayPortion: effectivePortion,
           status: params.updates.status,
           updatedAt: serverTimestamp(),
@@ -1758,7 +1800,7 @@ export async function adminDeleteLeaveRequest(req: LeaveRequest): Promise<void> 
       const appSnap = curReq.status === 'approved' ? await tx.get(applicantRef) : null;
 
       const occupiesSlots = curReq.status === 'pending' || curReq.status === 'approved';
-      const dates = occupiesSlots ? enumerateDateSpan(curReq.startDate, curReq.endDate, 90) : [];
+      const dates = occupiesSlots ? resolveRequestDates(curReq, 90) : [];
       const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
       const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
 
@@ -1819,7 +1861,7 @@ export async function adminSyncDailyLeaveCounts(
   allRequests
     .filter((r) => r.status === 'pending' || r.status === 'approved')
     .forEach((r) => {
-      enumerateDateSpan(r.startDate, r.endDate, 90).forEach((d) => {
+      resolveRequestDates(r, 90).forEach((d) => {
         computed.set(d, Math.min(DAILY_LEAVE_HARD_CAP, (computed.get(d) || 0) + 1));
       });
     });
@@ -2556,7 +2598,7 @@ export async function dispatchPreLeaveReminders(params: {
   summaryDetail: string;
 }> {
   const dueRequests = params.requests.filter(
-    (r) => r.status === 'approved' && r.startDate === params.targetDate
+    (r) => r.status === 'approved' && resolveRequestDates(r, 90).includes(params.targetDate)
   );
 
   if (dueRequests.length === 0) {

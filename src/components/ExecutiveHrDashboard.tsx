@@ -60,13 +60,16 @@ import {
   DEFAULT_BOOKING_DEADLINES,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  formatRequestDateSummary,
   formatThaiMonthYear,
   getMonthDeadlineStatus,
+  isNonConsecutiveDates,
   ITA_CATEGORY_LABELS,
   ITA_STATUS_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
+  resolveRequestDates,
   ROLE_LABELS,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
@@ -307,7 +310,7 @@ export function ExecutiveHrDashboard({
   const onLeaveToday = useMemo(
     () =>
       allRequests
-        .filter((r) => r.status === 'approved' && r.startDate <= todayIso && r.endDate >= todayIso)
+        .filter((r) => r.status === 'approved' && resolveRequestDates(r, 90).includes(todayIso))
         .sort(compareRequestsChronologically),
     [allRequests, todayIso]
   );
@@ -315,7 +318,9 @@ export function ExecutiveHrDashboard({
   const approvedThisMonthCount = useMemo(
     () =>
       allRequests.filter(
-        (r) => r.status === 'approved' && r.startDate.startsWith(currentMonthPrefix)
+        (r) =>
+          r.status === 'approved' &&
+          resolveRequestDates(r, 90).some((d) => d.startsWith(currentMonthPrefix))
       ).length,
     [allRequests, currentMonthPrefix]
   );
@@ -362,8 +367,7 @@ export function ExecutiveHrDashboard({
         .filter(
           (r) =>
             (r.status === 'approved' || r.status === 'pending') &&
-            r.startDate <= iso &&
-            r.endDate >= iso
+            resolveRequestDates(r, 90).includes(iso)
         )
         .sort(compareRequestsChronologically);
       cells.push({
@@ -382,8 +386,7 @@ export function ExecutiveHrDashboard({
         .filter(
           (r) =>
             (r.status === 'approved' || r.status === 'pending') &&
-            r.startDate <= selectedCalIso &&
-            r.endDate >= selectedCalIso
+            resolveRequestDates(r, 90).includes(selectedCalIso)
         )
         .sort(compareRequestsChronologically),
     [allRequests, selectedCalIso]
@@ -397,13 +400,13 @@ export function ExecutiveHrDashboard({
         ? staffingRules.maxNurseAnesthetist
         : staffingRules.maxSupportStaff;
 
+    const reqDateSet = new Set(resolveRequestDates(req, 90));
     const overlappingApproved = allRequests.filter(
       (other) =>
         other.requestId !== req.requestId &&
         other.departmentGroup === req.departmentGroup &&
         other.status === 'approved' &&
-        other.startDate <= req.endDate &&
-        other.endDate >= req.startDate
+        resolveRequestDates(other, 90).some((d) => reqDateSet.has(d))
     ).length;
 
     return { count: overlappingApproved, limit };
@@ -685,7 +688,7 @@ export function ExecutiveHrDashboard({
   const duePreLeaveRequests = useMemo(
     () =>
       allRequests.filter(
-        (r) => r.status === 'approved' && r.startDate === reminderTargetDate
+        (r) => r.status === 'approved' && resolveRequestDates(r, 90).includes(reminderTargetDate)
       ),
     [allRequests, reminderTargetDate]
   );
@@ -1039,9 +1042,15 @@ export function ExecutiveHrDashboard({
                           </div>
 
                           <div className="text-xs text-slate-600 space-y-1.5">
-                            <p className="font-mono-nums">
-                              ช่วงวันที่ลา: <strong className="text-slate-900">{req.startDate}</strong> ถึง{' '}
-                              <strong className="text-slate-900">{req.endDate}</strong>
+                            <p className="font-mono-nums flex flex-wrap items-center gap-1.5">
+                              <span>
+                                วันที่ขอ: <strong className="text-slate-900">{formatRequestDateSummary(req, 6)}</strong>
+                              </span>
+                              {isNonConsecutiveDates(resolveRequestDates(req)) && (
+                                <span className="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-800 text-[10px] font-semibold">
+                                  หลายวันไม่ติดกัน
+                                </span>
+                              )}
                             </p>
                             <p>เหตุผล: {req.reason}</p>
                             {req.substituteName && (
@@ -1237,7 +1246,7 @@ export function ExecutiveHrDashboard({
                         </div>
                         <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
                           <span className="font-mono-nums">
-                            {LEAVE_TYPE_LABELS[req.leaveType]} · {req.startDate} ({req.totalDays} วัน)
+                            {LEAVE_TYPE_LABELS[req.leaveType]} · {formatRequestDateSummary(req, 3)} ({req.totalDays} วัน)
                           </span>
                           <button
                             type="button"

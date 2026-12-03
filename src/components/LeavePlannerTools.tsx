@@ -12,6 +12,7 @@ import { DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import {
   DAILY_LEAVE_HARD_CAP,
   LEAVE_TYPE_LABELS,
+  resolveRequestDates,
   type HolidayItem,
   type LeaveRequest,
   type LeaveType,
@@ -102,10 +103,20 @@ export function LeavePlannerTools({
 
     approved.forEach((req) => {
       byType[req.leaveType] = (byType[req.leaveType] || 0) + req.totalDays;
-      const start = new Date(`${req.startDate}T00:00:00`);
-      if (!Number.isNaN(start.getTime()) && start.getFullYear() === currentYear) {
-        monthlyDays[start.getMonth()] += req.totalDays;
-      }
+      const dates = resolveRequestDates(req, 90);
+      const totalSelected = Math.max(1, dates.length);
+      const yearPrefix = `${currentYear}-`;
+      const monthCounts = new Map<number, number>();
+      dates.forEach((iso) => {
+        if (!iso.startsWith(yearPrefix)) return;
+        const m = Number(iso.slice(5, 7)) - 1;
+        if (m >= 0 && m <= 11) {
+          monthCounts.set(m, (monthCounts.get(m) || 0) + 1);
+        }
+      });
+      monthCounts.forEach((cnt, m) => {
+        monthlyDays[m] += Math.round(((req.totalDays * cnt) / totalSelected) * 10) / 10;
+      });
     });
 
     const totalApprovedDaysYtd = monthlyDays.reduce((s, n) => s + n, 0);

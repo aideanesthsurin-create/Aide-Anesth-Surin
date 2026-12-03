@@ -33,7 +33,7 @@ import { AnimatedNumber } from './AnimatedNumber';
 import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { ResilientImage } from './ResilientImage';
-import { calculateWorkingDaysWithHolidays, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
+import { calculateWorkingDaysForDates, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import {
   adminCreateLeaveRequest,
   adminCreateStaffMember,
@@ -72,15 +72,21 @@ import {
   DEFAULT_BOOKING_DEADLINES,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  formatRequestDateSummary,
   formatThaiMonthYear,
+  formatThaiShortDate,
   getAnnualCarryOverCap,
   getMonthDeadlineStatus,
+  isNonConsecutiveDates,
   ITA_CATEGORY_LABELS,
   ITA_STATUS_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
   MAX_ALBUM_GALLERY_PHOTOS,
+  MAX_MULTI_BOOKING_DATES,
+  normalizeSelectedDates,
+  resolveRequestDates,
   ROLE_LABELS,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
@@ -243,6 +249,9 @@ export function AdminBackofficeView({
   const [newReqForm, setNewReqForm] = useState({
     applicantUid: allUsers[0]?.uid || '',
     leaveType: 'annual' as LeaveType,
+    dateMode: 'multi' as 'multi' | 'range',
+    selectedDates: [todayIso] as string[],
+    draftDate: todayIso,
     startDate: todayIso,
     endDate: todayIso,
     totalDays: 1,
@@ -258,6 +267,9 @@ export function AdminBackofficeView({
   const [savingReqEdit, setSavingReqEdit] = useState(false);
   const [editReqForm, setEditReqForm] = useState({
     leaveType: 'annual' as LeaveType,
+    dateMode: 'range' as 'multi' | 'range',
+    selectedDates: [todayIso] as string[],
+    draftDate: todayIso,
     startDate: todayIso,
     endDate: todayIso,
     totalDays: 1,
@@ -415,6 +427,7 @@ export function AdminBackofficeView({
         r.applicantName.toLowerCase().includes(q) ||
         r.reason.toLowerCase().includes(q) ||
         r.startDate.includes(q) ||
+        resolveRequestDates(r, 90).some((d) => d.includes(q)) ||
         r.requestId.toLowerCase().includes(q)
       );
     });
@@ -597,18 +610,38 @@ export function AdminBackofficeView({
   }
 
   // Handlers: Leave Request CRUD
+  const newReqResolvedDates = useMemo(() => {
+    if (newReqForm.dateMode === 'multi') {
+      return normalizeSelectedDates(newReqForm.selectedDates, MAX_MULTI_BOOKING_DATES);
+    }
+    return enumerateDateSpan(newReqForm.startDate, newReqForm.endDate, 90);
+  }, [newReqForm.dateMode, newReqForm.selectedDates, newReqForm.startDate, newReqForm.endDate]);
+
   const newReqBlockedDates = useMemo(() => {
     if (newReqForm.status !== 'pending' && newReqForm.status !== 'approved') return [];
-    return enumerateDateSpan(newReqForm.startDate, newReqForm.endDate, 90).filter(
+    return newReqResolvedDates.filter(
       (d) => (dailyCountMap.get(d) || 0) >= DAILY_LEAVE_HARD_CAP
     );
-  }, [newReqForm.startDate, newReqForm.endDate, newReqForm.status, dailyCountMap]);
+  }, [newReqResolvedDates, newReqForm.status, dailyCountMap]);
+
+  function computeAdminFormDays(dates: string[], lt: LeaveType, portion: DayPortion): number {
+    if (dates.length === 0) return 0;
+    if (dates.length === 1 && portion !== 'full') return 0.5;
+    const isSched = LEAVE_TYPE_SHORT_CODES[lt]?.isScheduleRequest ?? false;
+    const bd = calculateWorkingDaysForDates(dates, mergedHolidays, isSched);
+    const raw = isSched ? bd.calendarDays : bd.workingDays;
+    return Math.max(0.5, raw || dates.length);
+  }
 
   async function handleCreateRequestSubmit(e: React.FormEvent) {
     e.preventDefault();
     const applicant = allUsers.find((u) => u.uid === newReqForm.applicantUid);
     if (!applicant) {
       setFeedback({ type: 'err', text: 'กรุณาเลือกเจ้าหน้าที่ผู้ลา' });
+      return;
+    }
+    if (newReqResolvedDates.length === 0) {
+      setFeedback({ type: 'err', text: 'กรุณาเลือกวันที่อย่างน้อย 1 วัน' });
       return;
     }
     setCreatingReq(true);
@@ -618,10 +651,11 @@ export function AdminBackofficeView({
         applicant,
         adminUser: currentUser,
         leaveType: newReqForm.leaveType,
-        startDate: newReqForm.startDate,
-        endDate: newReqForm.endDate,
+        startDate: newReqResolvedDates[0],
+        endDate: newReqResolvedDates[newReqResolvedDates.length - 1],
+        selectedDates: newReqResolvedDates,
         totalDays: newReqForm.totalDays,
-        dayPortion: newReqForm.dayPortion,
+        dayPortion: newReqResolvedDates.length === 1 ? newReqForm.dayPortion : 'full',
         reason: newReqForm.reason || 'ลาราชการ (บันทึกโดยแอดมิน)',
         substituteName: newReqForm.substituteName,
         contactDuringLeave: newReqForm.contactDuringLeave,
@@ -644,9 +678,14 @@ export function AdminBackofficeView({
   }
 
   function openEditRequest(req: LeaveRequest) {
+    const resolved = resolveRequestDates(req, 90);
+    const nonConsec = isNonConsecutiveDates(resolved);
     setEditingRequest(req);
     setEditReqForm({
       leaveType: req.leaveType,
+      dateMode: nonConsec ? 'multi' : 'range',
+      selectedDates: resolved,
+      draftDate: resolved[0] || req.startDate,
       startDate: req.startDate,
       endDate: req.endDate,
       totalDays: req.totalDays,
@@ -661,13 +700,32 @@ export function AdminBackofficeView({
   async function handleUpdateRequestSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!editingRequest) return;
+    const resolvedDates =
+      editReqForm.dateMode === 'multi'
+        ? normalizeSelectedDates(editReqForm.selectedDates, MAX_MULTI_BOOKING_DATES)
+        : enumerateDateSpan(editReqForm.startDate, editReqForm.endDate, 90);
+    if (resolvedDates.length === 0) {
+      setFeedback({ type: 'err', text: 'กรุณาเลือกวันที่อย่างน้อย 1 วัน' });
+      return;
+    }
     setSavingReqEdit(true);
     setFeedback(null);
     try {
       await adminUpdateLeaveRequest({
         existingRequest: editingRequest,
         adminUser: currentUser,
-        updates: editReqForm,
+        updates: {
+          leaveType: editReqForm.leaveType,
+          startDate: resolvedDates[0],
+          endDate: resolvedDates[resolvedDates.length - 1],
+          selectedDates: resolvedDates,
+          totalDays: editReqForm.totalDays,
+          dayPortion: resolvedDates.length === 1 ? editReqForm.dayPortion : 'full',
+          reason: editReqForm.reason,
+          substituteName: editReqForm.substituteName,
+          status: editReqForm.status,
+          supervisorNote: editReqForm.supervisorNote,
+        },
       });
       setFeedback({
         type: 'ok',
@@ -1138,7 +1196,7 @@ export function AdminBackofficeView({
   const duePreLeaveRequests = useMemo(
     () =>
       allRequests.filter(
-        (r) => r.status === 'approved' && r.startDate === reminderTargetDate
+        (r) => r.status === 'approved' && resolveRequestDates(r, 90).includes(reminderTargetDate)
       ),
     [allRequests, reminderTargetDate]
   );
@@ -1653,7 +1711,12 @@ export function AdminBackofficeView({
                       )}
                     </td>
                     <td className="py-3.5 px-3 text-xs font-mono-nums text-slate-700">
-                      {req.startDate} – {req.endDate}
+                      <div>{formatRequestDateSummary(req, 4)}</div>
+                      {isNonConsecutiveDates(resolveRequestDates(req)) && (
+                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-800 text-[10px] font-sans font-semibold">
+                          หลายวันไม่ติดกัน
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 px-3 text-right font-mono-nums font-semibold text-slate-900">
                       {req.totalDays}
@@ -3447,18 +3510,14 @@ export function AdminBackofficeView({
                       value={newReqForm.leaveType}
                       onChange={(e) => {
                         const lt = e.target.value as LeaveType;
-                        const isSched = LEAVE_TYPE_SHORT_CODES[lt]?.isScheduleRequest ?? false;
-                        const bd = calculateWorkingDaysWithHolidays(
-                          newReqForm.startDate,
-                          newReqForm.endDate,
-                          mergedHolidays,
-                          isSched
-                        );
-                        const rawDays = isSched ? bd.calendarDays : bd.workingDays;
+                        const dates =
+                          newReqForm.dateMode === 'multi'
+                            ? normalizeSelectedDates(newReqForm.selectedDates, MAX_MULTI_BOOKING_DATES)
+                            : enumerateDateSpan(newReqForm.startDate, newReqForm.endDate, 90);
                         setNewReqForm((p) => ({
                           ...p,
                           leaveType: lt,
-                          totalDays: p.dayPortion === 'full' ? Math.max(1, rawDays) : 0.5,
+                          totalDays: computeAdminFormDays(dates, lt, dates.length === 1 ? p.dayPortion : 'full'),
                         }));
                       }}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
@@ -3482,62 +3541,166 @@ export function AdminBackofficeView({
                       <option value="rejected">ไม่อนุมัติ</option>
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">ตั้งแต่วันที่</label>
-                    <input
-                      type="date"
-                      required
-                      value={newReqForm.startDate}
-                      onChange={(e) => {
-                        const sd = e.target.value;
-                        const ed = sd > newReqForm.endDate ? sd : newReqForm.endDate;
-                        const isSched =
-                          LEAVE_TYPE_SHORT_CODES[newReqForm.leaveType]?.isScheduleRequest ?? false;
-                        const bd = calculateWorkingDaysWithHolidays(sd, ed, mergedHolidays, isSched);
-                        const nextPortion: DayPortion = sd === ed ? newReqForm.dayPortion : 'full';
-                        const rawDays = isSched ? bd.calendarDays : bd.workingDays;
-                        setNewReqForm((p) => ({
-                          ...p,
-                          startDate: sd,
-                          endDate: ed,
-                          dayPortion: nextPortion,
-                          totalDays: nextPortion === 'full' ? Math.max(1, rawDays) : 0.5,
-                        }));
-                      }}
-                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
-                    />
+
+                  <div className="sm:col-span-2 space-y-2.5 border border-slate-200 rounded-xl p-3 bg-slate-50/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700">วันที่ขอลา / ขอหยุด</span>
+                      <div className="inline-flex p-0.5 bg-white border border-slate-200 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fromSpan = enumerateDateSpan(newReqForm.startDate, newReqForm.endDate, MAX_MULTI_BOOKING_DATES);
+                            const nextDates = fromSpan.length > 0 ? fromSpan : [todayIso];
+                            setNewReqForm((p) => ({
+                              ...p,
+                              dateMode: 'multi',
+                              selectedDates: nextDates,
+                              totalDays: computeAdminFormDays(nextDates, p.leaveType, nextDates.length === 1 ? p.dayPortion : 'full'),
+                            }));
+                          }}
+                          className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                            newReqForm.dateMode === 'multi' ? 'bg-violet-900 text-white' : 'text-slate-600'
+                          }`}
+                        >
+                          หลายวัน (ไม่ติดกันได้)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sorted = normalizeSelectedDates(newReqForm.selectedDates, MAX_MULTI_BOOKING_DATES);
+                            const sd = sorted[0] || newReqForm.startDate;
+                            const ed = sorted[sorted.length - 1] || sd;
+                            const span = enumerateDateSpan(sd, ed, 90);
+                            setNewReqForm((p) => ({
+                              ...p,
+                              dateMode: 'range',
+                              startDate: sd,
+                              endDate: ed,
+                              dayPortion: span.length === 1 ? p.dayPortion : 'full',
+                              totalDays: computeAdminFormDays(span, p.leaveType, span.length === 1 ? p.dayPortion : 'full'),
+                            }));
+                          }}
+                          className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                            newReqForm.dateMode === 'range' ? 'bg-violet-900 text-white' : 'text-slate-600'
+                          }`}
+                        >
+                          ช่วงวันต่อเนื่อง
+                        </button>
+                      </div>
+                    </div>
+
+                    {newReqForm.dateMode === 'multi' ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="date"
+                            value={newReqForm.draftDate}
+                            onChange={(e) => setNewReqForm((p) => ({ ...p, draftDate: e.target.value }))}
+                            className="flex-1 min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-mono-nums bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!SCHEMA_LIMITS.DATE_PATTERN.test(newReqForm.draftDate)) return;
+                              const nextDates = normalizeSelectedDates(
+                                [...newReqForm.selectedDates, newReqForm.draftDate],
+                                MAX_MULTI_BOOKING_DATES
+                              );
+                              const nextPortion: DayPortion = nextDates.length === 1 ? newReqForm.dayPortion : 'full';
+                              setNewReqForm((p) => ({
+                                ...p,
+                                selectedDates: nextDates,
+                                startDate: nextDates[0] || p.startDate,
+                                endDate: nextDates[nextDates.length - 1] || p.endDate,
+                                dayPortion: nextPortion,
+                                totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion),
+                              }));
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 bg-violet-900 text-white text-xs font-semibold rounded-lg hover:bg-violet-800 cursor-pointer shrink-0"
+                          >
+                            + เพิ่มวัน
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {newReqForm.selectedDates.map((iso) => (
+                            <span
+                              key={iso}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-violet-200 text-xs font-mono-nums text-violet-950"
+                            >
+                              {formatThaiShortDate(iso)}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextDates = newReqForm.selectedDates.filter((d) => d !== iso);
+                                  const nextPortion: DayPortion = nextDates.length === 1 ? newReqForm.dayPortion : 'full';
+                                  setNewReqForm((p) => ({
+                                    ...p,
+                                    selectedDates: nextDates,
+                                    dayPortion: nextPortion,
+                                    totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion),
+                                  }));
+                                }}
+                                className="text-slate-400 hover:text-red-700 font-bold cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                          {newReqForm.selectedDates.length === 0 && (
+                            <span className="text-[11px] text-slate-500">ยังไม่ได้เลือกวันที่</span>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">ตั้งแต่วันที่</label>
+                          <input
+                            type="date"
+                            required
+                            value={newReqForm.startDate}
+                            onChange={(e) => {
+                              const sd = e.target.value;
+                              const ed = sd > newReqForm.endDate ? sd : newReqForm.endDate;
+                              const span = enumerateDateSpan(sd, ed, 90);
+                              const nextPortion: DayPortion = span.length === 1 ? newReqForm.dayPortion : 'full';
+                              setNewReqForm((p) => ({
+                                ...p,
+                                startDate: sd,
+                                endDate: ed,
+                                dayPortion: nextPortion,
+                                totalDays: computeAdminFormDays(span, p.leaveType, nextPortion),
+                              }));
+                            }}
+                            className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">ถึงวันที่</label>
+                          <input
+                            type="date"
+                            required
+                            min={newReqForm.startDate}
+                            value={newReqForm.endDate}
+                            onChange={(e) => {
+                              const ed = e.target.value;
+                              const span = enumerateDateSpan(newReqForm.startDate, ed, 90);
+                              const nextPortion: DayPortion = span.length === 1 ? newReqForm.dayPortion : 'full';
+                              setNewReqForm((p) => ({
+                                ...p,
+                                endDate: ed,
+                                dayPortion: nextPortion,
+                                totalDays: computeAdminFormDays(span, p.leaveType, nextPortion),
+                              }));
+                            }}
+                            className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums bg-white"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">ถึงวันที่</label>
-                    <input
-                      type="date"
-                      required
-                      min={newReqForm.startDate}
-                      value={newReqForm.endDate}
-                      onChange={(e) => {
-                        const ed = e.target.value;
-                        const isSched =
-                          LEAVE_TYPE_SHORT_CODES[newReqForm.leaveType]?.isScheduleRequest ?? false;
-                        const bd = calculateWorkingDaysWithHolidays(
-                          newReqForm.startDate,
-                          ed,
-                          mergedHolidays,
-                          isSched
-                        );
-                        const nextPortion: DayPortion =
-                          newReqForm.startDate === ed ? newReqForm.dayPortion : 'full';
-                        const rawDays = isSched ? bd.calendarDays : bd.workingDays;
-                        setNewReqForm((p) => ({
-                          ...p,
-                          endDate: ed,
-                          dayPortion: nextPortion,
-                          totalDays: nextPortion === 'full' ? Math.max(1, rawDays) : 0.5,
-                        }));
-                      }}
-                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
-                    />
-                  </div>
-                  {newReqForm.startDate === newReqForm.endDate && (
+
+                  {newReqResolvedDates.length === 1 && (
                     <div className="sm:col-span-2">
                       <label className="block text-xs font-medium text-slate-700 mb-1">
                         ช่วงเวลาการลา (เต็มวัน / ครึ่งวัน 0.5 วัน)
@@ -3609,7 +3772,7 @@ export function AdminBackofficeView({
                   </button>
                   <button
                     type="submit"
-                    disabled={creatingReq || newReqBlockedDates.length > 0}
+                    disabled={creatingReq || newReqBlockedDates.length > 0 || newReqResolvedDates.length === 0}
                     className="min-h-[42px] px-5 py-2 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-50 cursor-pointer"
                   >
                     {creatingReq ? 'กำลังบันทึก...' : 'บันทึกรายการลา'}
@@ -3678,52 +3841,168 @@ export function AdminBackofficeView({
                       ))}
                     </select>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">ตั้งแต่วันที่</label>
-                    <input
-                      type="date"
-                      required
-                      value={editReqForm.startDate}
-                      onChange={(e) => {
-                        const sd = e.target.value;
-                        setEditReqForm((p) => {
-                          const ed = sd > p.endDate ? sd : p.endDate;
-                          const nextPortion: DayPortion = sd === ed ? p.dayPortion : 'full';
-                          return {
-                            ...p,
-                            startDate: sd,
-                            endDate: ed,
-                            dayPortion: nextPortion,
-                            totalDays: nextPortion === 'full' ? p.totalDays : 0.5,
-                          };
-                        });
-                      }}
-                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
-                    />
+
+                  <div className="sm:col-span-2 space-y-2.5 border border-slate-200 rounded-xl p-3 bg-slate-50/60">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-slate-700">วันที่ขอลา / ขอหยุด</span>
+                      <div className="inline-flex p-0.5 bg-white border border-slate-200 rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fromSpan = enumerateDateSpan(editReqForm.startDate, editReqForm.endDate, MAX_MULTI_BOOKING_DATES);
+                            const nextDates = fromSpan.length > 0 ? fromSpan : editReqForm.selectedDates;
+                            setEditReqForm((p) => ({
+                              ...p,
+                              dateMode: 'multi',
+                              selectedDates: nextDates,
+                              totalDays: computeAdminFormDays(nextDates, p.leaveType, nextDates.length === 1 ? p.dayPortion : 'full'),
+                            }));
+                          }}
+                          className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                            editReqForm.dateMode === 'multi' ? 'bg-violet-900 text-white' : 'text-slate-600'
+                          }`}
+                        >
+                          หลายวัน (ไม่ติดกันได้)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const sorted = normalizeSelectedDates(editReqForm.selectedDates, MAX_MULTI_BOOKING_DATES);
+                            const sd = sorted[0] || editReqForm.startDate;
+                            const ed = sorted[sorted.length - 1] || sd;
+                            const span = enumerateDateSpan(sd, ed, 90);
+                            setEditReqForm((p) => ({
+                              ...p,
+                              dateMode: 'range',
+                              startDate: sd,
+                              endDate: ed,
+                              dayPortion: span.length === 1 ? p.dayPortion : 'full',
+                              totalDays: computeAdminFormDays(span, p.leaveType, span.length === 1 ? p.dayPortion : 'full'),
+                            }));
+                          }}
+                          className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                            editReqForm.dateMode === 'range' ? 'bg-violet-900 text-white' : 'text-slate-600'
+                          }`}
+                        >
+                          ช่วงวันต่อเนื่อง
+                        </button>
+                      </div>
+                    </div>
+
+                    {editReqForm.dateMode === 'multi' ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="date"
+                            value={editReqForm.draftDate}
+                            onChange={(e) => setEditReqForm((p) => ({ ...p, draftDate: e.target.value }))}
+                            className="flex-1 min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-mono-nums bg-white"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!SCHEMA_LIMITS.DATE_PATTERN.test(editReqForm.draftDate)) return;
+                              const nextDates = normalizeSelectedDates(
+                                [...editReqForm.selectedDates, editReqForm.draftDate],
+                                MAX_MULTI_BOOKING_DATES
+                              );
+                              const nextPortion: DayPortion = nextDates.length === 1 ? editReqForm.dayPortion : 'full';
+                              setEditReqForm((p) => ({
+                                ...p,
+                                selectedDates: nextDates,
+                                startDate: nextDates[0] || p.startDate,
+                                endDate: nextDates[nextDates.length - 1] || p.endDate,
+                                dayPortion: nextPortion,
+                                totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion),
+                              }));
+                            }}
+                            className="min-h-[38px] px-3 py-1.5 bg-violet-900 text-white text-xs font-semibold rounded-lg hover:bg-violet-800 cursor-pointer shrink-0"
+                          >
+                            + เพิ่มวัน
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {editReqForm.selectedDates.map((iso) => (
+                            <span
+                              key={iso}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-violet-200 text-xs font-mono-nums text-violet-950"
+                            >
+                              {formatThaiShortDate(iso)}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const nextDates = editReqForm.selectedDates.filter((d) => d !== iso);
+                                  const nextPortion: DayPortion = nextDates.length === 1 ? editReqForm.dayPortion : 'full';
+                                  setEditReqForm((p) => ({
+                                    ...p,
+                                    selectedDates: nextDates,
+                                    dayPortion: nextPortion,
+                                    totalDays: computeAdminFormDays(nextDates, p.leaveType, nextPortion),
+                                  }));
+                                }}
+                                className="text-slate-400 hover:text-red-700 font-bold cursor-pointer"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">ตั้งแต่วันที่</label>
+                          <input
+                            type="date"
+                            required
+                            value={editReqForm.startDate}
+                            onChange={(e) => {
+                              const sd = e.target.value;
+                              setEditReqForm((p) => {
+                                const ed = sd > p.endDate ? sd : p.endDate;
+                                const span = enumerateDateSpan(sd, ed, 90);
+                                const nextPortion: DayPortion = span.length === 1 ? p.dayPortion : 'full';
+                                return {
+                                  ...p,
+                                  startDate: sd,
+                                  endDate: ed,
+                                  dayPortion: nextPortion,
+                                  totalDays: nextPortion === 'full' ? p.totalDays : 0.5,
+                                };
+                              });
+                            }}
+                            className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums bg-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-slate-600 mb-1">ถึงวันที่</label>
+                          <input
+                            type="date"
+                            required
+                            min={editReqForm.startDate}
+                            value={editReqForm.endDate}
+                            onChange={(e) => {
+                              const ed = e.target.value;
+                              setEditReqForm((p) => {
+                                const span = enumerateDateSpan(p.startDate, ed, 90);
+                                const nextPortion: DayPortion = span.length === 1 ? p.dayPortion : 'full';
+                                return {
+                                  ...p,
+                                  endDate: ed,
+                                  dayPortion: nextPortion,
+                                  totalDays: nextPortion === 'full' ? p.totalDays : 0.5,
+                                };
+                              });
+                            }}
+                            className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums bg-white"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">ถึงวันที่</label>
-                    <input
-                      type="date"
-                      required
-                      min={editReqForm.startDate}
-                      value={editReqForm.endDate}
-                      onChange={(e) => {
-                        const ed = e.target.value;
-                        setEditReqForm((p) => {
-                          const nextPortion: DayPortion = p.startDate === ed ? p.dayPortion : 'full';
-                          return {
-                            ...p,
-                            endDate: ed,
-                            dayPortion: nextPortion,
-                            totalDays: nextPortion === 'full' ? p.totalDays : 0.5,
-                          };
-                        });
-                      }}
-                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
-                    />
-                  </div>
-                  {editReqForm.startDate === editReqForm.endDate && (
+
+                  {((editReqForm.dateMode === 'multi' && editReqForm.selectedDates.length === 1) ||
+                    (editReqForm.dateMode === 'range' && editReqForm.startDate === editReqForm.endDate)) && (
                     <div className="sm:col-span-2">
                       <label className="block text-xs font-medium text-slate-700 mb-1">
                         ช่วงเวลาการลา (เต็มวัน / ครึ่งวัน 0.5 วัน)
@@ -3799,8 +4078,8 @@ export function AdminBackofficeView({
                   </button>
                   <button
                     type="submit"
-                    disabled={savingReqEdit}
-                    className="min-h-[42px] px-5 py-2 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 cursor-pointer"
+                    disabled={savingReqEdit || (editReqForm.dateMode === 'multi' && editReqForm.selectedDates.length === 0)}
+                    className="min-h-[42px] px-5 py-2 bg-violet-900 text-white text-sm font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-50 cursor-pointer"
                   >
                     {savingReqEdit ? 'กำลังบันทึก...' : 'บันทึกการเปลี่ยนแปลง'}
                   </button>
@@ -3826,7 +4105,7 @@ export function AdminBackofficeView({
                 <div>
                   <h3 className="text-base font-bold text-slate-900">ยืนยันการลบคำขอลา</h3>
                   <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                    คุณต้องการลบคำขอลาของ <strong>{deletingRequest.applicantName}</strong> ({deletingRequest.startDate} – {deletingRequest.endDate}) หรือไม่? ระบบจะคืนโควต้าวันลาและจำนวนผู้ลาต่อวันให้อัตโนมัติ
+                    คุณต้องการลบคำขอลาของ <strong>{deletingRequest.applicantName}</strong> ({formatRequestDateSummary(deletingRequest, 6)}) หรือไม่? ระบบจะคืนโควต้าวันลาและจำนวนผู้ลาต่อวันให้อัตโนมัติ
                   </p>
                 </div>
               </div>

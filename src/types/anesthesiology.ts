@@ -60,6 +60,7 @@ export const SCHEMA_LIMITS = {
 } as const;
 
 export const MAX_ALBUM_GALLERY_PHOTOS = 12;
+export const MAX_MULTI_BOOKING_DATES = 60;
 
 export function getAnnualCarryOverCap(serviceTenureYears?: number): number {
   return (serviceTenureYears ?? 0) >= 10 ? 30 : 20;
@@ -168,6 +169,7 @@ export interface LeaveCoverageSlot {
   leaveType?: LeaveType;
   startDate: string;
   endDate: string;
+  selectedDates?: string[];
   dayPortion?: DayPortion;
   status: LeaveStatus;
   createdAt?: Timestamp | null;
@@ -183,6 +185,7 @@ export interface LeaveRequest {
   leaveType: LeaveType;
   startDate: string;
   endDate: string;
+  selectedDates?: string[];
   totalDays: number;
   dayPortion?: DayPortion;
   reason: string;
@@ -452,6 +455,87 @@ export function formatThaiMonthYear(yyyyMm: string, full = false): string {
   if (!y || !m || m < 1 || m > 12) return yyyyMm;
   const label = full ? THAI_MONTH_FULL[m - 1] : THAI_MONTH_ABBR[m - 1];
   return `${label} ${y + 543}`;
+}
+
+export function formatThaiShortDate(iso: string): string {
+  if (!SCHEMA_LIMITS.DATE_PATTERN.test(iso)) return iso;
+  const [yStr, mStr, dStr] = iso.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  if (!y || !m || !d || m < 1 || m > 12) return iso;
+  return `${d} ${THAI_MONTH_ABBR[m - 1]} ${y + 543}`;
+}
+
+export function enumerateContiguousDates(startDate: string, endDate: string, maxDays = 90): string[] {
+  if (!SCHEMA_LIMITS.DATE_PATTERN.test(startDate) || !SCHEMA_LIMITS.DATE_PATTERN.test(endDate)) {
+    return [];
+  }
+  const start = new Date(`${startDate}T00:00:00`);
+  const end = new Date(`${endDate}T00:00:00`);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return [];
+  const dates: string[] = [];
+  const cursor = new Date(start);
+  while (cursor <= end && dates.length < maxDays) {
+    const yyyy = cursor.getFullYear();
+    const mm = String(cursor.getMonth() + 1).padStart(2, '0');
+    const dd = String(cursor.getDate()).padStart(2, '0');
+    dates.push(`${yyyy}-${mm}-${dd}`);
+    cursor.setDate(cursor.getDate() + 1);
+  }
+  return dates;
+}
+
+export function normalizeSelectedDates(dates: string[], maxDays = MAX_MULTI_BOOKING_DATES): string[] {
+  const unique = new Set<string>();
+  for (const raw of dates) {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!SCHEMA_LIMITS.DATE_PATTERN.test(trimmed)) continue;
+    const d = new Date(`${trimmed}T00:00:00`);
+    if (Number.isNaN(d.getTime())) continue;
+    unique.add(trimmed);
+  }
+  return Array.from(unique).sort().slice(0, maxDays);
+}
+
+export function resolveRequestDates(
+  item: { startDate: string; endDate: string; selectedDates?: string[] },
+  maxDays = 90
+): string[] {
+  if (Array.isArray(item.selectedDates) && item.selectedDates.length > 0) {
+    const normalized = normalizeSelectedDates(item.selectedDates, maxDays);
+    if (normalized.length > 0) return normalized;
+  }
+  return enumerateContiguousDates(item.startDate, item.endDate, maxDays);
+}
+
+export function isNonConsecutiveDates(dates: string[]): boolean {
+  if (dates.length <= 1) return false;
+  const sorted = normalizeSelectedDates(dates, 365);
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = new Date(`${sorted[i - 1]}T00:00:00`);
+    const cur = new Date(`${sorted[i]}T00:00:00`);
+    const diffDays = Math.round((cur.getTime() - prev.getTime()) / 86400000);
+    if (diffDays !== 1) return true;
+  }
+  return false;
+}
+
+export function formatRequestDateSummary(
+  item: { startDate: string; endDate: string; selectedDates?: string[] },
+  maxInline = 4
+): string {
+  const dates = resolveRequestDates(item);
+  if (dates.length === 0) return item.startDate;
+  if (dates.length === 1) return formatThaiShortDate(dates[0]);
+  if (!isNonConsecutiveDates(dates)) {
+    return `${formatThaiShortDate(dates[0])} – ${formatThaiShortDate(dates[dates.length - 1])}`;
+  }
+  if (dates.length <= maxInline) {
+    return dates.map((d) => formatThaiShortDate(d)).join(', ');
+  }
+  const head = dates.slice(0, maxInline).map((d) => formatThaiShortDate(d)).join(', ');
+  return `${head} (+อีก ${dates.length - maxInline} วัน)`;
 }
 
 export interface MonthDeadlineEvaluation {

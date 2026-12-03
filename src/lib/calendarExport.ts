@@ -1,6 +1,9 @@
 import {
+  formatRequestDateSummary,
+  isNonConsecutiveDates,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
+  resolveRequestDates,
   SHIFT_TYPE_LABELS,
   type LeaveRequest,
   type ShiftAssignment,
@@ -55,13 +58,34 @@ function formatUtcStamp(): string {
     .replace(/\.\d{3}Z$/, 'Z');
 }
 
+function groupConsecutiveDateRuns(sortedDates: string[]): Array<{ start: string; end: string }> {
+  if (sortedDates.length === 0) return [];
+  const runs: Array<{ start: string; end: string }> = [];
+  let runStart = sortedDates[0];
+  let prev = sortedDates[0];
+  for (let i = 1; i < sortedDates.length; i += 1) {
+    const cur = sortedDates[i];
+    const expectedNext = addDaysIso(prev, 1);
+    if (cur === expectedNext) {
+      prev = cur;
+    } else {
+      runs.push({ start: runStart, end: prev });
+      runStart = cur;
+      prev = cur;
+    }
+  }
+  runs.push({ start: runStart, end: prev });
+  return runs;
+}
+
 function buildLeaveEventLines(req: LeaveRequest, dtStamp: string): string[] {
-  const startCompact = toCompactDate(req.startDate);
-  const exclusiveEndCompact = toCompactDate(addDaysIso(req.endDate, 1));
+  const dates = resolveRequestDates(req);
+  const nonConsecutive = isNonConsecutiveDates(dates);
   const summary = `${LEAVE_TYPE_LABELS[req.leaveType]} (${LEAVE_STATUS_LABELS[req.status]}) - ${req.applicantName}`;
   const description = [
     `ผู้ขอลา: ${req.applicantName} (${req.applicantPosition})`,
-    `ประเภท: ${LEAVE_TYPE_LABELS[req.leaveType]} (${req.totalDays} วันทำการ)`,
+    `ประเภท: ${LEAVE_TYPE_LABELS[req.leaveType]} (${req.totalDays} วัน)`,
+    `วันที่เลือก: ${formatRequestDateSummary(req, 10)}`,
     `เหตุผล: ${req.reason}`,
     req.substituteName ? `ผู้ปฏิบัติงานแทน: ${req.substituteName}` : '',
     `เลขที่อ้างอิง: ${req.requestId}`,
@@ -69,17 +93,25 @@ function buildLeaveEventLines(req: LeaveRequest, dtStamp: string): string[] {
     .filter(Boolean)
     .join('\n');
 
-  return [
-    'BEGIN:VEVENT',
-    `UID:leave-${req.requestId}@anesth-surin.hospital`,
-    `DTSTAMP:${dtStamp}`,
-    `DTSTART;VALUE=DATE:${startCompact}`,
-    `DTEND;VALUE=DATE:${exclusiveEndCompact}`,
-    `SUMMARY:${escapeIcsText(summary)}`,
-    `DESCRIPTION:${escapeIcsText(description)}`,
-    `LOCATION:${escapeIcsText('กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์')}`,
-    'END:VEVENT',
-  ];
+  const runs = nonConsecutive ? groupConsecutiveDateRuns(dates) : [{ start: req.startDate, end: req.endDate }];
+  const lines: string[] = [];
+  runs.forEach((run, idx) => {
+    const startCompact = toCompactDate(run.start);
+    const exclusiveEndCompact = toCompactDate(addDaysIso(run.end, 1));
+    const uidSuffix = runs.length > 1 ? `-${idx + 1}` : '';
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:leave-${req.requestId}${uidSuffix}@anesth-surin.hospital`,
+      `DTSTAMP:${dtStamp}`,
+      `DTSTART;VALUE=DATE:${startCompact}`,
+      `DTEND;VALUE=DATE:${exclusiveEndCompact}`,
+      `SUMMARY:${escapeIcsText(summary)}`,
+      `DESCRIPTION:${escapeIcsText(description)}`,
+      `LOCATION:${escapeIcsText('กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์')}`,
+      'END:VEVENT'
+    );
+  });
+  return lines;
 }
 
 function buildShiftEventLines(shift: ShiftAssignment, dtStamp: string): string[] {
