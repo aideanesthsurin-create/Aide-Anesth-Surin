@@ -43,9 +43,11 @@ import {
   testFirestoreConnection,
 } from './lib/firebase';
 import {
+  completePasswordReset,
   ensureUserProfileAndContact,
   requestPasswordReset,
   signInWithUsernamePassword,
+  verifyResetActionCode,
 } from './lib/leaveService';
 import {
   ANNOUNCEMENT_CATEGORY_LABELS,
@@ -140,6 +142,17 @@ export default function App() {
   const [resetIdentifier, setResetIdentifier] = useState<string>('');
   const [sendingReset, setSendingReset] = useState<boolean>(false);
   const [resetFeedback, setResetFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [resetSuccessBanner, setResetSuccessBanner] = useState<string | null>(null);
+
+  // In-app Firebase password reset action-code (?mode=resetPassword&oobCode=...) handler
+  const [actionResetModalOpen, setActionResetModalOpen] = useState<boolean>(false);
+  const [actionResetOobCode, setActionResetOobCode] = useState<string>('');
+  const [actionResetChecking, setActionResetChecking] = useState<boolean>(false);
+  const [actionResetEmail, setActionResetEmail] = useState<string>('');
+  const [actionResetError, setActionResetError] = useState<string | null>(null);
+  const [actionNewPassword, setActionNewPassword] = useState<string>('');
+  const [actionConfirmPassword, setActionConfirmPassword] = useState<string>('');
+  const [actionResetSaving, setActionResetSaving] = useState<boolean>(false);
 
   // News Alert Bell Drawer & Seen Tracking
   const [newsPopoverOpen, setNewsPopoverOpen] = useState<boolean>(false);
@@ -188,6 +201,44 @@ export default function App() {
       // Ignore storage quota issues
     }
   }, [seenAnnouncementIds]);
+
+  // Handle Firebase Auth resetPassword action links or return from Firebase hosted reset page
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode');
+    const oobCode = params.get('oobCode');
+    const authAction = params.get('authAction');
+
+    if (mode === 'resetPassword' && oobCode) {
+      setActionResetModalOpen(true);
+      setActionResetOobCode(oobCode);
+      setActionResetChecking(true);
+      setActionResetError(null);
+      verifyResetActionCode(oobCode)
+        .then((email) => {
+          setActionResetEmail(email);
+        })
+        .catch((err) => {
+          setActionResetError(
+            err instanceof Error
+              ? err.message
+              : 'ลิงก์ตั้งรหัสผ่านใหม่หมดอายุแล้วหรือถูกใช้งานไปแล้ว กรุณาขอลิงก์ใหม่อีกครั้ง'
+          );
+        })
+        .finally(() => {
+          setActionResetChecking(false);
+        });
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, document.title, cleanUrl);
+    } else if (authAction === 'passwordResetDone') {
+      const cleanUrl = window.location.pathname + window.location.hash;
+      window.history.replaceState({}, document.title, cleanUrl);
+      setResetSuccessBanner('ตั้งรหัสผ่านใหม่เรียบร้อยแล้ว สามารถเข้าสู่ระบบด้วยรหัสผ่านใหม่ได้ทันที');
+      setLoginTab('credentials');
+      setShowResetForm(false);
+      setSignInModalOpen(true);
+    }
+  }, []);
 
   // Close News Alert popover on outside click or Escape
   useEffect(() => {
@@ -774,11 +825,12 @@ export default function App() {
     e.preventDefault();
     setSendingReset(true);
     setResetFeedback(null);
+    setResetSuccessBanner(null);
     try {
       const target = await requestPasswordReset(resetIdentifier || loginUsername);
       setResetFeedback({
         type: 'ok',
-        text: `ส่งลิงก์สำหรับตั้งรหัสผ่านใหม่ไปยังอีเมล ${target} เรียบร้อยแล้ว กรุณาตรวจสอบกล่องจดหมายหรือสแปม`,
+        text: `ส่งลิงก์ตั้งรหัสผ่านใหม่ไปที่ ${target} แล้ว (ลิงก์มีอายุ 1 ชั่วโมง และใช้ได้เพียง 1 ครั้ง กรุณาเปิดจากอีเมลล่าสุดทันที หรือใช้วิธีเข้าสู่ระบบด้วยบัญชี Google)`,
       });
     } catch (err) {
       setResetFeedback({
@@ -787,6 +839,42 @@ export default function App() {
       });
     } finally {
       setSendingReset(false);
+    }
+  }
+
+  async function handleCompleteActionPasswordReset(e: React.FormEvent) {
+    e.preventDefault();
+    if (actionNewPassword.length < 6) {
+      setActionResetError('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+      return;
+    }
+    if (actionNewPassword !== actionConfirmPassword) {
+      setActionResetError('รหัสผ่านใหม่และการยืนยันรหัสผ่านไม่ตรงกัน');
+      return;
+    }
+    setActionResetSaving(true);
+    setActionResetError(null);
+    try {
+      await completePasswordReset(actionResetOobCode, actionNewPassword);
+      const completedEmail = actionResetEmail;
+      setActionResetModalOpen(false);
+      setActionNewPassword('');
+      setActionConfirmPassword('');
+      if (completedEmail) {
+        setLoginUsername(completedEmail);
+      }
+      setResetSuccessBanner('บันทึกรหัสผ่านใหม่เรียบร้อยแล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่านใหม่');
+      setLoginTab('credentials');
+      setShowResetForm(false);
+      setSignInModalOpen(true);
+    } catch (err) {
+      setActionResetError(
+        err instanceof Error
+          ? err.message
+          : 'ไม่สามารถบันทึกรหัสผ่านใหม่ได้ กรุณาขอลิงก์รีเซ็ตใหม่อีกครั้ง'
+      );
+    } finally {
+      setActionResetSaving(false);
     }
   }
 
@@ -1121,8 +1209,13 @@ export default function App() {
                   {loginTab === 'credentials' ? (
                     showResetForm ? (
                       <form onSubmit={handlePasswordResetSubmit} className="space-y-4">
-                        <div className="bg-violet-50/70 border border-violet-200/80 rounded-2xl p-4 text-xs text-slate-700 leading-relaxed">
-                          กรอก <strong>อีเมลที่ลงทะเบียนไว้</strong> หรือชื่อผู้ใช้งาน (Username) ระบบจะส่งลิงก์ตั้งรหัสผ่านใหม่ให้ทางอีเมล หรือแนะนำวิธีติดต่อ HR หากเป็นบัญชี Username ภายใน
+                        <div className="bg-violet-50/70 border border-violet-200/80 rounded-2xl p-4 text-xs text-slate-700 leading-relaxed space-y-1.5">
+                          <p>
+                            กรอก <strong>อีเมลที่ลงทะเบียนไว้</strong> หรือชื่อผู้ใช้งาน (Username) เพื่อรับลิงก์ตั้งรหัสผ่านใหม่
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            หมายเหตุ: ลิงก์รีเซ็ตมีอายุ 1 ชั่วโมงและใช้ได้ 1 ครั้ง หากขึ้นว่าหมดอายุหรือถูกใช้งานไปแล้ว ให้กดส่งคำขอใหม่แล้วเปิดจากอีเมลล่าสุดทันที (สำหรับอีเมล @gmail.com สามารถเข้าสู่ระบบผ่านแท็บ <strong>บัญชี Google</strong> ได้ทันทีโดยไม่ต้องใช้รหัสผ่าน)
+                          </p>
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1561,6 +1654,12 @@ export default function App() {
                     </button>
                   </div>
 
+                  {resetSuccessBanner && (
+                    <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                      {resetSuccessBanner}
+                    </p>
+                  )}
+
                   {authError && (
                     <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-3">
                       {authError}
@@ -1570,8 +1669,11 @@ export default function App() {
                   {loginTab === 'credentials' ? (
                     showResetForm ? (
                       <form onSubmit={handlePasswordResetSubmit} className="space-y-4">
-                        <div className="bg-violet-50/70 border border-violet-200/80 rounded-xl p-3.5 text-xs text-slate-700 leading-relaxed">
-                          กรอกอีเมลที่ผูกกับบัญชี หรือ Username เพื่อส่งคำขอรีเซ็ตรหัสผ่าน
+                        <div className="bg-violet-50/70 border border-violet-200/80 rounded-xl p-3.5 text-xs text-slate-700 leading-relaxed space-y-1">
+                          <p>กรอกอีเมลที่ผูกกับบัญชี หรือ Username เพื่อส่งคำขอรีเซ็ตรหัสผ่าน</p>
+                          <p className="text-[11px] text-slate-500">
+                            ลิงก์มีอายุ 1 ชั่วโมงและใช้ได้ 1 ครั้ง · หากใช้ @gmail.com สามารถสลับไปแท็บ <strong>บัญชี Google</strong> ได้ทันที
+                          </p>
                         </div>
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1.5">
@@ -1701,6 +1803,132 @@ export default function App() {
                         {signingIn ? 'กำลังเชื่อมต่อบัญชี Google...' : 'ดำเนินการต่อด้วย Google'}
                       </button>
                     </div>
+                  )}
+                </div>
+              </motion.div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* In-App Firebase Password Reset Action Modal (handles ?mode=resetPassword&oobCode=... and expired link recovery) */}
+        <AnimatePresence>
+          {actionResetModalOpen && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+            >
+              <motion.div
+                initial={{ opacity: 0, y: 12, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 8, scale: 0.98 }}
+                transition={{ duration: 0.2, ease: VIEW_EASE }}
+                className="w-full max-w-md bg-white border border-violet-200/80 rounded-3xl shadow-2xl overflow-hidden"
+              >
+                <div className="px-6 py-5 bg-gradient-to-r from-violet-950 via-purple-900 to-violet-900 text-white flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <KeyRound className="w-5 h-5 text-violet-200" />
+                    <div>
+                      <h2 className="text-base font-bold">ตั้งรหัสผ่านใหม่</h2>
+                      <p className="text-[11px] text-violet-200">
+                        {actionResetEmail || 'กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActionResetModalOpen(false)}
+                    className="p-1.5 text-violet-200 hover:text-white hover:bg-white/10 rounded-xl cursor-pointer"
+                    aria-label="ปิดหน้าต่างตั้งรหัสผ่านใหม่"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="p-6 space-y-4">
+                  {actionResetChecking ? (
+                    <div className="py-6 text-center space-y-2 text-xs text-slate-600">
+                      <div className="w-7 h-7 border-2 border-violet-900 border-t-transparent rounded-full animate-spin mx-auto" />
+                      <p>กำลังตรวจสอบความถูกต้องของลิงก์รีเซ็ตรหัสผ่าน...</p>
+                    </div>
+                  ) : actionResetError && !actionResetEmail ? (
+                    <div className="space-y-4">
+                      <div className="bg-red-50 border border-red-200 rounded-2xl p-4 text-xs text-red-800 leading-relaxed space-y-1.5">
+                        <p className="font-bold">ลิงก์ตั้งรหัสผ่านหมดอายุหรือถูกใช้งานไปแล้ว</p>
+                        <p>{actionResetError}</p>
+                      </div>
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionResetModalOpen(false);
+                            setLoginTab('credentials');
+                            setResetFeedback(null);
+                            setShowResetForm(true);
+                            setSignInModalOpen(true);
+                          }}
+                          className="w-full min-h-[44px] px-4 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 cursor-pointer"
+                        >
+                          ขอลิงก์ตั้งรหัสผ่านใหม่ทันที
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActionResetModalOpen(false);
+                            handleGoogleSignIn(true);
+                          }}
+                          className="w-full min-h-[44px] px-4 py-2.5 border border-violet-200 bg-violet-50 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer"
+                        >
+                          เข้าสู่ระบบด้วยบัญชี Google แทน
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleCompleteActionPasswordReset} className="space-y-4">
+                      {actionResetError && (
+                        <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-3">
+                          {actionResetError}
+                        </p>
+                      )}
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          autoComplete="new-password"
+                          value={actionNewPassword}
+                          onChange={(e) => setActionNewPassword(e.target.value)}
+                          placeholder="กรอกรหัสผ่านใหม่"
+                          className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                          ยืนยันรหัสผ่านใหม่
+                        </label>
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          autoComplete="new-password"
+                          value={actionConfirmPassword}
+                          onChange={(e) => setActionConfirmPassword(e.target.value)}
+                          placeholder="กรอกรหัสผ่านใหม่อีกครั้ง"
+                          className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                        />
+                      </div>
+                      <button
+                        type="submit"
+                        disabled={actionResetSaving}
+                        className="w-full min-h-[44px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 cursor-pointer"
+                      >
+                        {actionResetSaving ? 'กำลังบันทึก...' : 'บันทึกรหัสผ่านใหม่'}
+                      </button>
+                    </form>
                   )}
                 </div>
               </motion.div>

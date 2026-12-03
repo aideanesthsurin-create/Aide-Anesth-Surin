@@ -10,11 +10,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  confirmPasswordReset,
   EmailAuthProvider,
   reauthenticateWithCredential,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   updatePassword,
+  verifyPasswordResetCode,
   type User,
 } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType, provisionAuthUser } from './firebase';
@@ -474,7 +476,30 @@ export async function requestPasswordReset(usernameOrEmail: string): Promise<str
     );
   }
 
+  const continueOrigin =
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  const actionCodeSettings = continueOrigin
+    ? {
+        url: `${continueOrigin}/?authAction=passwordResetDone`,
+        handleCodeInApp: false,
+      }
+    : undefined;
+
   try {
+    if (actionCodeSettings) {
+      try {
+        await sendPasswordResetEmail(auth, targetEmail, actionCodeSettings);
+        return targetEmail;
+      } catch (innerErr) {
+        const innerCode = (innerErr as { code?: string })?.code || '';
+        if (
+          innerCode !== 'auth/unauthorized-continue-uri' &&
+          innerCode !== 'auth/invalid-continue-uri'
+        ) {
+          throw innerErr;
+        }
+      }
+    }
     await sendPasswordResetEmail(auth, targetEmail);
     return targetEmail;
   } catch (err) {
@@ -484,6 +509,54 @@ export async function requestPasswordReset(usernameOrEmail: string): Promise<str
     }
     if (code === 'auth/invalid-email') {
       throw new Error('รูปแบบอีเมลไม่ถูกต้อง');
+    }
+    if (code === 'auth/too-many-requests') {
+      throw new Error('มีการขอส่งลิงก์ตั้งรหัสผ่านใหม่หลายครั้งเกินไป กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
+    }
+    throw err;
+  }
+}
+
+export async function verifyResetActionCode(oobCode: string): Promise<string> {
+  const cleanCode = oobCode.trim();
+  if (!cleanCode) {
+    throw new Error('ไม่พบรหัสยืนยันการรีเซ็ตรหัสผ่านในลิงก์');
+  }
+  try {
+    return await verifyPasswordResetCode(auth, cleanCode);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
+      throw new Error(
+        'ลิงก์ตั้งรหัสผ่านใหม่หมดอายุแล้ว (มีอายุ 1 ชั่วโมง) หรือถูกใช้งาน/เปิดตรวจสอบไปแล้ว กรุณากดขอลิงก์ใหม่อีกครั้ง'
+      );
+    }
+    throw err;
+  }
+}
+
+export async function completePasswordReset(
+  oobCode: string,
+  newPassword: string
+): Promise<void> {
+  const cleanCode = oobCode.trim();
+  if (!cleanCode) {
+    throw new Error('ไม่พบรหัสยืนยันการรีเซ็ตรหัสผ่าน');
+  }
+  if (newPassword.length < 6) {
+    throw new Error('รหัสผ่านใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+  }
+  try {
+    await confirmPasswordReset(auth, cleanCode, newPassword);
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/expired-action-code' || code === 'auth/invalid-action-code') {
+      throw new Error(
+        'ลิงก์ตั้งรหัสผ่านใหม่หมดอายุแล้วหรือถูกใช้งานไปแล้ว กรุณากดขอลิงก์ใหม่อีกครั้ง'
+      );
+    }
+    if (code === 'auth/weak-password') {
+      throw new Error('รหัสผ่านใหม่ไม่ปลอดภัยเพียงพอ (ต้องมีอย่างน้อย 6 ตัวอักษร)');
     }
     throw err;
   }
