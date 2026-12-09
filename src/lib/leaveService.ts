@@ -11,6 +11,8 @@ import {
 } from 'firebase/firestore';
 import {
   confirmPasswordReset,
+  createUserWithEmailAndPassword,
+  deleteUser,
   EmailAuthProvider,
   reauthenticateWithCredential,
   sendPasswordResetEmail,
@@ -58,6 +60,9 @@ import {
   type LeaveRequest,
   type LeaveStatus,
   type LeaveType,
+  type MemberRegistrationApplication,
+  type MemberRegistrationAuthMethod,
+  type MemberRegistrationStatus,
   type NotificationStatus,
   type ShiftAssignment,
   type ShiftSwapRequest,
@@ -223,10 +228,33 @@ export async function getActiveReviewerUids(): Promise<string[]> {
   }
 }
 
+let activeSelfRegistrationPromise: Promise<void> | null = null;
+
+export async function waitForPendingRegistration(): Promise<void> {
+  if (activeSelfRegistrationPromise) {
+    try {
+      await activeSelfRegistrationPromise;
+    } catch {
+      // Registration failed and cleaned up; continue normally
+    }
+  }
+}
+
+export async function checkHasExistingProfile(uid: string): Promise<boolean> {
+  await waitForPendingRegistration();
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists();
+  } catch {
+    return false;
+  }
+}
+
 export async function ensureUserProfileAndContact(firebaseUser: User): Promise<{
   profile: UserProfile;
   contact: UserPrivateContact;
 }> {
+  await waitForPendingRegistration();
   const uid = firebaseUser.uid;
   const userDocRef = doc(db, 'users', uid);
   const contactDocRef = doc(db, 'users', uid, 'private', 'contact');
@@ -2937,5 +2965,302 @@ export async function adminDeleteItaFeedback(feedbackId: string): Promise<void> 
     await deleteDoc(doc(db, 'ita_feedback', feedbackId));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `ita_feedback/${feedbackId}`);
+  }
+}
+
+// --- Self-Service Member Registration & HR Verification ---
+
+export async function checkUsernameAvailability(rawUsername: string): Promise<{
+  available: boolean;
+  normalized: string;
+  reason?: string;
+}> {
+  const normalized = normalizeUsername(rawUsername);
+  if (!normalized) {
+    return {
+      available: false,
+      normalized: '',
+      reason: 'กรุณากรอกชื่อผู้ใช้งาน (Username)',
+    };
+  }
+  if (
+    normalized.length < SCHEMA_LIMITS.USERNAME_MIN ||
+    normalized.length > SCHEMA_LIMITS.USERNAME_MAX ||
+    !SCHEMA_LIMITS.USERNAME_PATTERN.test(normalized)
+  ) {
+    return {
+      available: false,
+      normalized,
+      reason: `Username ต้องยาว ${SCHEMA_LIMITS.USERNAME_MIN}–${SCHEMA_LIMITS.USERNAME_MAX} ตัวอักษร (ใช้ได้เฉพาะ a-z, 0-9, ., _, -)`,
+    };
+  }
+  try {
+    const snap = await getDoc(doc(db, 'usernames', normalized));
+    if (snap.exists()) {
+      return {
+        available: false,
+        normalized,
+        reason: `ชื่อผู้ใช้งาน "${normalized}" มีผู้ใช้งานแล้ว กรุณาเลือกชื่ออื่น`,
+      };
+    }
+    return { available: true, normalized };
+  } catch {
+    return {
+      available: false,
+      normalized,
+      reason: 'ไม่สามารถตรวจสอบชื่อผู้ใช้งานได้ในขณะนี้',
+    };
+  }
+}
+
+export interface SelfRegistrationInput {
+  authMethod: MemberRegistrationAuthMethod;
+  username: string;
+  password?: string;
+  displayName: string;
+  position: string;
+  departmentGroup: DepartmentGroup;
+  employmentType: EmploymentType;
+  serviceTenureYears: number;
+  email: string;
+  phone: string;
+  lineUserId: string;
+  emailNotifyEnabled: boolean;
+  lineNotifyEnabled: boolean;
+  note: string;
+}
+
+export async function submitSelfRegistrationApplication(
+  params: SelfRegistrationInput
+): Promise<{ uid: string; registrationId: string; username: string }> {
+  const safeName = clampString(params.displayName, SCHEMA_LIMITS.NAME_MAX);
+  const safePos = clampString(params.position, SCHEMA_LIMITS.POSITION_MAX);
+  if (!safeName) {
+    throw new BusinessValidationError('กรุณากรอกชื่อ-นามสกุล');
+  }
+  if (!safePos) {
+    throw new BusinessValidationError('กรุณากรอกตำแหน่งงาน');
+  }
+
+  const cleanUsername = params.username.trim() ? normalizeUsername(params.username) : '';
+  if (params.authMethod === 'password' && !cleanUsername) {
+    throw new BusinessValidationError('กรุณากำหนดชื่อผู้ใช้งาน (Username) สำหรับเข้าสู่ระบบ');
+  }
+  if (cleanUsername) {
+    if (
+      cleanUsername.length < SCHEMA_LIMITS.USERNAME_MIN ||
+      cleanUsername.length > SCHEMA_LIMITS.USERNAME_MAX ||
+      !SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUsername)
+    ) {
+      throw new BusinessValidationError(
+        `Username ต้องมี ${SCHEMA_LIMITS.USERNAME_MIN}–${SCHEMA_LIMITS.USERNAME_MAX} ตัวอักษร และใช้ได้เฉพาะ a-z, 0-9, ., _, -`
+      );
+    }
+    const existingLookup = await getDoc(doc(db, 'usernames', cleanUsername));
+    if (existingLookup.exists()) {
+      throw new BusinessValidationError(`ชื่อผู้ใช้งาน "${cleanUsername}" ถูกใช้งานแล้ว กรุณาเลือกชื่ออื่น`);
+    }
+  }
+
+  if (params.authMethod === 'password') {
+    const rawPassword = params.password || '';
+    if (rawPassword.length < 6) {
+      throw new BusinessValidationError('รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+    }
+  } else {
+    const curUser = auth.currentUser;
+    if (!curUser || !curUser.emailVerified) {
+      throw new BusinessValidationError('กรุณาเชื่อมต่อและยืนยันตัวตนด้วยบัญชี Google ก่อนส่งแบบฟอร์ม');
+    }
+    const existingProfile = await getDoc(doc(db, 'users', curUser.uid));
+    if (existingProfile.exists()) {
+      throw new BusinessValidationError('บัญชี Google นี้ได้ลงทะเบียนเป็นสมาชิกในระบบเรียบร้อยแล้ว');
+    }
+  }
+
+  const safeTenure = Math.max(0, Math.min(50, Math.round(Number(params.serviceTenureYears) || 0)));
+  const registrationId = generateSafeId('reg');
+  let resultUid = '';
+
+  const runRegistration = async () => {
+    let createdAuthUser: User | null = null;
+    let uid = '';
+    let authEmailForLookup = '';
+
+    if (params.authMethod === 'password') {
+      const loginAliasEmail = `${cleanUsername}@${STAFF_AUTH_EMAIL_DOMAIN}`;
+      try {
+        const cred = await createUserWithEmailAndPassword(
+          auth,
+          loginAliasEmail,
+          params.password || ''
+        );
+        createdAuthUser = cred.user;
+        uid = cred.user.uid;
+        authEmailForLookup = loginAliasEmail;
+      } catch (err) {
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'auth/operation-not-allowed') {
+          throw new BusinessValidationError(
+            'ผู้ดูแลระบบยังไม่ได้เปิดใช้งาน Email/Password Sign-in ใน Firebase Console (Authentication → Sign-in method) ท่านสามารถกดปุ่ม "สมัครด้วยบัญชี Google" ด้านล่างแทนได้ทันที'
+          );
+        }
+        if (code === 'auth/email-already-in-use') {
+          throw new BusinessValidationError(`ชื่อผู้ใช้งาน "${cleanUsername}" ถูกใช้สร้างบัญชีในระบบแล้ว`);
+        }
+        if (code === 'auth/weak-password') {
+          throw new BusinessValidationError('รหัสผ่านไม่ปลอดภัยเพียงพอ (ต้องมีอย่างน้อย 6 ตัวอักษร)');
+        }
+        if (code === 'auth/invalid-email') {
+          throw new BusinessValidationError('รูปแบบ Username ไม่ถูกต้อง กรุณาใช้ตัวอักษรภาษาอังกฤษ a-z, 0-9, ., _, -');
+        }
+        throw err;
+      }
+    } else {
+      const curUser = auth.currentUser!;
+      uid = curUser.uid;
+      authEmailForLookup = curUser.email || `${cleanUsername || uid}@${STAFF_AUTH_EMAIL_DOMAIN}`;
+    }
+
+    resultUid = uid;
+
+    try {
+      const reviewerUids = await getActiveReviewerUids();
+      const safeContactEmail = clampString(
+        params.email || (params.authMethod === 'google' ? auth.currentUser?.email || '' : ''),
+        SCHEMA_LIMITS.EMAIL_MAX
+      );
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', uid), {
+        uid,
+        ...(cleanUsername ? { username: cleanUsername } : {}),
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: params.departmentGroup,
+        employmentType: params.employmentType,
+        role: 'staff' as UserRole,
+        serviceTenureYears: safeTenure,
+        annualQuota: 10,
+        annualCarryOver: 0,
+        annualUsed: 0,
+        sickQuota: 60,
+        sickUsed: 0,
+        personalQuota: 45,
+        personalUsed: 0,
+        trainingUsed: 0,
+        maternityUsed: 0,
+        ordinationUsed: 0,
+        authorizedReviewerUids: reviewerUids,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'users', uid, 'private', 'contact'), {
+        uid,
+        email: safeContactEmail,
+        phone: clampString(params.phone, SCHEMA_LIMITS.PHONE_MAX),
+        lineUserId: clampString(params.lineUserId, SCHEMA_LIMITS.LINE_ID_MAX),
+        emailNotifyEnabled: Boolean(params.emailNotifyEnabled),
+        lineNotifyEnabled: Boolean(params.lineNotifyEnabled),
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'staff_directory', uid), {
+        uid,
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: params.departmentGroup,
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (cleanUsername) {
+        batch.set(doc(db, 'usernames', cleanUsername), {
+          username: cleanUsername,
+          authEmail: authEmailForLookup,
+          uid,
+          displayName: safeName,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      batch.set(doc(db, 'member_registrations', registrationId), {
+        registrationId,
+        applicantUid: uid,
+        username: cleanUsername,
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: params.departmentGroup,
+        employmentType: params.employmentType,
+        serviceTenureYears: safeTenure,
+        authMethod: params.authMethod,
+        note: clampString(params.note, SCHEMA_LIMITS.NOTE_MAX),
+        reviewStatus: 'pending_hr_review' as MemberRegistrationStatus,
+        reviewerNote: '',
+        reviewedByUid: '',
+        reviewedByName: '',
+        authorizedReviewerUids: reviewerUids,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    } catch (batchErr) {
+      if (createdAuthUser) {
+        await deleteUser(createdAuthUser).catch(() => undefined);
+      }
+      if (batchErr instanceof BusinessValidationError) {
+        throw batchErr;
+      }
+      handleFirestoreError(batchErr, OperationType.CREATE, `member_registrations/${registrationId}`);
+    }
+  };
+
+  const trackedPromise = runRegistration();
+  activeSelfRegistrationPromise = trackedPromise;
+  try {
+    await trackedPromise;
+    return { uid: resultUid, registrationId, username: cleanUsername };
+  } finally {
+    if (activeSelfRegistrationPromise === trackedPromise) {
+      activeSelfRegistrationPromise = null;
+    }
+  }
+}
+
+export async function reviewMemberRegistration(params: {
+  application: MemberRegistrationApplication;
+  reviewer: UserProfile;
+  reviewStatus: 'verified' | 'rejected';
+  reviewerNote: string;
+}): Promise<void> {
+  const safeNote = clampString(params.reviewerNote, SCHEMA_LIMITS.NOTE_MAX);
+  try {
+    await updateDoc(doc(db, 'member_registrations', params.application.registrationId), {
+      reviewStatus: params.reviewStatus,
+      reviewerNote: safeNote,
+      reviewedByUid: params.reviewer.uid,
+      reviewedByName: clampString(params.reviewer.displayName, SCHEMA_LIMITS.NAME_MAX) || 'ผู้ดูแลระบบ',
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorUid: params.reviewer.uid,
+      actorName: params.reviewer.displayName,
+      action:
+        params.reviewStatus === 'verified'
+          ? 'member_registration_verify'
+          : 'member_registration_reject',
+      targetType: 'member_registration',
+      targetId: params.application.registrationId,
+      summary: `${params.reviewStatus === 'verified' ? 'ยืนยันข้อมูลสมาชิกใหม่' : 'แจ้งแก้ไขข้อมูลสมาชิกใหม่'}ของ ${params.application.displayName}${safeNote ? ` (${safeNote})` : ''}`,
+      reviewerUids: params.application.authorizedReviewerUids,
+    });
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      OperationType.UPDATE,
+      `member_registrations/${params.application.registrationId}`
+    );
   }
 }

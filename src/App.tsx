@@ -25,12 +25,14 @@ import {
   Megaphone,
   ShieldCheck,
   User as UserIcon,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { AdminBackofficeView } from './components/AdminBackofficeView';
 import { ExecutiveHrDashboard } from './components/ExecutiveHrDashboard';
 import { LeaveBookingView } from './components/LeaveBookingView';
+import { MemberRegistrationModal } from './components/MemberRegistrationModal';
 import { PortalPages, type PublicPageTab } from './components/PortalPages';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAPromptBanner';
 import { DEFAULT_ANNOUNCEMENTS } from './data/departmentContent';
@@ -43,16 +45,19 @@ import {
   testFirestoreConnection,
 } from './lib/firebase';
 import {
+  checkHasExistingProfile,
   completePasswordReset,
   ensureUserProfileAndContact,
   requestPasswordReset,
   signInWithUsernamePassword,
   verifyResetActionCode,
+  waitForPendingRegistration,
 } from './lib/leaveService';
 import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_BOOKING_DEADLINES,
+  REGISTRATION_STATUS_LABELS,
   ROLE_LABELS,
   type ActivityAlbumItem,
   type Announcement,
@@ -63,6 +68,8 @@ import {
   type ItaFeedbackItem,
   type LeaveCoverageSlot,
   type LeaveRequest,
+  type MemberRegistrationApplication,
+  type MemberRegistrationAuthMethod,
   type NotificationLog,
   type ShiftAssignment,
   type ShiftSwapRequest,
@@ -154,6 +161,11 @@ export default function App() {
   const [actionConfirmPassword, setActionConfirmPassword] = useState<string>('');
   const [actionResetSaving, setActionResetSaving] = useState<boolean>(false);
 
+  // Self-service Member Registration & Google onboarding state
+  const [registrationModalOpen, setRegistrationModalOpen] = useState<boolean>(false);
+  const [pendingGoogleRegistrationUser, setPendingGoogleRegistrationUser] = useState<User | null>(null);
+  const [registrationWelcomeBanner, setRegistrationWelcomeBanner] = useState<string | null>(null);
+
   // News Alert Bell Drawer & Seen Tracking
   const [newsPopoverOpen, setNewsPopoverOpen] = useState<boolean>(false);
   const [seenAnnouncementIds, setSeenAnnouncementIds] = useState<string[]>(() =>
@@ -189,6 +201,8 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [myItaFeedbacks, setMyItaFeedbacks] = useState<ItaFeedbackItem[]>([]);
   const [allItaFeedbacks, setAllItaFeedbacks] = useState<ItaFeedbackItem[]>([]);
+  const [myRegistrations, setMyRegistrations] = useState<MemberRegistrationApplication[]>([]);
+  const [allRegistrations, setAllRegistrations] = useState<MemberRegistrationApplication[]>([]);
 
   // Persist seen news IDs
   useEffect(() => {
@@ -303,6 +317,7 @@ export default function App() {
       if (!user) {
         setProfile(null);
         setContact(null);
+        setPendingGoogleRegistrationUser(null);
         setMyRequests([]);
         setSubstituteRequests([]);
         setDailyLeaveCounts([]);
@@ -323,6 +338,8 @@ export default function App() {
         setAuditLogs([]);
         setMyItaFeedbacks([]);
         setAllItaFeedbacks([]);
+        setMyRegistrations([]);
+        setAllRegistrations([]);
         return;
       }
 
@@ -336,6 +353,22 @@ export default function App() {
       setLoadingProfile(true);
       setAuthError(null);
       try {
+        await waitForPendingRegistration();
+        const isBootstrap = Boolean(
+          user.emailVerified && user.email === BOOTSTRAP_ADMIN_EMAIL
+        );
+        if (!isBootstrap) {
+          const hasProfile = await checkHasExistingProfile(user.uid);
+          if (!hasProfile) {
+            setProfile(null);
+            setContact(null);
+            setPendingGoogleRegistrationUser(user);
+            setSignInModalOpen(false);
+            setRegistrationModalOpen(true);
+            return;
+          }
+        }
+        setPendingGoogleRegistrationUser(null);
         const { profile: initialProfile, contact: initialContact } =
           await ensureUserProfileAndContact(user);
         setProfile(initialProfile);
@@ -683,7 +716,41 @@ export default function App() {
       )
     );
 
+    unsubscribers.push(
+      onSnapshot(
+        query(collection(db, 'member_registrations'), where('applicantUid', '==', uid)),
+        (snap) => {
+          const list = snap.docs.map((d) => d.data() as MemberRegistrationApplication);
+          list.sort(
+            (a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)
+          );
+          setMyRegistrations(list);
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'member_registrations')
+      )
+    );
+
     if (isHrOrAdmin) {
+      const regQuery = isBootstrap
+        ? collection(db, 'member_registrations')
+        : query(
+            collection(db, 'member_registrations'),
+            where('authorizedReviewerUids', 'array-contains', uid)
+          );
+      unsubscribers.push(
+        onSnapshot(
+          regQuery,
+          (snap) => {
+            const list = snap.docs.map((d) => d.data() as MemberRegistrationApplication);
+            list.sort(
+              (a, b) => (b.createdAt?.toMillis?.() ?? 0) - (a.createdAt?.toMillis?.() ?? 0)
+            );
+            setAllRegistrations(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'member_registrations')
+        )
+      );
+
       const auditQuery = isBootstrap
         ? collection(db, 'audit_logs')
         : query(
@@ -765,6 +832,77 @@ export default function App() {
     setRedirectToLeaveOnSignIn(redirectAfter);
     setLoginTab(defaultTab);
     setSignInModalOpen(true);
+  }
+
+  function openRegistrationModal(redirectAfter = true) {
+    setAuthError(null);
+    setRedirectToLeaveOnSignIn(redirectAfter);
+    setSignInModalOpen(false);
+    setRegistrationModalOpen(true);
+  }
+
+  async function handleConnectGoogleForRegistration(): Promise<User | null> {
+    try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      const user = cred.user;
+      const isBootstrap = Boolean(
+        user.emailVerified && user.email === BOOTSTRAP_ADMIN_EMAIL
+      );
+      if (isBootstrap || (await checkHasExistingProfile(user.uid))) {
+        setPendingGoogleRegistrationUser(null);
+        setRegistrationModalOpen(false);
+        const { profile: existingProfile, contact: existingContact } =
+          await ensureUserProfileAndContact(user);
+        setProfile(existingProfile);
+        setContact(existingContact);
+        setActiveView('leave');
+        return null;
+      }
+      setPendingGoogleRegistrationUser(user);
+      return user;
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/unauthorized-domain') {
+        throw new Error(
+          `โดเมน ${window.location.hostname} ยังไม่ได้รับอนุญาตสำหรับ Google Sign-In กรุณาเพิ่มโดเมนนี้ใน Firebase Authentication → Authorized domains หรือสมัครด้วย Username/Password`
+        );
+      }
+      throw err instanceof Error ? err : new Error('ไม่สามารถเชื่อมต่อบัญชี Google ได้');
+    }
+  }
+
+  async function handleCancelGoogleOnboarding() {
+    await signOut(auth);
+    setPendingGoogleRegistrationUser(null);
+  }
+
+  async function handleRegistrationSuccess(result: {
+    uid: string;
+    registrationId: string;
+    username: string;
+    authMethod: MemberRegistrationAuthMethod;
+  }) {
+    setRegistrationModalOpen(false);
+    setPendingGoogleRegistrationUser(null);
+    const curUser = auth.currentUser;
+    if (curUser && curUser.uid === result.uid) {
+      setLoadingProfile(true);
+      try {
+        const { profile: newProfile, contact: newContact } =
+          await ensureUserProfileAndContact(curUser);
+        setProfile(newProfile);
+        setContact(newContact);
+        setWorkspaceMode('my_leave');
+      } finally {
+        setLoadingProfile(false);
+      }
+    }
+    setRegistrationWelcomeBanner(
+      `ส่งแบบฟอร์มสมัครสมาชิกเรียบร้อยแล้ว${
+        result.username ? ` (Username: @${result.username})` : ''
+      } · สามารถจองวันลาได้ทันที โดยฝ่ายบุคคลจะตรวจสอบข้อมูลและปรับสิทธิวันลาสะสมให้ครบถ้วน`
+    );
+    setActiveView('leave');
   }
 
   async function handleGoogleSignIn(redirectOverride?: boolean) {
@@ -1065,7 +1203,7 @@ export default function App() {
                 </AnimatePresence>
               </div>
 
-              {firebaseUser && isAuthorizedSession(firebaseUser) ? (
+              {firebaseUser && isAuthorizedSession(firebaseUser) && profile ? (
                 activeView === 'leave' ? (
                   <motion.button
                     whileTap={{ scale: 0.97 }}
@@ -1088,16 +1226,28 @@ export default function App() {
                   </motion.button>
                 )
               ) : (
-                <motion.button
-                  whileTap={{ scale: 0.97 }}
-                  type="button"
-                  disabled={signingIn}
-                  onClick={() => openSignInModal(true, 'credentials')}
-                  className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-violet-900 to-purple-800 hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  เข้าสู่ระบบ
-                </motion.button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <motion.button
+                    whileTap={{ scale: 0.97 }}
+                    type="button"
+                    disabled={signingIn}
+                    onClick={() => openRegistrationModal(true)}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-1.5 text-xs font-semibold text-violet-900 bg-violet-50 hover:bg-violet-100 border border-violet-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>สมัครสมาชิก</span>
+                  </motion.button>
+                  <motion.button
+                    whileTap={{ scale: 0.97 }}
+                    type="button"
+                    disabled={signingIn}
+                    onClick={() => openSignInModal(true, 'credentials')}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 sm:px-4 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-violet-900 to-purple-800 hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>เข้าสู่ระบบ</span>
+                  </motion.button>
+                </div>
               )}
             </div>
           </div>
@@ -1139,6 +1289,47 @@ export default function App() {
                   <div className="h-6 w-48 bg-violet-100 rounded-lg animate-pulse" />
                   <div className="h-4 w-72 bg-violet-50 rounded-lg animate-pulse" />
                   <div className="h-32 w-full bg-violet-50/70 rounded-2xl animate-pulse" />
+                </div>
+              </motion.div>
+            ) : firebaseUser && isAuthorizedSession(firebaseUser) && (!profile || !contact) ? (
+              <motion.div
+                key="google-onboarding-gate"
+                initial={{ opacity: 0, y: 12 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.24, ease: VIEW_EASE }}
+                className="max-w-xl mx-auto px-4 py-12 sm:py-16"
+              >
+                <div className="surface-soft rounded-3xl p-7 sm:p-10 space-y-6 text-center">
+                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-900 to-purple-700 text-violet-100 flex items-center justify-center mx-auto shadow-md">
+                    <UserPlus className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-2">
+                    <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
+                      กรอกแบบฟอร์มการรับสมัครสมาชิก
+                    </h1>
+                    <p className="text-sm text-slate-600 leading-relaxed">
+                      บัญชี Google <strong className="text-violet-900">{firebaseUser.email}</strong> ยังไม่มีข้อมูลสมาชิกในกลุ่มงานวิสัญญีวิทยา กรุณากรอกแบบฟอร์มรับสมัครเพื่อเปิดใช้งานระบบจองวันลา
+                    </p>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setRegistrationModalOpen(true)}
+                      className="flex-1 min-h-[46px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 cursor-pointer inline-flex items-center justify-center gap-2"
+                    >
+                      <UserPlus className="w-4 h-4" />
+                      เปิดแบบฟอร์มสมัครสมาชิก
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleSignOut}
+                      className="min-h-[46px] px-4 py-2.5 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      เปลี่ยนบัญชี / ออกจากระบบ
+                    </button>
+                  </div>
                 </div>
               </motion.div>
             ) : !firebaseUser || !isAuthorizedSession(firebaseUser) || !profile || !contact ? (
@@ -1330,9 +1521,19 @@ export default function App() {
                           <KeyRound className="w-4 h-4" />
                           {signingIn ? 'กำลังตรวจสอบสิทธิ์...' : 'เข้าสู่ระบบด้วยชื่อผู้ใช้งาน'}
                         </motion.button>
-                        <p className="text-[11px] text-slate-500 text-center leading-relaxed">
-                          ยังไม่มีชื่อผู้ใช้งาน? ติดต่อแอดมิน/HR เพื่อออก Username และรหัสผ่าน หรือเข้าสู่ระบบผ่านบัญชี Google แล้วกำหนด Username ได้ในหน้าข้อมูลส่วนตัว
-                        </p>
+                        <div className="pt-2 border-t border-violet-100 text-center space-y-2.5">
+                          <p className="text-[11px] text-slate-500">
+                            ยังไม่มีบัญชีสมาชิกในกลุ่มงานวิสัญญีวิทยา?
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => openRegistrationModal(true)}
+                            className="w-full min-h-[44px] px-4 py-2.5 bg-violet-50 hover:bg-violet-100 border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+                          >
+                            <UserPlus className="w-4 h-4" />
+                            สมัครสมาชิกใหม่ (กรอกแบบฟอร์มการรับสมัคร)
+                          </button>
+                        </div>
                       </form>
                     )
                   ) : (
@@ -1348,6 +1549,14 @@ export default function App() {
                         <LogIn className="w-4 h-4" />
                         {signingIn ? 'กำลังเชื่อมต่อบัญชี Google...' : 'เข้าสู่ระบบด้วยบัญชี Google'}
                       </motion.button>
+                      <button
+                        type="button"
+                        onClick={() => openRegistrationModal(true)}
+                        className="w-full min-h-[44px] px-4 py-2.5 bg-violet-50 hover:bg-violet-100 border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        สมัครสมาชิกใหม่ (กรอกแบบฟอร์มการรับสมัคร)
+                      </button>
                       <p className="text-[11px] text-slate-500 text-center">
                         รองรับทั้งโทรศัพท์มือถือและคอมพิวเตอร์ · ข้อมูลติดต่อส่วนตัวถูกแยกเก็บรักษาอย่างปลอดภัย
                       </p>
@@ -1416,6 +1625,44 @@ export default function App() {
                   </div>
                 </div>
 
+                {/* Registration confirmation / HR status banner */}
+                {(registrationWelcomeBanner ||
+                  (myRegistrations[0] && myRegistrations[0].reviewStatus !== 'verified')) && (
+                  <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4 no-print">
+                    {registrationWelcomeBanner ? (
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 text-xs text-emerald-900">
+                        <span className="font-medium">{registrationWelcomeBanner}</span>
+                        <button
+                          type="button"
+                          onClick={() => setRegistrationWelcomeBanner(null)}
+                          className="text-emerald-700 font-semibold hover:underline cursor-pointer shrink-0"
+                        >
+                          รับทราบ
+                        </button>
+                      </div>
+                    ) : myRegistrations[0] ? (
+                      <div
+                        className={`rounded-2xl px-4 py-3 border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                          myRegistrations[0].reviewStatus === 'rejected'
+                            ? 'bg-red-50 border-red-200 text-red-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        <div>
+                          <span className="font-bold">
+                            สถานะใบสมัครสมาชิก: {REGISTRATION_STATUS_LABELS[myRegistrations[0].reviewStatus]}
+                          </span>
+                          {myRegistrations[0].reviewerNote && (
+                            <span className="ml-2 text-slate-700">
+                              · หมายเหตุจาก HR: {myRegistrations[0].reviewerNote}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+
                 <AnimatePresence mode="wait">
                   {workspaceMode === 'admin_console' && isAdminUser ? (
                     <motion.div
@@ -1440,6 +1687,7 @@ export default function App() {
                         allShiftSwaps={allShiftSwaps}
                         auditLogs={auditLogs}
                         allItaFeedbacks={allItaFeedbacks}
+                        memberRegistrations={allRegistrations}
                       />
                     </motion.div>
                   ) : workspaceMode === 'hr_dashboard' && isPrivilegedRole ? (
@@ -1464,6 +1712,7 @@ export default function App() {
                         allShiftSwaps={allShiftSwaps}
                         auditLogs={auditLogs}
                         allItaFeedbacks={allItaFeedbacks}
+                        memberRegistrations={allRegistrations}
                       />
                     </motion.div>
                   ) : (
@@ -1804,11 +2053,33 @@ export default function App() {
                       </button>
                     </div>
                   )}
+
+                  <div className="pt-3 border-t border-violet-100 text-center">
+                    <button
+                      type="button"
+                      onClick={() => openRegistrationModal(redirectToLeaveOnSignIn)}
+                      className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-violet-900 hover:underline cursor-pointer"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      ยังไม่มีบัญชีสมาชิก? สมัครสมาชิก (กรอกแบบฟอร์มการรับสมัคร)
+                    </button>
+                  </div>
                 </div>
               </motion.div>
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Self-Service Member Registration Form Modal */}
+        <MemberRegistrationModal
+          open={registrationModalOpen}
+          onClose={() => setRegistrationModalOpen(false)}
+          pendingGoogleUser={pendingGoogleRegistrationUser}
+          onConnectGoogleForRegistration={handleConnectGoogleForRegistration}
+          onCancelGoogleOnboarding={handleCancelGoogleOnboarding}
+          onRegistrationSuccess={handleRegistrationSuccess}
+          onSwitchToSignIn={() => openSignInModal(redirectToLeaveOnSignIn, 'credentials')}
+        />
 
         {/* In-App Firebase Password Reset Action Modal (handles ?mode=resetPassword&oobCode=... and expired link recovery) */}
         <AnimatePresence>

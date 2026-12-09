@@ -59,6 +59,7 @@ import {
   publishAnnouncement,
   removeAnnouncement,
   replyItaFeedback,
+  reviewMemberRegistration,
   reviewShiftSwapRequest,
   runFiscalYearEndRollover,
   saveBookingDeadlines,
@@ -93,6 +94,7 @@ import {
   MAX_ALBUM_GALLERY_PHOTOS,
   MAX_MULTI_BOOKING_DATES,
   normalizeSelectedDates,
+  REGISTRATION_STATUS_LABELS,
   resolveDayEntries,
   resolveDayLeaveType,
   resolveRequestDates,
@@ -121,6 +123,7 @@ import {
   type LeaveRequest,
   type LeaveStatus,
   type LeaveType,
+  type MemberRegistrationApplication,
   type NotificationLog,
   type ShiftAssignment,
   type ShiftSwapRequest,
@@ -145,6 +148,7 @@ interface AdminBackofficeViewProps {
   auditLogs: AuditLogEntry[];
   allItaFeedbacks: ItaFeedbackItem[];
   bookingDeadlines?: BookingDeadlinesConfig;
+  memberRegistrations?: MemberRegistrationApplication[];
 }
 
 type AdminTab =
@@ -188,11 +192,16 @@ export function AdminBackofficeView({
   auditLogs,
   allItaFeedbacks,
   bookingDeadlines = DEFAULT_BOOKING_DEADLINES,
+  memberRegistrations = [],
 }: AdminBackofficeViewProps) {
   const todayIso = getTodayIso();
   const tomorrowIso = getTomorrowIso();
   const [adminTab, setAdminTab] = useState<AdminTab>('users');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  // Member registration review states
+  const [regNoteById, setRegNoteById] = useState<Record<string, string>>({});
+  const [reviewingRegId, setReviewingRegId] = useState<string | null>(null);
 
   // Staff CRUD states
   const [userSearch, setUserSearch] = useState('');
@@ -1449,6 +1458,45 @@ export function AdminBackofficeView({
     }
   }
 
+  const pendingRegistrationsCount = useMemo(
+    () => memberRegistrations.filter((r) => r.reviewStatus === 'pending_hr_review').length,
+    [memberRegistrations]
+  );
+
+  async function handleReviewMemberRegistration(
+    app: MemberRegistrationApplication,
+    reviewStatus: 'verified' | 'rejected'
+  ) {
+    setReviewingRegId(app.registrationId);
+    setFeedback(null);
+    try {
+      const note =
+        regNoteById[app.registrationId] !== undefined
+          ? regNoteById[app.registrationId]
+          : app.reviewerNote;
+      await reviewMemberRegistration({
+        application: app,
+        reviewer: currentUser,
+        reviewStatus,
+        reviewerNote: note,
+      });
+      setFeedback({
+        type: 'ok',
+        text:
+          reviewStatus === 'verified'
+            ? `ยืนยันข้อมูลสมาชิก "${app.displayName}" เรียบร้อยแล้ว`
+            : `บันทึกแจ้งแก้ไขข้อมูลของ "${app.displayName}" แล้ว`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'err',
+        text: err instanceof Error ? err.message : 'ไม่สามารถบันทึกผลการตรวจสอบใบสมัครได้',
+      });
+    } finally {
+      setReviewingRegId(null);
+    }
+  }
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       {/* Soft Obsidian Command Header */}
@@ -1498,7 +1546,13 @@ export function AdminBackofficeView({
       <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl no-print">
         {(
           [
-            { id: 'users', label: `1. บุคลากร & สิทธิ (${allUsers.length})`, icon: Users },
+            {
+              id: 'users',
+              label: `1. บุคลากร & สิทธิ (${allUsers.length}${
+                pendingRegistrationsCount > 0 ? ` · สมัครใหม่ ${pendingRegistrationsCount}` : ''
+              })`,
+              icon: Users,
+            },
             { id: 'requests', label: `2. คำขอลาทั้งหมด (${allRequests.length})`, icon: CalendarDays },
             { id: 'shifts', label: `3. เวร OR & สลับเวร (${allShiftSwaps.filter((s) => s.supervisorStatus === 'pending').length})`, icon: ArrowLeftRight },
             { id: 'matrix', label: '4. รายงานเมทริกซ์ PDF/Excel', icon: FileSpreadsheet },
@@ -1605,6 +1659,138 @@ export function AdminBackofficeView({
               <option value="admin">ผู้ดูแลระบบ (Admin)</option>
             </select>
           </div>
+
+          {memberRegistrations.length > 0 && (
+            <div className="bg-violet-50/60 border border-violet-200/80 rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <UserPlus className="w-4 h-4 text-violet-800" />
+                    ใบสมัครสมาชิกใหม่จากแบบฟอร์มการรับสมัคร ({memberRegistrations.length})
+                  </h3>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    ตรวจสอบข้อมูลผู้สมัคร แก้ไขวันลาพักผ่อนสะสมยกมา (ถ้ามี) และกดยืนยันสมาชิก
+                  </p>
+                </div>
+                {pendingRegistrationsCount > 0 && (
+                  <span className="px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-200 text-amber-900 text-xs font-bold font-mono-nums">
+                    รอตรวจสอบ {pendingRegistrationsCount} รายการ
+                  </span>
+                )}
+              </div>
+
+              <div className="space-y-3">
+                {memberRegistrations.map((app) => {
+                  const matchedUser = allUsers.find((u) => u.uid === app.applicantUid);
+                  const noteValue =
+                    regNoteById[app.registrationId] !== undefined
+                      ? regNoteById[app.registrationId]
+                      : app.reviewerNote;
+                  const isBusy = reviewingRegId === app.registrationId;
+                  return (
+                    <div
+                      key={app.registrationId}
+                      className="bg-white border border-violet-200/70 rounded-xl p-4 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-bold text-sm text-slate-900">
+                              {app.displayName}
+                            </span>
+                            {app.username && (
+                              <span className="font-mono text-xs text-violet-900 font-semibold">
+                                @{app.username}
+                              </span>
+                            )}
+                            <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                              {app.authMethod === 'google' ? 'Google Account' : 'Username / Password'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-600">
+                            {app.position} · {DEPARTMENT_GROUP_LABELS[app.departmentGroup]} ·{' '}
+                            {EMPLOYMENT_TYPE_LABELS[app.employmentType]} · อายุราชการ{' '}
+                            <span className="font-mono-nums font-semibold">
+                              {app.serviceTenureYears}
+                            </span>{' '}
+                            ปี (เพดานสะสม {getAnnualCarryOverCap(app.serviceTenureYears)} วัน)
+                          </p>
+                          {app.note && (
+                            <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-1.5">
+                              หมายเหตุจากผู้สมัคร: {app.note}
+                            </p>
+                          )}
+                        </div>
+                        <div className="text-left sm:text-right shrink-0 space-y-1">
+                          <span
+                            className={`inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
+                              app.reviewStatus === 'verified'
+                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                : app.reviewStatus === 'rejected'
+                                ? 'bg-red-50 text-red-800 border-red-200'
+                                : 'bg-amber-50 text-amber-800 border-amber-200'
+                            }`}
+                          >
+                            {REGISTRATION_STATUS_LABELS[app.reviewStatus]}
+                          </span>
+                          {app.reviewedByName && (
+                            <p className="text-[10px] text-slate-500">
+                              ผู้ตรวจ: {app.reviewedByName}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col lg:flex-row lg:items-center gap-2 pt-2 border-t border-slate-100">
+                        <input
+                          type="text"
+                          maxLength={SCHEMA_LIMITS.NOTE_MAX}
+                          value={noteValue}
+                          onChange={(e) =>
+                            setRegNoteById((prev) => ({
+                              ...prev,
+                              [app.registrationId]: e.target.value,
+                            }))
+                          }
+                          placeholder="หมายเหตุการตรวจสิทธิ์ / วันลาสะสมยกมา (ถึงผู้สมัคร)"
+                          className="flex-1 min-h-[38px] px-3 py-1.5 border border-slate-200 rounded-lg text-xs"
+                        />
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {matchedUser && (
+                            <button
+                              type="button"
+                              onClick={() => openEditStaff(matchedUser)}
+                              className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-violet-900 bg-violet-50 border border-violet-200 rounded-lg hover:bg-violet-100 cursor-pointer"
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              ปรับวันลา / บทบาท
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleReviewMemberRegistration(app, 'verified')}
+                            className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 rounded-lg cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            ยืนยันสมาชิก
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleReviewMemberRegistration(app, 'rejected')}
+                            className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-red-700 border border-red-200 hover:bg-red-50 disabled:opacity-50 rounded-lg cursor-pointer"
+                          >
+                            แจ้งแก้ไข
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse min-w-[900px]">

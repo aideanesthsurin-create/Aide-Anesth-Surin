@@ -25,6 +25,8 @@ export type SwapTargetStatus = 'pending' | 'accepted' | 'declined';
 export type SwapSupervisorStatus = 'pending' | 'approved' | 'rejected';
 export type ItaFeedbackCategory = 'suggestion' | 'complaint' | 'compliment' | 'ita_inquiry';
 export type ItaFeedbackStatus = 'new' | 'in_review' | 'resolved';
+export type MemberRegistrationStatus = 'pending_hr_review' | 'verified' | 'rejected';
+export type MemberRegistrationAuthMethod = 'password' | 'google';
 
 export const BOOTSTRAP_ADMIN_EMAIL = 'aideanesthsurin@gmail.com';
 export const DAILY_LEAVE_HARD_CAP = 3;
@@ -321,6 +323,26 @@ export interface ItaFeedbackItem {
   message: string;
   status: ItaFeedbackStatus;
   adminReply: string;
+  authorizedReviewerUids: string[];
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface MemberRegistrationApplication {
+  registrationId: string;
+  applicantUid: string;
+  username: string;
+  displayName: string;
+  position: string;
+  departmentGroup: DepartmentGroup;
+  employmentType: EmploymentType;
+  serviceTenureYears: number;
+  authMethod: MemberRegistrationAuthMethod;
+  note: string;
+  reviewStatus: MemberRegistrationStatus;
+  reviewerNote: string;
+  reviewedByUid: string;
+  reviewedByName: string;
   authorizedReviewerUids: string[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -906,4 +928,10 @@ export const ACTIVITY_CATEGORY_LABELS: Record<ActivityCategory, string> = {
   workshop: 'ฝึกปฏิบัติทักษะวิสัญญี (Workshop)',
   outreach: 'กิจกรรมเพื่อสังคม / วันวิสัญญีโลก',
   wellness: 'สวัสดิการและสร้างเสริมความผูกพันทีม',
+};
+
+export const REGISTRATION_STATUS_LABELS: Record<MemberRegistrationStatus, string> = {
+  pending_hr_review: 'รอฝ่ายบุคคลตรวจสอบสิทธิ์/วันลาสะสม',
+  verified: 'ตรวจสอบข้อมูลสมาชิกแล้ว',
+  rejected: 'ข้อมูลไม่ถูกต้อง / ต้องแก้ไข',
 };

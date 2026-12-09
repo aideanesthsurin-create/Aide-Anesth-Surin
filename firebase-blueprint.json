@@ -355,6 +355,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["albumId", "title", "category", "eventDate", "description", "imageUrl", "photographer", "isPinned", "isPublished", "authorUid", "authorName", "createdAt", "updatedAt"]
+    },
+    "MemberRegistration": {
+      "title": "MemberRegistration",
+      "description": "Self-service member registration application forms awaiting HR/Admin verification without direct PII.",
+      "type": "object",
+      "properties": {
+        "registrationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "maxLength": 40 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "position": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "employmentType": { "type": "string", "enum": ["civil_servant", "government_employee", "ministry_staff"] },
+        "serviceTenureYears": { "type": "number" },
+        "authMethod": { "type": "string", "enum": ["password", "google"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "reviewStatus": { "type": "string", "enum": ["pending_hr_review", "verified", "rejected"] },
+        "reviewerNote": { "type": "string", "maxLength": 500 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 120 },
+        "authorizedReviewerUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "registrationId", "applicantUid", "username", "displayName", "position",
+        "departmentGroup", "employmentType", "serviceTenureYears", "authMethod",
+        "note", "reviewStatus", "reviewerNote", "reviewedByUid", "reviewedByName",
+        "authorizedReviewerUids", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -421,6 +451,10 @@
     "/ita_feedback/{feedbackId}": {
       "schema": { "$ref": "#/entities/ItaFeedbackItem" },
       "description": "ITA transparency suggestions and complaints inbox."
+    },
+    "/member_registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/MemberRegistration" },
+      "description": "Self-service member registration applications submitted via sign-up form."
     }
   }
 }

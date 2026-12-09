@@ -34,6 +34,13 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/users/$(request.auth.uid));
     }
 
+    function isSelfRegisteringPasswordUser(userId) {
+      return isSignedIn() &&
+        request.auth.uid == userId &&
+        request.auth.token.firebase.sign_in_provider == 'password' &&
+        !exists(/databases/$(database)/documents/users/$(userId));
+    }
+
     function isActiveMember() {
       return isVerifiedUser() || isPasswordProvisionedUser();
     }
@@ -508,26 +515,73 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidMemberRegistration(data, registrationId) {
+      return data.keys().hasAll([
+          'registrationId', 'applicantUid', 'username', 'displayName', 'position',
+          'departmentGroup', 'employmentType', 'serviceTenureYears', 'authMethod',
+          'note', 'reviewStatus', 'reviewerNote', 'reviewedByUid', 'reviewedByName',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'registrationId', 'applicantUid', 'username', 'displayName', 'position',
+          'departmentGroup', 'employmentType', 'serviceTenureYears', 'authMethod',
+          'note', 'reviewStatus', 'reviewerNote', 'reviewedByUid', 'reviewedByName',
+          'authorizedReviewerUids', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.registrationId) && data.registrationId == registrationId &&
+        isValidId(data.applicantUid) &&
+        (data.username == '' || isValidUsernameId(data.username)) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        data.position is string && data.position.size() >= 1 && data.position.size() <= 120 &&
+        data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
+        data.employmentType in ['civil_servant', 'government_employee', 'ministry_staff'] &&
+        data.serviceTenureYears is number && data.serviceTenureYears >= 0 && data.serviceTenureYears <= 50 &&
+        data.authMethod in ['password', 'google'] &&
+        data.note is string && data.note.size() <= 500 &&
+        data.reviewStatus in ['pending_hr_review', 'verified', 'rejected'] &&
+        data.reviewerNote is string && data.reviewerNote.size() <= 500 &&
+        data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+        data.reviewedByName is string && data.reviewedByName.size() <= 120 &&
+        isValidReviewerUidList(data.authorizedReviewerUids) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     match /usernames/{username} {
       allow get: if isValidUsernameId(username);
       allow list: if isBootstrapAdmin();
-      allow create, update: if isActiveMember() && isValidUsernameId(username) &&
+      allow create: if (isActiveMember() || isSelfRegisteringPasswordUser(request.auth.uid)) &&
+        isValidUsernameId(username) &&
+        isValidUsernameLookup(incoming(), username) &&
+        incoming().updatedAt == request.time &&
+        (
+          (isActiveMember() && isHrOrAdmin()) ||
+          (
+            incoming().uid == request.auth.uid &&
+            !exists(/databases/$(database)/documents/usernames/$(username)) &&
+            (
+              exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+              existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            )
+          )
+        );
+      allow update: if isActiveMember() && isValidUsernameId(username) &&
         isValidUsernameLookup(incoming(), username) &&
         incoming().updatedAt == request.time &&
         (
           isHrOrAdmin() ||
-          (
-            incoming().uid == request.auth.uid &&
-            (!exists(/databases/$(database)/documents/usernames/$(username)) || existing().uid == request.auth.uid)
-          )
+          (incoming().uid == request.auth.uid && existing().uid == request.auth.uid)
         );
       allow delete: if isValidUsernameId(username) && isAdmin();
     }
 
     match /department_config/{docId} {
-      allow get: if isValidId(docId) && docId in ['reviewers', 'staffing_rules', 'holidays', 'booking_deadlines'] && isActiveMember();
+      allow get: if isValidId(docId) && (
+        (docId == 'reviewers' && isSignedIn()) ||
+        (docId in ['staffing_rules', 'holidays', 'booking_deadlines'] && isActiveMember())
+      );
       allow list: if false;
       allow create, update: if isActiveMember() && isValidId(docId) &&
         incoming().updatedAt == request.time &&
@@ -567,7 +621,21 @@ service cloud.firestore {
     match /staff_directory/{userId} {
       allow get: if isValidId(userId) && isActiveMember() && (request.auth.uid == userId || isSupervisorOrHr());
       allow list: if isActiveMember() && (isBootstrapAdmin() || resource.data.uid == request.auth.uid);
-      allow create, update: if isActiveMember() && isValidId(userId) &&
+      allow create: if (isActiveMember() || isSelfRegisteringPasswordUser(userId)) &&
+        isValidId(userId) &&
+        isValidStaffDirectoryPublic(incoming(), userId) &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            request.auth.uid == userId &&
+            (
+              exists(/databases/$(database)/documents/users/$(userId)) ||
+              existsAfter(/databases/$(database)/documents/users/$(userId))
+            )
+          ) ||
+          (isActiveMember() && isHrOrAdmin())
+        );
+      allow update: if isActiveMember() && isValidId(userId) &&
         isValidStaffDirectoryPublic(incoming(), userId) &&
         incoming().updatedAt == request.time &&
         (request.auth.uid == userId || isHrOrAdmin());
@@ -595,16 +663,32 @@ service cloud.firestore {
         resource.data.uid == request.auth.uid ||
         request.auth.uid in resource.data.authorizedReviewerUids
       );
-      allow create: if isActiveMember() && isValidId(userId) &&
+      allow create: if (isActiveMember() || isSelfRegisteringPasswordUser(userId)) &&
+        isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (
           (
             request.auth.uid == userId &&
-            (incoming().role == 'staff' || (isBootstrapAdmin() && incoming().role == 'admin'))
+            (
+              (
+                incoming().role == 'staff' &&
+                incoming().annualQuota == 10 &&
+                incoming().annualCarryOver >= 0 && incoming().annualCarryOver <= 5 &&
+                incoming().annualUsed == 0 &&
+                incoming().sickQuota == 60 &&
+                incoming().sickUsed == 0 &&
+                incoming().personalQuota == 45 &&
+                incoming().personalUsed == 0 &&
+                (!('trainingUsed' in incoming()) || incoming().trainingUsed == 0) &&
+                (!('maternityUsed' in incoming()) || incoming().maternityUsed == 0) &&
+                (!('ordinationUsed' in incoming()) || incoming().ordinationUsed == 0)
+              ) ||
+              (isBootstrapAdmin() && incoming().role == 'admin')
+            )
           ) ||
-          isHrOrAdmin()
+          (isActiveMember() && isHrOrAdmin())
         );
       allow update: if isActiveMember() && isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
@@ -644,10 +728,20 @@ service cloud.firestore {
           request.auth.uid == userId || isSupervisorOrHr()
         );
         allow list: if false;
-        allow create: if isActiveMember() && isValidId(userId) && docId == 'contact' &&
+        allow create: if (isActiveMember() || isSelfRegisteringPasswordUser(userId)) &&
+          isValidId(userId) && docId == 'contact' &&
           isValidPrivateContact(incoming(), userId) &&
           incoming().updatedAt == request.time &&
-          (request.auth.uid == userId || isHrOrAdmin());
+          (
+            (
+              request.auth.uid == userId &&
+              (
+                exists(/databases/$(database)/documents/users/$(userId)) ||
+                existsAfter(/databases/$(database)/documents/users/$(userId))
+              )
+            ) ||
+            (isActiveMember() && isHrOrAdmin())
+          );
         allow update: if isActiveMember() && isValidId(userId) && docId == 'contact' &&
           isValidPrivateContact(incoming(), userId) &&
           incoming().uid == existing().uid &&
@@ -1015,6 +1109,45 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt'])
         );
       allow delete: if isValidId(feedbackId) && isAdmin();
+    }
+
+    match /member_registrations/{registrationId} {
+      allow get: if isValidId(registrationId) && isActiveMember() && (
+        existing().applicantUid == request.auth.uid || isHrOrAdmin()
+      );
+      allow list: if isActiveMember() && (
+        isBootstrapAdmin() ||
+        resource.data.applicantUid == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedReviewerUids
+      );
+      allow create: if (isActiveMember() || isSelfRegisteringPasswordUser(request.auth.uid)) &&
+        isValidId(registrationId) &&
+        isValidMemberRegistration(incoming(), registrationId) &&
+        incoming().applicantUid == request.auth.uid &&
+        incoming().reviewStatus == 'pending_hr_review' &&
+        incoming().reviewerNote == '' &&
+        incoming().reviewedByUid == '' &&
+        incoming().reviewedByName == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+          existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+        );
+      allow update: if isActiveMember() && isValidId(registrationId) &&
+        isValidMemberRegistration(incoming(), registrationId) &&
+        isHrOrAdmin() &&
+        incoming().registrationId == existing().registrationId &&
+        incoming().applicantUid == existing().applicantUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'reviewStatus', 'reviewerNote', 'reviewedByUid', 'reviewedByName', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(registrationId) && isAdmin();
     }
   }
 }
