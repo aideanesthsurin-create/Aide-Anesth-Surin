@@ -34,6 +34,7 @@ import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { ResilientImage } from './ResilientImage';
 import { StaffAvatar } from './StaffAvatar';
+import { WelcomePopupStudio } from './WelcomePopupStudio';
 import {
   calculateMixedDaysForEntries,
   DEFAULT_THAI_HOLIDAYS,
@@ -75,6 +76,7 @@ import {
   DAILY_LEAVE_HARD_CAP,
   DAY_PORTION_LABELS,
   DEFAULT_BOOKING_DEADLINES,
+  DEFAULT_WELCOME_POPUP_CONFIG,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
   formatRequestDateSummary,
@@ -135,6 +137,7 @@ import {
   type StaffingGuardrailConfig,
   type UserProfile,
   type UserRole,
+  type WelcomePopupConfig,
 } from '../types/anesthesiology';
 
 interface AdminBackofficeViewProps {
@@ -153,6 +156,8 @@ interface AdminBackofficeViewProps {
   allItaFeedbacks: ItaFeedbackItem[];
   bookingDeadlines?: BookingDeadlinesConfig;
   memberRegistrations?: MemberRegistrationApplication[];
+  welcomePopupConfig?: WelcomePopupConfig;
+  popupEditorSignal?: number;
 }
 
 type AdminTab =
@@ -197,11 +202,19 @@ export function AdminBackofficeView({
   allItaFeedbacks,
   bookingDeadlines = DEFAULT_BOOKING_DEADLINES,
   memberRegistrations = [],
+  welcomePopupConfig = DEFAULT_WELCOME_POPUP_CONFIG,
+  popupEditorSignal = 0,
 }: AdminBackofficeViewProps) {
   const todayIso = getTodayIso();
   const tomorrowIso = getTomorrowIso();
   const [adminTab, setAdminTab] = useState<AdminTab>('users');
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  useEffect(() => {
+    if (popupEditorSignal > 0) {
+      setAdminTab('announcements');
+    }
+  }, [popupEditorSignal]);
 
   // Member registration review states
   const [regNoteById, setRegNoteById] = useState<Record<string, string>>({});
@@ -1527,41 +1540,41 @@ export function AdminBackofficeView({
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
       {/* Soft Obsidian Command Header */}
-      <section className="surface-obsidian-soft text-white rounded-3xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 no-print">
+      <section className="lux-obsidian-stage lux-gloss-sheen text-white rounded-3xl p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6 no-print">
         <div className="space-y-1.5">
-          <div className="inline-flex items-center gap-2 text-xs font-medium text-violet-300">
-            <Database className="w-4 h-4" />
+          <div className="inline-flex items-center gap-2 text-xs font-semibold text-amber-200">
+            <Database className="w-4 h-4 lux-diamond-glint text-amber-300" />
             ระบบหลังบ้านบริหารจัดการเต็มรูปแบบสำหรับผู้ดูแลระบบ (Full Admin CRUD Console)
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold text-white">
             ศูนย์ควบคุมระบบหลังบ้าน · กลุ่มงานวิสัญญี โรงพยาบาลสุรินทร์
           </h1>
-          <p className="text-sm text-slate-300">
-            จัดการบัญชีบุคลากร สิทธิการเข้าถึง ข้อมูลคำขอลา รายงานเมทริกซ์ PDF/Excel ประกาศ และโควต้าวันลาสูงสุด {DAILY_LEAVE_HARD_CAP} คน/วัน
+          <p className="text-sm text-violet-100/85">
+            จัดการบัญชีบุคลากร สิทธิการเข้าถึง ข้อมูลคำขอลา รายงานเมทริกซ์ PDF/Excel Popup ประชาสัมพันธ์ และโควต้าวันลาสูงสุด {DAILY_LEAVE_HARD_CAP} คน/วัน
           </p>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs shrink-0">
-          <div className="bg-slate-800/75 border border-slate-700/80 rounded-2xl px-3.5 py-2.5">
-            <span className="block text-slate-400">บุคลากรทั้งหมด</span>
+          <div className="bg-white/10 border border-amber-300/25 rounded-2xl px-3.5 py-2.5 backdrop-blur-sm">
+            <span className="block text-violet-200">บุคลากรทั้งหมด</span>
             <span className="text-xl font-bold text-white font-mono-nums">
               <AnimatedNumber value={allUsers.length} />
             </span>
           </div>
-          <div className="bg-slate-800/75 border border-slate-700/80 rounded-2xl px-3.5 py-2.5">
-            <span className="block text-slate-400">คำขอลาในระบบ</span>
-            <span className="text-xl font-bold text-violet-300 font-mono-nums">
+          <div className="bg-white/10 border border-amber-300/25 rounded-2xl px-3.5 py-2.5 backdrop-blur-sm">
+            <span className="block text-violet-200">คำขอลาในระบบ</span>
+            <span className="text-xl font-bold text-violet-100 font-mono-nums">
               <AnimatedNumber value={allRequests.length} />
             </span>
           </div>
-          <div className="bg-slate-800/75 border border-slate-700/80 rounded-2xl px-3.5 py-2.5">
-            <span className="block text-slate-400">วันที่จองเต็ม 3/3</span>
+          <div className="bg-white/10 border border-amber-300/25 rounded-2xl px-3.5 py-2.5 backdrop-blur-sm">
+            <span className="block text-violet-200">วันที่จองเต็ม 3/3</span>
             <span className="text-xl font-bold text-amber-300 font-mono-nums">
               <AnimatedNumber value={fullCapacityDaysCount} />
             </span>
           </div>
-          <div className="bg-slate-800/75 border border-slate-700/80 rounded-2xl px-3.5 py-2.5">
-            <span className="block text-slate-400">ประกาศทั้งหมด</span>
+          <div className="bg-white/10 border border-amber-300/25 rounded-2xl px-3.5 py-2.5 backdrop-blur-sm">
+            <span className="block text-violet-200">ประกาศทั้งหมด</span>
             <span className="text-xl font-bold text-white font-mono-nums">
               <AnimatedNumber value={allAnnouncements.length} />
             </span>
@@ -1569,8 +1582,8 @@ export function AdminBackofficeView({
         </div>
       </section>
 
-      {/* Admin Navigation Tabs */}
-      <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl no-print">
+      {/* Glossy Admin Navigation Tabs */}
+      <div className="flex flex-wrap items-center gap-1 p-1.5 bg-violet-100/75 border border-amber-300/35 rounded-2xl no-print">
         {(
           [
             {
@@ -1583,7 +1596,7 @@ export function AdminBackofficeView({
             { id: 'requests', label: `2. คำขอลาทั้งหมด (${allRequests.length})`, icon: CalendarDays },
             { id: 'shifts', label: `3. เวร OR & สลับเวร (${allShiftSwaps.filter((s) => s.supervisorStatus === 'pending').length})`, icon: ArrowLeftRight },
             { id: 'matrix', label: '4. รายงานเมทริกซ์ PDF/Excel', icon: FileSpreadsheet },
-            { id: 'announcements', label: `5. ข่าว PR & ประกาศ (${allAnnouncements.length})`, icon: Megaphone },
+            { id: 'announcements', label: `5. Popup ต้อนรับ & ข่าว PR (${allAnnouncements.length})`, icon: Megaphone },
             { id: 'albums', label: `6. อัลบั้มกิจกรรม (${allAlbums.length})`, icon: Camera },
             { id: 'policies', label: '7. วันหมดเขต & วันหยุด 1 ต.ค.', icon: Shield },
             { id: 'logs', label: `8. แจ้งเตือน & เตือนล่วงหน้า (${notificationLogs.length})`, icon: BellRing },
@@ -1597,15 +1610,15 @@ export function AdminBackofficeView({
               key={tab.id}
               type="button"
               onClick={() => setAdminTab(tab.id)}
-              className={`relative inline-flex items-center gap-1.5 min-h-[42px] px-3.5 py-2 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                active ? 'text-slate-900 font-semibold' : 'text-slate-600 hover:text-slate-900'
+              className={`relative inline-flex items-center gap-1.5 min-h-[42px] px-3.5 py-2 text-xs font-medium rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                active ? 'text-violet-950 font-semibold' : 'text-slate-600 hover:text-violet-950'
               }`}
             >
               {active && (
                 <motion.span
                   layoutId="adminTabPill"
                   transition={{ duration: 0.18, ease: EASE_OUT }}
-                  className="absolute inset-0 bg-white rounded-lg shadow-sm"
+                  className="absolute inset-0 bg-white rounded-xl shadow-sm border border-amber-300/40"
                 />
               )}
               <Icon className="w-3.5 h-3.5 relative z-10" />
@@ -2332,28 +2345,34 @@ export function AdminBackofficeView({
         />
       )}
 
-      {/* TAB 4: ANNOUNCEMENTS CRUD */}
+      {/* TAB 4: WELCOME POPUP STUDIO & ANNOUNCEMENTS CRUD */}
       {adminTab === 'announcements' && (
-        <section className="surface-soft rounded-3xl p-6 sm:p-8 space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-bold text-slate-900">
-                จัดการประกาศราชการ คำสั่ง และข้อมูล ITA (CRUD)
-              </h2>
-              <p className="text-xs text-slate-500 mt-1">
-                สร้าง แก้ไข ตั้งค่าสถานะเผยแพร่/ซ่อนฉบับร่าง ปักหมุด หรือลบประกาศของกลุ่มงาน
-              </p>
+        <div className="space-y-8">
+          <WelcomePopupStudio
+            currentUser={currentUser}
+            popupConfig={welcomePopupConfig}
+          />
+
+          <section className="lux-glass-card rounded-3xl p-6 sm:p-8 space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-slate-900">
+                  จัดการประกาศราชการ คำสั่ง และข้อมูล ITA (CRUD)
+                </h2>
+                <p className="text-xs text-slate-500 mt-1">
+                  สร้าง แก้ไข ตั้งค่าสถานะเผยแพร่/ซ่อนฉบับร่าง ปักหมุด หรือลบประกาศของกลุ่มงาน
+                </p>
+              </div>
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={openCreateAnn}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 lux-btn-royal lux-gloss-sheen text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4 text-amber-200" />
+                สร้างประกาศใหม่
+              </motion.button>
             </div>
-            <motion.button
-              whileTap={{ scale: 0.98 }}
-              type="button"
-              onClick={openCreateAnn}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              สร้างประกาศใหม่
-            </motion.button>
-          </div>
 
           <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
             {allAnnouncements.length === 0 ? (
@@ -2412,6 +2431,7 @@ export function AdminBackofficeView({
             )}
           </div>
         </section>
+        </div>
       )}
 
       {/* TAB 6: ACTIVITY ALBUMS CRUD */}

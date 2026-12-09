@@ -37,6 +37,7 @@ import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { ResilientImage } from './ResilientImage';
 import { StaffAvatar } from './StaffAvatar';
+import { WelcomePopupStudio } from './WelcomePopupStudio';
 import { DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import { auth } from '../lib/firebase';
 import {
@@ -63,6 +64,7 @@ import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   DAY_PORTION_LABELS,
   DEFAULT_BOOKING_DEADLINES,
+  DEFAULT_WELCOME_POPUP_CONFIG,
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
   formatRequestDateSummary,
@@ -116,6 +118,7 @@ import {
   type StaffingGuardrailConfig,
   type UserProfile,
   type UserRole,
+  type WelcomePopupConfig,
 } from '../types/anesthesiology';
 
 interface ExecutiveHrDashboardProps {
@@ -133,6 +136,8 @@ interface ExecutiveHrDashboardProps {
   allItaFeedbacks: ItaFeedbackItem[];
   bookingDeadlines?: BookingDeadlinesConfig;
   memberRegistrations?: MemberRegistrationApplication[];
+  welcomePopupConfig?: WelcomePopupConfig;
+  popupEditorSignal?: number;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -206,6 +211,8 @@ export function ExecutiveHrDashboard({
   allItaFeedbacks,
   bookingDeadlines = DEFAULT_BOOKING_DEADLINES,
   memberRegistrations = [],
+  welcomePopupConfig = DEFAULT_WELCOME_POPUP_CONFIG,
+  popupEditorSignal = 0,
 }: ExecutiveHrDashboardProps) {
   const [subTab, setSubTab] = useState<
     | 'overview'
@@ -218,6 +225,12 @@ export function ExecutiveHrDashboard({
     | 'policies'
     | 'governance'
   >('overview');
+
+  useEffect(() => {
+    if (popupEditorSignal > 0) {
+      setSubTab('channels');
+    }
+  }, [popupEditorSignal]);
   const [noteByRequestId, setNoteByRequestId] = useState<Record<string, string>>({});
   const [dayDecisionsByReqId, setDayDecisionsByReqId] = useState<
     Record<string, Record<string, 'approved' | 'rejected'>>
@@ -1143,18 +1156,18 @@ export function ExecutiveHrDashboard({
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
-      {/* Header & Workspace Sub-Navigation */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 no-print">
+      {/* Glossy Executive Header & Workspace Sub-Navigation */}
+      <div className="lux-glass-card lux-champagne-frame rounded-3xl p-5 sm:p-7 flex flex-col xl:flex-row xl:items-center justify-between gap-4 no-print">
         <div>
-          <p className="text-xs font-medium text-violet-900 mb-1">
+          <p className="text-xs font-semibold text-violet-900 mb-1">
             แดชบอร์ดบริหารทรัพยากรบุคคลแบบเรียลไทม์ · {ROLE_LABELS[currentUser.role]}
           </p>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-950">
             ศูนย์อนุมัติวันลาและสรุปอัตรากำลังกลุ่มงานวิสัญญี
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-xl">
+        <div className="flex flex-wrap items-center gap-1 p-1.5 bg-violet-100/75 border border-amber-300/35 rounded-2xl">
           {navTabs.map((tab) => {
             const active = subTab === tab.id;
             return (
@@ -1162,15 +1175,15 @@ export function ExecutiveHrDashboard({
                 key={tab.id}
                 type="button"
                 onClick={() => setSubTab(tab.id)}
-                className={`relative min-h-[40px] px-3.5 py-1.5 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                  active ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                className={`relative min-h-[40px] px-3.5 py-1.5 text-xs font-medium rounded-xl transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  active ? 'text-violet-950 font-semibold' : 'text-slate-600 hover:text-violet-950'
                 }`}
               >
                 {active && (
                   <motion.span
                     layoutId="hrSubTabPill"
                     transition={{ duration: 0.18, ease: EASE_OUT }}
-                    className="absolute inset-0 bg-white rounded-lg shadow-sm"
+                    className="absolute inset-0 bg-white rounded-xl shadow-sm border border-amber-300/40"
                   />
                 )}
                 <span className="relative z-10">{tab.label}</span>
@@ -2603,9 +2616,15 @@ export function ExecutiveHrDashboard({
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             transition={{ duration: 0.2, ease: EASE_OUT }}
-            className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start"
+            className="space-y-8"
           >
-            <section className="lg:col-span-6 space-y-6">
+            <WelcomePopupStudio
+              currentUser={currentUser}
+              popupConfig={welcomePopupConfig}
+            />
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+              <section className="lg:col-span-6 space-y-6">
               <div className="surface-soft rounded-3xl p-6 sm:p-8 space-y-5">
                 <div className="flex items-center gap-2 text-violet-900">
                   <BellRing className="w-5 h-5" />
@@ -2965,6 +2984,7 @@ export function ExecutiveHrDashboard({
                 </div>
               )}
             </section>
+            </div>
           </motion.div>
         )}
 

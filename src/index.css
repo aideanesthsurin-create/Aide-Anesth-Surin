@@ -3,14 +3,15 @@
 @layer base {
   :root {
     --font-display: 'Plus Jakarta Sans', 'Noto Sans Thai', sans-serif;
+    --font-serif-lux: 'Cormorant Garamond', 'Noto Sans Thai', serif;
     --font-body: 'Noto Sans Thai', 'Plus Jakarta Sans', sans-serif;
     --font-mono: 'JetBrains Mono', 'Noto Sans Thai', monospace;
   }
 
   html {
     font-family: var(--font-body);
-    color: #1e1b4b;
-    background-color: #faf8ff;
+    color: #170d2e;
+    background-color: #f8f6fc;
     scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -18,6 +19,10 @@
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+  }
+
+  .font-serif-lux {
+    font-family: var(--font-serif-lux);
   }
 
   .font-mono-nums {
@@ -34,87 +39,173 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
-/* Royal Amethyst & Pearlescent Violet Architectural Surfaces */
+/* Royal Amethyst, Champagne Pearl & Velvet Obsidian Glossy System */
 .bg-clinical-grid {
   background-image:
-    linear-gradient(to right, rgba(109, 40, 217, 0.045) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(109, 40, 217, 0.045) 1px, transparent 1px);
-  background-size: 40px 40px;
+    linear-gradient(to right, rgba(91, 33, 182, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(91, 33, 182, 0.04) 1px, transparent 1px);
+  background-size: 44px 44px;
 }
 
-.bg-hero-glow {
-  background-color: #faf8ff;
+.bg-hero-glow,
+.bg-luxury-aurora {
+  background-color: #f8f6fc;
   background-image:
-    radial-gradient(ellipse 78% 58% at 90% 6%, rgba(168, 85, 247, 0.14), transparent 68%),
-    radial-gradient(ellipse 62% 52% at 10% 16%, rgba(109, 40, 217, 0.09), transparent 65%),
-    radial-gradient(ellipse 58% 48% at 50% 96%, rgba(192, 132, 252, 0.1), transparent 72%);
+    radial-gradient(ellipse 75% 55% at 88% 4%, rgba(139, 92, 246, 0.14), transparent 64%),
+    radial-gradient(ellipse 46% 38% at 72% 14%, rgba(245, 208, 97, 0.12), transparent 62%),
+    radial-gradient(ellipse 62% 52% at 10% 18%, rgba(91, 33, 182, 0.1), transparent 64%),
+    radial-gradient(ellipse 68% 48% at 50% 96%, rgba(196, 181, 253, 0.16), transparent 72%);
 }
 
-.surface-soft {
-  background-color: rgba(255, 255, 255, 0.94);
-  border: 1px solid rgba(196, 181, 253, 0.45);
+/* Pearlescent Porcelain Gloss Surface (Replaces flat card surfaces across all modules) */
+.surface-soft,
+.lux-glass-card {
+  position: relative;
+  background: linear-gradient(
+    158deg,
+    rgba(255, 255, 255, 0.96) 0%,
+    rgba(250, 247, 255, 0.92) 62%,
+    rgba(255, 252, 245, 0.92) 100%
+  );
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid rgba(196, 181, 253, 0.52);
   box-shadow:
-    0 1px 2px rgba(46, 16, 101, 0.03),
-    0 12px 32px -14px rgba(91, 33, 182, 0.14);
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    inset 0 -1px 0 rgba(212, 175, 55, 0.12),
+    0 20px 44px -18px rgba(46, 16, 101, 0.18),
+    0 6px 16px -6px rgba(76, 29, 149, 0.08);
 }
 
-.surface-obsidian-soft {
-  background: linear-gradient(135deg, #170d2e 0%, #2e1065 55%, #1e1b4b 100%);
-  border: 1px solid rgba(216, 180, 254, 0.22);
+/* Deep Royal Obsidian Lacquer Surface with Champagne Rim Light */
+.surface-obsidian-soft,
+.lux-obsidian-stage {
+  position: relative;
+  background-color: #160a30;
+  background-image:
+    radial-gradient(circle at 90% 10%, rgba(250, 204, 21, 0.16), transparent 42%),
+    radial-gradient(circle at 10% 88%, rgba(192, 132, 252, 0.22), transparent 46%),
+    linear-gradient(135deg, #100724 0%, #260e54 48%, #391578 82%, #1a0f3b 100%);
+  border: 1px solid rgba(245, 208, 97, 0.3);
   box-shadow:
-    inset 0 1px 0 rgba(233, 213, 255, 0.16),
-    0 20px 44px -18px rgba(46, 16, 101, 0.55);
+    inset 0 1px 0 rgba(255, 248, 225, 0.3),
+    inset 0 -1px 0 rgba(192, 132, 252, 0.16),
+    0 28px 64px -20px rgba(24, 9, 58, 0.68),
+    0 10px 24px -10px rgba(76, 29, 149, 0.34);
+}
+
+.lux-champagne-frame {
+  border: 1px solid rgba(245, 208, 97, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 251, 235, 0.55),
+    0 14px 34px -14px rgba(180, 130, 20, 0.24),
+    0 6px 18px -8px rgba(46, 16, 101, 0.16);
+}
+
+.lux-divider-gold {
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(212, 175, 55, 0.45) 30%,
+    rgba(124, 58, 237, 0.4) 55%,
+    rgba(212, 175, 55, 0.45) 75%,
+    transparent 100%
+  );
+}
+
+/* Glossy 3D Lacquer Action Buttons */
+.lux-btn-royal {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, #6d28d9 0%, #4c1d95 54%, #350f70 100%);
+  border: 1px solid rgba(216, 180, 254, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    inset 0 -1px 0 rgba(17, 5, 44, 0.45),
+    0 12px 26px -10px rgba(76, 29, 149, 0.62);
+}
+
+.lux-btn-royal:hover {
+  background: linear-gradient(180deg, #7c3aed 0%, #5b21b6 54%, #3b0764 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.44),
+    0 16px 32px -10px rgba(91, 33, 182, 0.68);
+}
+
+.lux-btn-champagne {
+  position: relative;
+  overflow: hidden;
+  color: #240c4f;
+  background: linear-gradient(180deg, #fffbeb 0%, #fde68a 48%, #f59e0b 100%);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -1px 0 rgba(146, 64, 14, 0.25),
+    0 12px 28px -10px rgba(217, 119, 6, 0.45);
+}
+
+.lux-btn-champagne:hover {
+  background: linear-gradient(180deg, #ffffff 0%, #fef08a 48%, #fbbf24 100%);
 }
 
 @keyframes sparkleSweep {
   0% {
-    transform: translateX(-140%) skewX(-18deg);
+    transform: translateX(-150%) skewX(-20deg);
   }
-  55%, 100% {
-    transform: translateX(240%) skewX(-18deg);
+  50%, 100% {
+    transform: translateX(250%) skewX(-20deg);
   }
 }
 
 @keyframes glintPulse {
   0%, 100% {
-    opacity: 0.55;
-    transform: scale(0.92);
+    opacity: 0.6;
+    transform: scale(0.9);
+    filter: drop-shadow(0 0 2px rgba(253, 224, 71, 0.35));
   }
   50% {
     opacity: 1;
-    transform: scale(1.08);
+    transform: scale(1.1);
+    filter: drop-shadow(0 0 8px rgba(253, 224, 71, 0.72));
   }
 }
 
-.purple-sparkle-sheen {
+.purple-sparkle-sheen,
+.lux-gloss-sheen {
   position: relative;
   overflow: hidden;
 }
 
-.purple-sparkle-sheen::after {
+.purple-sparkle-sheen::after,
+.lux-gloss-sheen::after {
   content: '';
   position: absolute;
   inset: 0;
-  width: 42%;
+  width: 44%;
   background: linear-gradient(
     90deg,
     transparent 0%,
-    rgba(233, 213, 255, 0.16) 45%,
-    rgba(255, 255, 255, 0.22) 50%,
-    rgba(233, 213, 255, 0.16) 55%,
+    rgba(255, 255, 255, 0.08) 28%,
+    rgba(254, 243, 199, 0.26) 48%,
+    rgba(255, 255, 255, 0.34) 52%,
+    rgba(233, 213, 255, 0.14) 72%,
     transparent 100%
   );
   pointer-events: none;
-  animation: sparkleSweep 7s ease-in-out infinite;
+  animation: sparkleSweep 6.5s ease-in-out infinite;
 }
 
-.sparkle-glint {
-  animation: glintPulse 3.6s ease-in-out infinite;
+.sparkle-glint,
+.lux-diamond-glint {
+  animation: glintPulse 3.4s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .purple-sparkle-sheen::after,
-  .sparkle-glint {
+  .lux-gloss-sheen::after,
+  .sparkle-glint,
+  .lux-diamond-glint {
     animation: none !important;
   }
 }

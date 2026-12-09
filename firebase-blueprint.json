@@ -231,7 +231,7 @@
     },
     "DepartmentConfig": {
       "title": "DepartmentConfig",
-      "description": "Department operational configurations (reviewers, staffing_rules, holidays, booking_deadlines).",
+      "description": "Department operational configurations (reviewers, staffing_rules, holidays, booking_deadlines, welcome_popup).",
       "type": "object",
       "properties": {
         "reviewerUids": { "type": "array" },
@@ -244,6 +244,17 @@
         "cutoffBoundary": { "type": "string", "enum": ["before_day", "end_of_day"] },
         "exemptLeaveTypes": { "type": "array" },
         "monthlyOverrides": { "type": "array" },
+        "badgeText": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 160 },
+        "message": { "type": "string", "maxLength": 1200 },
+        "mediaMode": { "type": "string", "enum": ["none", "image", "video", "both"] },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "videoUrl": { "type": "string", "maxLength": 300 },
+        "ctaLabel": { "type": "string", "maxLength": 60 },
+        "ctaTarget": { "type": "string", "enum": ["close", "news", "gallery", "leave", "external"] },
+        "ctaExternalUrl": { "type": "string", "maxLength": 300 },
+        "allowDismissToday": { "type": "boolean" },
+        "updatedByName": { "type": "string", "maxLength": 120 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["updatedAt"]

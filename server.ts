@@ -441,6 +441,25 @@ function detectFileSignature(
   return null;
 }
 
+function detectVideoSignature(
+  buf: Buffer
+): { ext: 'mp4' | 'webm' | 'mov'; mime: string } | null {
+  if (buf.length < 16) return null;
+  // WebM / Matroska EBML header: 1A 45 DF A3
+  if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return { ext: 'webm', mime: 'video/webm' };
+  }
+  // ISO Base Media File Format (MP4 / QuickTime MOV): 'ftyp' at bytes 4..7
+  if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    const brand = buf.subarray(8, 12).toString('ascii');
+    if (brand === 'qt  ') {
+      return { ext: 'mov', mime: 'video/quicktime' };
+    }
+    return { ext: 'mp4', mime: 'video/mp4' };
+  }
+  return null;
+}
+
 async function startServer() {
   const app = express();
   const httpServer = http.createServer(app);
@@ -739,6 +758,114 @@ async function startServer() {
     res.setHeader('Content-Type', mime);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'public, max-age=86400');
+    fs.createReadStream(resolvedPath).pipe(res);
+  });
+
+  // Privileged Welcome PR Popup Video upload (max 25MB raw binary MP4/WEBM/MOV)
+  app.post(
+    '/api/popup-video',
+    express.raw({
+      type: ['video/mp4', 'video/webm', 'video/quicktime', 'application/octet-stream'],
+      limit: '26mb',
+    }),
+    async (req, res) => {
+      const caller = await verifyFirebaseBearerToken(req.headers.authorization);
+      if (!caller) {
+        res.status(401).json({ error: 'Unauthorized: please sign in' });
+        return;
+      }
+      if (!(await isPrivilegedCaller(caller))) {
+        res.status(403).json({ error: 'Forbidden: supervisor, HR, or admin role required' });
+        return;
+      }
+
+      const buffer = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (buffer.length === 0 || buffer.length > 25 * 1024 * 1024) {
+        res.status(400).json({ error: 'ไฟล์วิดีโอต้องมีขนาดไม่เกิน 25 MB' });
+        return;
+      }
+
+      const detected = detectVideoSignature(buffer);
+      if (!detected) {
+        res.status(400).json({ error: 'รองรับเฉพาะไฟล์วิดีโอ MP4, WebM หรือ MOV ที่ถูกต้องเท่านั้น' });
+        return;
+      }
+
+      const rawHeaderName =
+        typeof req.headers['x-file-name'] === 'string' ? req.headers['x-file-name'] : 'pr-video';
+      let decodedName = rawHeaderName;
+      try {
+        decodedName = decodeURIComponent(rawHeaderName);
+      } catch {
+        decodedName = rawHeaderName;
+      }
+      const originalName = sanitizeSingleLine(decodedName, 140) || `popup.${detected.ext}`;
+
+      const safeId = `popupvid_${Date.now().toString(36)}_${crypto.randomBytes(6).toString('hex')}`;
+      const safeFilename = `${safeId}.${detected.ext}`;
+      const resolvedPath = path.resolve(UPLOAD_DIR, safeFilename);
+      if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid video target' });
+        return;
+      }
+
+      fs.writeFileSync(resolvedPath, buffer);
+      res.json({
+        ok: true,
+        name: originalName,
+        url: `/api/popup-video/${safeFilename}`,
+        mimeType: detected.mime,
+        size: buffer.length,
+      });
+    }
+  );
+
+  // Public Range-streaming for Welcome PR Popup Video
+  app.get('/api/popup-video/:filename', (req, res) => {
+    const filename = req.params.filename || '';
+    if (!/^popupvid_[a-zA-Z0-9_-]+\.(mp4|webm|mov)$/.test(filename)) {
+      res.status(400).json({ error: 'Invalid video filename' });
+      return;
+    }
+
+    const resolvedPath = path.resolve(UPLOAD_DIR, filename);
+    if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      res.status(404).json({ error: 'ไม่พบไฟล์วิดีโอประชาสัมพันธ์' });
+      return;
+    }
+
+    const stat = fs.statSync(resolvedPath);
+    const totalSize = stat.size;
+    const ext = path.extname(filename).toLowerCase();
+    const mime =
+      ext === '.webm' ? 'video/webm' : ext === '.mov' ? 'video/quicktime' : 'video/mp4';
+
+    res.setHeader('Content-Type', mime);
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (!match) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      const start = Number(match[1]);
+      const end = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+      if (start >= totalSize || end < start) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      fs.createReadStream(resolvedPath, { start, end }).pipe(res);
+      return;
+    }
+
+    res.setHeader('Content-Length', String(totalSize));
     fs.createReadStream(resolvedPath).pipe(res);
   });
 

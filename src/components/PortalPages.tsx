@@ -85,6 +85,8 @@ interface PortalPagesProps {
   canManageContent?: boolean;
   myItaFeedbacks?: ItaFeedbackItem[];
   onSignInForFeedback?: () => void;
+  onOpenWelcomePopup?: () => void;
+  onOpenPopupStudio?: () => void;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -150,6 +152,8 @@ export function PortalPages({
   canManageContent = false,
   myItaFeedbacks = [],
   onSignInForFeedback,
+  onOpenWelcomePopup,
+  onOpenPopupStudio,
 }: PortalPagesProps) {
   const [newsCategory, setNewsCategory] = useState<'all' | AnnouncementCategory>('all');
   const [albumCategory, setAlbumCategory] = useState<'all' | ActivityCategory>('all');
@@ -646,58 +650,82 @@ export function PortalPages({
   if (activeTab === 'home') {
     return (
       <div className="space-y-16 pb-16">
-        {/* Breaking News Alert Strip */}
-        {breakingHeadline && (
-          <div className="bg-violet-950 text-white border-b border-violet-800/70">
+        {/* Luxury Glossy Breaking News & PR Strip */}
+        {(breakingHeadline || onOpenWelcomePopup) && (
+          <div className="lux-obsidian-stage text-white border-b border-amber-300/25">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-violet-700/80 border border-violet-500/40 text-violet-100 font-semibold shrink-0">
-                  <Bell className="w-3.5 h-3.5 text-fuchsia-200 sparkle-glint" />
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-amber-300/15 border border-amber-300/40 text-amber-200 font-semibold shrink-0">
+                  <Bell className="w-3.5 h-3.5 text-amber-300 lux-diamond-glint" />
                   แจ้งข่าวสารล่าสุด
                 </span>
+                {breakingHeadline && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('news')}
+                    className="text-left text-violet-100 hover:text-amber-100 font-medium truncate cursor-pointer"
+                  >
+                    {breakingHeadline.title}
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                {onOpenWelcomePopup && (
+                  <button
+                    type="button"
+                    onClick={onOpenWelcomePopup}
+                    className="text-amber-200 hover:text-white font-semibold whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 lux-diamond-glint" />
+                    ดูประกาศต้อนรับ
+                  </button>
+                )}
+                {canManageContent && onOpenPopupStudio && (
+                  <button
+                    type="button"
+                    onClick={onOpenPopupStudio}
+                    className="text-violet-200 hover:text-white font-medium whitespace-nowrap cursor-pointer"
+                  >
+                    · แก้ไข Popup PR
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onNavigateTab('news')}
-                  className="text-left text-violet-100 hover:text-white font-medium truncate cursor-pointer"
+                  className="text-amber-200 hover:text-white font-semibold whitespace-nowrap inline-flex items-center gap-1 cursor-pointer"
                 >
-                  {breakingHeadline.title}
+                  อ่านข่าวประชาสัมพันธ์
+                  <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => onNavigateTab('news')}
-                className="text-fuchsia-200 hover:text-white font-semibold whitespace-nowrap shrink-0 inline-flex items-center gap-1 cursor-pointer"
-              >
-                อ่านข่าวประชาสัมพันธ์
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
             </div>
           </div>
         )}
 
-        {/* Executive Royal Amethyst Hero */}
-        <section className="relative bg-clinical-grid border-b border-violet-200/70 overflow-hidden">
+        {/* Royal Amethyst, Champagne Gold & Pearlescent Gloss Hero */}
+        <section className="relative bg-clinical-grid border-b border-amber-300/30 overflow-hidden">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-12 lg:pt-12 lg:pb-14">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
               <motion.div
                 initial={{ opacity: 0, y: 14 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.38, ease: EASE_OUT }}
-                className="lg:col-span-6 flex flex-col justify-between surface-soft purple-sparkle-sheen rounded-3xl p-6 sm:p-10"
+                className="lg:col-span-6 flex flex-col justify-between lux-glass-card lux-champagne-frame lux-gloss-sheen rounded-3xl p-6 sm:p-10"
               >
                 <div>
-                  <p className="text-xs sm:text-sm font-medium text-violet-900 mb-4 inline-flex items-center gap-1.5">
-                    <Sparkles className="w-4 h-4 text-fuchsia-700 sparkle-glint" />
+                  <p className="text-xs sm:text-sm font-semibold text-violet-950 mb-4 inline-flex items-center gap-2">
+                    <Sparkles className="w-4 h-4 text-amber-600 lux-diamond-glint" />
                     โรงพยาบาลสุรินทร์ · สำนักงานปลัดกระทรวงสาธารณสุข · จังหวัดสุรินทร์
                   </p>
-                  <h1 className="text-3xl sm:text-4xl lg:text-[2.75rem] font-bold tracking-tight text-slate-900 leading-[1.15] [text-wrap:balance] mb-5">
+                  <h1 className="text-3xl sm:text-4xl lg:text-[2.75rem] font-bold tracking-tight text-slate-950 leading-[1.15] [text-wrap:balance] mb-4">
                     กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์
                   </h1>
+                  <div className="lux-divider-gold w-28 mb-5" />
                   <p className="text-base text-slate-600 leading-relaxed max-w-xl mb-6">
                     ยกระดับมาตรฐานความปลอดภัยระยะผ่าตัดควบคู่ระบบบริหารทรัพยากรบุคคลดิจิทัล แสดงรายชื่อผู้จองวันลารายวัน คำนวณวันหยุดราชการอัตโนมัติ แจ้งข่าวสาร LINE/อีเมล และอัลบั้มภาพกิจกรรมหน่วยงาน
                   </p>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 pt-4 border-t border-violet-100 mb-8">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 pt-4 border-t border-amber-300/30 mb-8">
                     <span className="inline-flex items-center gap-1.5">
                       <Clock className="w-4 h-4 text-violet-900 shrink-0" />
                       <span>
@@ -712,21 +740,33 @@ export function PortalPages({
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-4 pt-2">
+                <div className="flex flex-wrap items-center gap-3.5 pt-2">
                   <motion.button
                     whileHover={{ y: -1 }}
                     whileTap={{ scale: 0.98 }}
                     type="button"
                     onClick={onOpenLeaveSystem}
-                    className="inline-flex items-center justify-center gap-2 min-h-[46px] px-6 py-3 bg-gradient-to-r from-violet-900 via-purple-800 to-indigo-900 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-800 transition-all cursor-pointer whitespace-nowrap shrink-0 shadow-sm purple-sparkle-sheen"
+                    className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 lux-btn-royal lux-gloss-sheen text-white text-sm font-semibold rounded-xl transition-all cursor-pointer whitespace-nowrap shrink-0"
                   >
-                    <CalendarCheck className="w-4 h-4" />
+                    <CalendarCheck className="w-4 h-4 text-amber-200" />
                     เข้าสู่ระบบจองวันลาออนไลน์
                   </motion.button>
+                  {onOpenWelcomePopup && (
+                    <motion.button
+                      whileHover={{ y: -1 }}
+                      whileTap={{ scale: 0.98 }}
+                      type="button"
+                      onClick={onOpenWelcomePopup}
+                      className="inline-flex items-center justify-center gap-1.5 min-h-[48px] px-5 py-3 lux-btn-champagne lux-gloss-sheen text-sm font-bold rounded-xl transition-all cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="w-4 h-4 text-amber-700" />
+                      เปิดประกาศต้อนรับ
+                    </motion.button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onNavigateTab('gallery')}
-                    className="inline-flex items-center justify-center gap-1.5 min-h-[46px] px-4 py-3 text-sm font-semibold text-violet-900 hover:text-purple-700 transition-colors cursor-pointer whitespace-nowrap shrink-0 group"
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[46px] px-3 py-3 text-sm font-semibold text-violet-950 hover:text-amber-700 transition-colors cursor-pointer whitespace-nowrap shrink-0 group"
                   >
                     <Camera className="w-4 h-4" />
                     อัลบั้มภาพกิจกรรม
@@ -739,7 +779,7 @@ export function PortalPages({
                 initial={{ opacity: 0, scale: 0.98 }}
                 animate={{ opacity: 1, scale: 1 }}
                 transition={{ duration: 0.42, ease: EASE_OUT }}
-                className="lg:col-span-6 relative group min-h-[300px] sm:min-h-[390px] rounded-3xl overflow-hidden border border-violet-200/80 bg-violet-950 shadow-sm"
+                className="lg:col-span-6 relative group min-h-[300px] sm:min-h-[390px] rounded-3xl overflow-hidden lux-champagne-frame bg-[#120728] shadow-2xl"
               >
                 <ResilientImage
                   src={DEPARTMENT_IMAGES.heroOr}
@@ -747,20 +787,20 @@ export function PortalPages({
                   fallbackTitle="ห้องผ่าตัดกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์"
                   className="w-full h-full lg:h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
                 />
-                <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/90 via-[#2e1065]/30 to-transparent pointer-events-none" />
+                <div className="absolute inset-0 bg-gradient-to-t from-[#100724]/92 via-[#260e54]/30 to-white/10 pointer-events-none" />
                 <div className="absolute bottom-0 left-0 right-0 p-6 sm:p-8 text-white">
-                  <p className="text-xs text-fuchsia-200 font-medium mb-1.5 inline-flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 sparkle-glint" />
+                  <p className="text-xs text-amber-200 font-semibold mb-1.5 inline-flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 lux-diamond-glint text-amber-300" />
                     ศูนย์ผ่าตัดและวิสัญญีวิทยาตติยภูมิ · อาคารศัลยกรรม
                   </p>
-                  <p className="text-base sm:text-lg font-semibold leading-snug max-w-md">
+                  <p className="text-base sm:text-lg font-semibold leading-snug max-w-md text-white">
                     เฝ้าระวังความปลอดภัยผู้ป่วยระยะผ่าตัดตลอด 24 ชั่วโมง พร้อมระบบจัดเวรและบริหารวันลาแบบเรียลไทม์
                   </p>
                 </div>
               </motion.div>
             </div>
 
-            {/* Full-width 4-Column Readiness Strip */}
+            {/* Full-width 4-Column Glossy Readiness Strip */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
               {[
                 { label: 'ห้องผ่าตัดหลักที่รองรับ', value: '14 ห้อง', sub: 'ศัลยกรรมทั่วไปและเฉพาะทาง', accent: false },
@@ -774,13 +814,25 @@ export function PortalPages({
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.3, delay: 0.05 * idx, ease: EASE_OUT }}
                   whileHover={{ y: -3 }}
-                  className="surface-soft purple-sparkle-sheen rounded-2xl p-5 transition-colors hover:border-violet-800/35"
+                  className={
+                    stat.accent
+                      ? 'lux-obsidian-stage lux-gloss-sheen text-white rounded-2xl p-5 transition-all'
+                      : 'lux-glass-card lux-gloss-sheen rounded-2xl p-5 transition-all hover:border-amber-400/50'
+                  }
                 >
-                  <p className="text-xs text-slate-500 mb-1">{stat.label}</p>
-                  <p className={`text-2xl font-bold tabular-nums ${stat.accent ? 'text-violet-900' : 'text-slate-900'}`}>
+                  <p className={`text-xs mb-1 ${stat.accent ? 'text-amber-200/90' : 'text-slate-500'}`}>
+                    {stat.label}
+                  </p>
+                  <p
+                    className={`text-2xl font-bold tabular-nums ${
+                      stat.accent ? 'text-amber-300' : 'text-violet-950'
+                    }`}
+                  >
                     {stat.value}
                   </p>
-                  <p className="text-xs text-slate-600 mt-1">{stat.sub}</p>
+                  <p className={`text-xs mt-1 ${stat.accent ? 'text-violet-200/90' : 'text-slate-600'}`}>
+                    {stat.sub}
+                  </p>
                 </motion.div>
               ))}
             </div>
@@ -790,8 +842,11 @@ export function PortalPages({
         {/* Modern Government Digital Services Bento Grid */}
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="mb-8">
-            <p className="text-xs font-medium text-violet-900 mb-2">บริการดิจิทัลสำหรับบุคลากรและประชาชน</p>
-            <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+            <p className="text-xs font-semibold text-violet-900 mb-2 inline-flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-amber-600" />
+              บริการดิจิทัลสำหรับบุคลากรและประชาชน
+            </p>
+            <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
               ศูนย์รวมระบบงานภาครัฐสมัยใหม่
             </h2>
           </div>
@@ -799,11 +854,11 @@ export function PortalPages({
           <div className="grid grid-cols-1 md:grid-cols-12 gap-5">
             <motion.div
               whileHover={{ y: -2 }}
-              className="md:col-span-7 surface-obsidian-soft purple-sparkle-sheen text-white rounded-3xl p-7 sm:p-9 flex flex-col justify-between relative overflow-hidden"
+              className="md:col-span-7 lux-obsidian-stage lux-gloss-sheen text-white rounded-3xl p-7 sm:p-9 flex flex-col justify-between relative overflow-hidden"
             >
               <div>
-                <div className="flex items-center gap-2 text-fuchsia-200 text-xs font-medium mb-3">
-                  <Layers className="w-4 h-4 sparkle-glint" />
+                <div className="flex items-center gap-2 text-amber-200 text-xs font-semibold mb-3">
+                  <Layers className="w-4 h-4 lux-diamond-glint text-amber-300" />
                   Smart Leave & Daily Colleague Roster
                 </div>
                 <h3 className="text-2xl font-bold leading-snug mb-3 [text-wrap:balance]">
@@ -817,7 +872,7 @@ export function PortalPages({
                 <button
                   type="button"
                   onClick={onOpenLeaveSystem}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-white text-violet-950 text-xs font-semibold rounded-xl hover:bg-violet-50 cursor-pointer"
+                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 lux-btn-champagne lux-gloss-sheen text-xs font-bold rounded-xl cursor-pointer"
                 >
                   เปิดระบบจองวันลา
                   <ArrowRight className="w-4 h-4" />
@@ -827,14 +882,14 @@ export function PortalPages({
 
             <motion.div
               whileHover={{ y: -2 }}
-              className="md:col-span-5 surface-soft purple-sparkle-sheen rounded-3xl p-7 flex flex-col justify-between"
+              className="md:col-span-5 lux-glass-card lux-champagne-frame lux-gloss-sheen rounded-3xl p-7 flex flex-col justify-between"
             >
               <div>
-                <div className="flex items-center gap-2 text-violet-900 text-xs font-medium mb-3">
-                  <FileCheck2 className="w-4 h-4" />
+                <div className="flex items-center gap-2 text-violet-950 text-xs font-semibold mb-3">
+                  <FileCheck2 className="w-4 h-4 text-amber-600" />
                   ข่าวประชาสัมพันธ์ ธรรมาภิบาล (ITA) และระเบียบราชการ
                 </div>
-                <h3 className="text-xl font-bold text-slate-900 mb-2">
+                <h3 className="text-xl font-bold text-slate-950 mb-2">
                   ประกาศคำสั่ง คู่มือ SOP และข่าวสารกลุ่มงาน
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed mb-6">
@@ -844,7 +899,7 @@ export function PortalPages({
               <button
                 type="button"
                 onClick={() => onNavigateTab('news')}
-                className="inline-flex items-center gap-1.5 text-sm font-semibold text-violet-900 hover:underline cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-violet-950 hover:text-amber-700 transition-colors cursor-pointer"
               >
                 เปิดหน้าอัปเดตข่าวประชาสัมพันธ์และ ITA
                 <ArrowRight className="w-4 h-4" />
@@ -858,25 +913,25 @@ export function PortalPages({
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, amount: 0.15 }}
             transition={{ duration: 0.35, ease: EASE_OUT }}
-            className="mt-5 surface-soft purple-sparkle-sheen rounded-3xl p-6 sm:p-8"
+            className="mt-5 lux-glass-card lux-champagne-frame rounded-3xl p-6 sm:p-8"
           >
             <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6">
               <div>
-                <p className="text-xs font-medium text-violet-900 mb-1 inline-flex items-center gap-1.5">
-                  <Camera className="w-4 h-4" />
+                <p className="text-xs font-semibold text-violet-900 mb-1 inline-flex items-center gap-1.5">
+                  <Camera className="w-4 h-4 text-amber-600" />
                   อัลบั้มภาพกิจกรรมและงานวิชาการกลุ่มงานวิสัญญี
                 </p>
-                <h3 className="text-xl font-bold text-slate-900">
+                <h3 className="text-xl font-bold text-slate-950">
                   ภาพประทับใจการอบรม ประชุมวิชาการ และกิจกรรมเพื่อประชาชน
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => onNavigateTab('gallery')}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 lux-btn-royal lux-gloss-sheen text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
               >
                 ชมอัลบั้มภาพทั้งหมด ({combinedAlbums.length})
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 text-amber-200" />
               </button>
             </div>
 
@@ -886,17 +941,17 @@ export function PortalPages({
                   key={album.albumId}
                   type="button"
                   onClick={() => onNavigateTab('gallery')}
-                  className="group text-left rounded-2xl overflow-hidden border border-violet-200/80 bg-white hover:border-violet-600/50 transition-all cursor-pointer"
+                  className="group text-left rounded-2xl overflow-hidden lux-champagne-frame bg-white hover:shadow-xl transition-all cursor-pointer"
                 >
-                  <div className="h-44 overflow-hidden bg-violet-950 relative">
+                  <div className="h-44 overflow-hidden bg-[#120728] relative">
                     <ResilientImage
                       src={album.imageUrl}
                       alt={album.title}
                       fallbackTitle={album.title}
                       className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/75 via-transparent to-transparent pointer-events-none" />
-                    <span className="absolute bottom-2.5 left-3 px-2 py-0.5 rounded-md bg-violet-900/85 text-violet-100 text-[11px] font-medium">
+                    <div className="absolute inset-0 bg-gradient-to-t from-[#100724]/80 via-transparent to-white/10 pointer-events-none" />
+                    <span className="absolute bottom-2.5 left-3 px-2.5 py-0.5 rounded-md bg-violet-950/85 border border-amber-300/35 text-amber-200 text-[11px] font-semibold">
                       {ACTIVITY_CATEGORY_LABELS[album.category]}
                     </span>
                   </div>
@@ -919,7 +974,7 @@ export function PortalPages({
             whileInView={{ opacity: 1, y: 0 }}
             viewport={{ once: true, amount: 0.15 }}
             transition={{ duration: 0.35, ease: EASE_OUT }}
-            className="mt-5 surface-soft rounded-3xl p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center"
+            className="mt-5 lux-glass-card rounded-3xl p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center"
           >
             <div className="lg:col-span-7 space-y-4">
               <div>
@@ -1216,15 +1271,15 @@ export function PortalPages({
             <button
               type="button"
               onClick={() => onNavigateTab('staff')}
-              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 lux-btn-royal lux-gloss-sheen text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
             >
-              <Users className="w-4 h-4" />
+              <Users className="w-4 h-4 text-amber-200" />
               ทำเนียบบุคลากร & สายงาน
             </button>
             <button
               type="button"
               onClick={() => onNavigateTab('gallery')}
-              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-white border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-50 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 lux-btn-champagne text-xs font-bold rounded-xl cursor-pointer whitespace-nowrap"
             >
               <Camera className="w-4 h-4" />
               อัลบั้มภาพกิจกรรม
@@ -1467,10 +1522,10 @@ export function PortalPages({
 
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-10">
-        <section className="surface-obsidian-soft purple-sparkle-sheen text-white rounded-3xl p-6 sm:p-9 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+        <section className="lux-obsidian-stage lux-gloss-sheen text-white rounded-3xl p-6 sm:p-9 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
           <div className="space-y-2 max-w-2xl">
-            <p className="text-xs font-medium text-fuchsia-200 inline-flex items-center gap-1.5">
-              <Sparkles className="w-4 h-4 sparkle-glint" />
+            <p className="text-xs font-semibold text-amber-200 inline-flex items-center gap-1.5">
+              <Sparkles className="w-4 h-4 lux-diamond-glint text-amber-300" />
               คลังภาพกิจกรรมกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์
             </p>
             <h1 className="text-2xl sm:text-3xl font-bold text-white">
@@ -1491,7 +1546,7 @@ export function PortalPages({
                   setShowAlbumStudio(true);
                 }
               }}
-              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-white text-violet-950 text-xs font-semibold rounded-xl hover:bg-violet-50 cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 lux-btn-champagne lux-gloss-sheen text-xs font-bold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
             >
               <ImagePlus className="w-4 h-4" />
               {showAlbumStudio && !editingAlbum ? 'ซ่อนฟอร์มอัพโหลดภาพ' : 'เพิ่มภาพกิจกรรมใหม่'}
@@ -1500,7 +1555,7 @@ export function PortalPages({
             <button
               type="button"
               onClick={onSignInForFeedback || onOpenLeaveSystem}
-              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-violet-800/70 border border-violet-400/30 text-violet-100 text-xs font-semibold rounded-xl hover:bg-violet-700/80 cursor-pointer whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-white/10 border border-amber-300/35 text-amber-100 text-xs font-semibold rounded-xl hover:bg-white/20 cursor-pointer whitespace-nowrap shrink-0"
             >
               <LogIn className="w-4 h-4" />
               เจ้าหน้าที่เข้าสู่ระบบเพื่อจัดการอัลบั้ม
@@ -1901,7 +1956,7 @@ export function PortalPages({
                   animate={{ opacity: 1, scale: 1 }}
                   exit={{ opacity: 0, scale: 0.96 }}
                   onClick={(e) => e.stopPropagation()}
-                  className="relative max-w-4xl w-full bg-[#1a0e35] border border-violet-400/30 rounded-3xl overflow-hidden text-white shadow-2xl"
+                  className="relative max-w-4xl w-full lux-obsidian-stage lux-champagne-frame rounded-3xl overflow-hidden text-white shadow-2xl"
                 >
                   <div className="relative bg-black/60 max-h-[58vh] min-h-[260px] flex items-center justify-center overflow-hidden">
                     <ResilientImage
@@ -2011,19 +2066,38 @@ export function PortalPages({
   // PR News Update, Announcements, Leave Policies, ITA Feedback & Contact Page
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-12">
-      <section className="surface-soft purple-sparkle-sheen rounded-3xl p-6 sm:p-8 space-y-6">
+      <section className="lux-glass-card lux-champagne-frame lux-gloss-sheen rounded-3xl p-6 sm:p-8 space-y-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div>
-            <p className="text-xs font-medium text-violet-900 mb-1 inline-flex items-center gap-1.5">
-              <Megaphone className="w-4 h-4" />
+            <p className="text-xs font-semibold text-violet-950 mb-1 inline-flex items-center gap-1.5">
+              <Megaphone className="w-4 h-4 text-amber-600" />
               ศูนย์อัปเดตข่าวประชาสัมพันธ์ หนังสือเวียน และธรรมาภิบาลภาครัฐ (ITA)
             </p>
-            <h1 className="text-2xl sm:text-3xl font-bold text-slate-900">
+            <h1 className="text-2xl sm:text-3xl font-bold text-slate-950">
               ข่าวประชาสัมพันธ์ ประกาศราชการ และคู่มือปฏิบัติงาน
             </h1>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {onOpenWelcomePopup && (
+              <button
+                type="button"
+                onClick={onOpenWelcomePopup}
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 lux-btn-champagne text-xs font-bold rounded-xl cursor-pointer whitespace-nowrap"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                เปิด Popup ประชาสัมพันธ์
+              </button>
+            )}
+            {canManageContent && onOpenPopupStudio && (
+              <button
+                type="button"
+                onClick={onOpenPopupStudio}
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 bg-white border border-amber-300/60 text-violet-950 text-xs font-semibold rounded-xl hover:bg-amber-50 cursor-pointer whitespace-nowrap"
+              >
+                จัดการ Popup ต้อนรับ
+              </button>
+            )}
             {canManageContent && (
               <button
                 type="button"
@@ -2035,9 +2109,9 @@ export function PortalPages({
                     setShowPrStudio(true);
                   }
                 }}
-                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 lux-btn-royal lux-gloss-sheen text-white text-xs font-semibold rounded-xl cursor-pointer whitespace-nowrap"
               >
-                <Plus className="w-4 h-4" />
+                <Plus className="w-4 h-4 text-amber-200" />
                 {showPrStudio && !editingNews ? 'ปิดสตูดิโออัปเดตข่าว' : 'อัปเดตข่าวประชาสัมพันธ์ใหม่'}
               </button>
             )}

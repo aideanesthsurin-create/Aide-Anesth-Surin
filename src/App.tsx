@@ -36,6 +36,7 @@ import { MemberRegistrationModal } from './components/MemberRegistrationModal';
 import { PortalPages, type PublicPageTab } from './components/PortalPages';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAPromptBanner';
 import { StaffAvatar } from './components/StaffAvatar';
+import { WelcomePrPopupModal } from './components/WelcomePrPopupModal';
 import { DEFAULT_ANNOUNCEMENTS } from './data/departmentContent';
 import {
   auth,
@@ -58,6 +59,7 @@ import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_BOOKING_DEADLINES,
+  DEFAULT_WELCOME_POPUP_CONFIG,
   REGISTRATION_STATUS_LABELS,
   ROLE_LABELS,
   type ActivityAlbumItem,
@@ -77,6 +79,8 @@ import {
   type StaffingGuardrailConfig,
   type UserPrivateContact,
   type UserProfile,
+  type WelcomePopupConfig,
+  type WelcomePopupCtaTarget,
 } from './types/anesthesiology';
 
 const DEFAULT_STAFFING_RULES: StaffingGuardrailConfig = {
@@ -86,6 +90,21 @@ const DEFAULT_STAFFING_RULES: StaffingGuardrailConfig = {
 };
 
 const SEEN_NEWS_STORAGE_KEY = 'anesth_surin_seen_news_v1';
+const WELCOME_POPUP_DISMISS_DATE_KEY = 'anesth_surin_welcome_dismiss_date_v1';
+
+function getTodayLocalIso(): string {
+  const now = new Date();
+  const tzOffset = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - tzOffset).toISOString().slice(0, 10);
+}
+
+function isWelcomeDismissedForToday(): boolean {
+  try {
+    return window.localStorage.getItem(WELCOME_POPUP_DISMISS_DATE_KEY) === getTodayLocalIso();
+  } catch {
+    return false;
+  }
+}
 
 type AppView = PublicPageTab | 'leave';
 type WorkspaceMode = 'my_leave' | 'hr_dashboard' | 'admin_console';
@@ -167,6 +186,19 @@ export default function App() {
   const [pendingGoogleRegistrationUser, setPendingGoogleRegistrationUser] = useState<User | null>(null);
   const [registrationWelcomeBanner, setRegistrationWelcomeBanner] = useState<string | null>(null);
 
+  // Pre-entry Welcome PR Popup state
+  const [welcomePopupConfig, setWelcomePopupConfig] = useState<WelcomePopupConfig>(
+    DEFAULT_WELCOME_POPUP_CONFIG
+  );
+  const [welcomePopupOpen, setWelcomePopupOpen] = useState<boolean>(
+    () => !isWelcomeDismissedForToday()
+  );
+  const [welcomeDismissedToday, setWelcomeDismissedToday] = useState<boolean>(() =>
+    isWelcomeDismissedForToday()
+  );
+  const welcomeManuallyOpenedRef = useRef<boolean>(false);
+  const [popupEditorSignal, setPopupEditorSignal] = useState<number>(0);
+
   // News Alert Bell Drawer & Seen Tracking
   const [newsPopoverOpen, setNewsPopoverOpen] = useState<boolean>(false);
   const [seenAnnouncementIds, setSeenAnnouncementIds] = useState<string[]>(() =>
@@ -225,6 +257,7 @@ export default function App() {
     const authAction = params.get('authAction');
 
     if (mode === 'resetPassword' && oobCode) {
+      setWelcomePopupOpen(false);
       setActionResetModalOpen(true);
       setActionResetOobCode(oobCode);
       setActionResetChecking(true);
@@ -246,6 +279,7 @@ export default function App() {
       const cleanUrl = window.location.pathname + window.location.hash;
       window.history.replaceState({}, document.title, cleanUrl);
     } else if (authAction === 'passwordResetDone') {
+      setWelcomePopupOpen(false);
       const cleanUrl = window.location.pathname + window.location.hash;
       window.history.replaceState({}, document.title, cleanUrl);
       setResetSuccessBanner('ตั้งรหัสผ่านใหม่เรียบร้อยแล้ว สามารถเข้าสู่ระบบด้วยรหัสผ่านใหม่ได้ทันที');
@@ -303,9 +337,33 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'activity_albums')
     );
 
+    const unsubWelcomePopup = onSnapshot(
+      doc(db, 'department_config', 'welcome_popup'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<WelcomePopupConfig>;
+          const merged: WelcomePopupConfig = {
+            ...DEFAULT_WELCOME_POPUP_CONFIG,
+            ...data,
+            enabled: typeof data.enabled === 'boolean' ? data.enabled : true,
+            allowDismissToday:
+              typeof data.allowDismissToday === 'boolean' ? data.allowDismissToday : true,
+          };
+          setWelcomePopupConfig(merged);
+          if (!merged.enabled && !welcomeManuallyOpenedRef.current) {
+            setWelcomePopupOpen(false);
+          }
+        } else {
+          setWelcomePopupConfig(DEFAULT_WELCOME_POPUP_CONFIG);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'department_config/welcome_popup')
+    );
+
     return () => {
       unsubAnnouncements();
       unsubAlbums();
+      unsubWelcomePopup();
     };
   }, []);
 
@@ -1028,6 +1086,41 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function handleToggleWelcomeDismissToday(checked: boolean) {
+    setWelcomeDismissedToday(checked);
+    try {
+      if (checked) {
+        window.localStorage.setItem(WELCOME_POPUP_DISMISS_DATE_KEY, getTodayLocalIso());
+      } else {
+        window.localStorage.removeItem(WELCOME_POPUP_DISMISS_DATE_KEY);
+      }
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  function handleOpenWelcomePopup() {
+    welcomeManuallyOpenedRef.current = true;
+    setWelcomePopupOpen(true);
+  }
+
+  function handleWelcomePopupAction(target: WelcomePopupCtaTarget) {
+    setWelcomePopupOpen(false);
+    if (target === 'news' || target === 'gallery' || target === 'leave') {
+      switchView(target);
+    }
+  }
+
+  function handleOpenPopupStudio() {
+    setPopupEditorSignal((prev) => prev + 1);
+    if (isAdminUser) {
+      setWorkspaceMode('admin_console');
+    } else if (isPrivilegedRole) {
+      setWorkspaceMode('hr_dashboard');
+    }
+    switchView('leave');
+  }
+
   const isBootstrapAdmin = Boolean(
     firebaseUser?.emailVerified && firebaseUser?.email === BOOTSTRAP_ADMIN_EMAIL
   );
@@ -1050,23 +1143,23 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen flex flex-col bg-[#faf8ff] bg-hero-glow text-slate-900 pb-16 md:pb-0">
-        {/* Strict 3-Zone Top Bar Contract */}
-        <header className="sticky top-0 z-30 h-16 bg-white/85 backdrop-blur-md border-b border-violet-200/70 no-print">
-          <div className="max-w-7xl mx-auto h-full px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-6">
-            {/* Zone 1: Brand Sparkle Wordmark */}
+      <div className="min-h-screen flex flex-col bg-[#f8f6fc] bg-luxury-aurora text-slate-900 pb-16 md:pb-0">
+        {/* Luxury Glossy 3-Zone Top Bar */}
+        <header className="sticky top-0 z-30 bg-white/82 backdrop-blur-xl border-b border-amber-300/35 shadow-[0_8px_30px_-14px_rgba(46,16,101,0.22)] no-print">
+          <div className="max-w-7xl mx-auto h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sm:gap-6">
+            {/* Zone 1: Champagne-Amethyst Sparkle Wordmark */}
             <button
               type="button"
               onClick={() => switchView('home')}
-              className="inline-flex items-center gap-2.5 text-base sm:text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer hover:text-violet-900 transition-colors"
+              className="inline-flex items-center gap-2.5 text-base sm:text-lg font-bold tracking-tight text-slate-950 whitespace-nowrap shrink-0 cursor-pointer hover:text-violet-950 transition-colors"
             >
-              <span className="w-8 h-8 rounded-xl bg-gradient-to-br from-violet-900 via-purple-800 to-violet-700 text-violet-100 flex items-center justify-center shadow-xs shrink-0">
-                <RoyalSparkleEmblem className="w-4 h-4 sparkle-glint" />
+              <span className="w-9 h-9 rounded-xl lux-obsidian-stage text-amber-200 flex items-center justify-center shadow-md shrink-0">
+                <RoyalSparkleEmblem className="w-4 h-4 lux-diamond-glint" />
               </span>
               <span>กลุ่มงานวิสัญญี รพ.สุรินทร์</span>
             </button>
 
-            {/* Zone 2: 5 concise single-line nav links with sliding layoutId underline */}
+            {/* Zone 2: 5 concise single-line nav links with champagne-amethyst underline */}
             <nav className="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-600">
               {(
                 [
@@ -1086,7 +1179,7 @@ export default function App() {
                     type="button"
                     onClick={() => switchView(navItem.id)}
                     className={`relative py-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      isActive ? 'text-violet-900 font-semibold' : 'hover:text-violet-900'
+                      isActive ? 'text-violet-950 font-semibold' : 'hover:text-violet-900'
                     }`}
                   >
                     <span>{navItem.label}</span>
@@ -1094,7 +1187,7 @@ export default function App() {
                       <motion.span
                         layoutId="topNavUnderline"
                         transition={{ duration: 0.2, ease: VIEW_EASE }}
-                        className="absolute left-0 right-0 -bottom-[1px] h-0.5 bg-gradient-to-r from-violet-800 via-purple-600 to-fuchsia-600 rounded-md"
+                        className="absolute left-0 right-0 -bottom-[1px] h-[2.5px] bg-gradient-to-r from-violet-900 via-amber-500 to-purple-700 rounded-md shadow-[0_0_8px_rgba(245,158,11,0.45)]"
                       />
                     )}
                   </button>
@@ -1102,19 +1195,30 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: News Alert Bell Popover + Primary Session Action */}
-            <div className="flex items-center gap-2.5 shrink-0">
+            {/* Zone 3: PR Popup Trigger + News Alert Bell + Primary Session Action */}
+            <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={handleOpenWelcomePopup}
+                title="เปิดหน้าต่างประชาสัมพันธ์ต้อนรับ"
+                aria-label="เปิดหน้าต่างประชาสัมพันธ์ต้อนรับ"
+                className="inline-flex items-center justify-center gap-1.5 h-10 px-2.5 sm:px-3 bg-gradient-to-b from-amber-50 to-violet-50 hover:from-amber-100/80 hover:to-violet-100 border border-amber-300/60 text-violet-950 rounded-xl text-xs font-semibold transition-all shadow-xs cursor-pointer whitespace-nowrap"
+              >
+                <RoyalSparkleEmblem className="w-3.5 h-3.5 text-amber-600 lux-diamond-glint shrink-0" />
+                <span className="hidden xl:inline">ประกาศต้อนรับ</span>
+              </button>
+
               <div ref={newsBellContainerRef} className="relative">
                 <button
                   type="button"
                   onClick={() => setNewsPopoverOpen((prev) => !prev)}
                   aria-label="ศูนย์แจ้งเตือนข่าวสารกลุ่มงาน"
                   aria-expanded={newsPopoverOpen}
-                  className="relative inline-flex items-center justify-center w-10 h-10 bg-violet-50 hover:bg-violet-100 border border-violet-200/80 text-violet-900 rounded-xl transition-colors cursor-pointer"
+                  className="relative inline-flex items-center justify-center w-10 h-10 bg-white/90 hover:bg-violet-50 border border-violet-200/90 text-violet-950 rounded-xl transition-all shadow-xs cursor-pointer"
                 >
                   <Bell className="w-4 h-4" />
                   {unreadNewsCount > 0 && (
-                    <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 bg-purple-700 text-white text-[10px] font-bold font-mono-nums rounded-md flex items-center justify-center border border-white shadow-xs">
+                    <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-5 px-1 bg-gradient-to-b from-violet-800 to-purple-950 text-amber-200 text-[10px] font-bold font-mono-nums rounded-md flex items-center justify-center border border-amber-200/70 shadow-sm">
                       {unreadNewsCount}
                     </span>
                   )}
@@ -1127,18 +1231,18 @@ export default function App() {
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 6, scale: 0.98 }}
                       transition={{ duration: 0.16, ease: VIEW_EASE }}
-                      className="absolute right-0 mt-2.5 w-[320px] sm:w-[360px] bg-white/95 backdrop-blur-lg border border-violet-200/80 rounded-2xl shadow-xl overflow-hidden z-50"
+                      className="absolute right-0 mt-2.5 w-[320px] sm:w-[360px] lux-glass-card rounded-2xl shadow-2xl overflow-hidden z-50"
                     >
-                      <div className="px-4 py-3 bg-gradient-to-r from-violet-900 to-purple-800 text-white flex items-center justify-between gap-2">
+                      <div className="px-4 py-3 lux-obsidian-stage text-white flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2 text-xs font-semibold">
-                          <Megaphone className="w-4 h-4 text-violet-200" />
+                          <Megaphone className="w-4 h-4 text-amber-300" />
                           <span>แจ้งข่าวสารประชาสัมพันธ์ ({combinedNewsForBell.length})</span>
                         </div>
                         {unreadNewsCount > 0 && (
                           <button
                             type="button"
                             onClick={markBellAnnouncementsSeen}
-                            className="inline-flex items-center gap-1 text-[11px] font-medium text-violet-100 hover:text-white cursor-pointer"
+                            className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-200 hover:text-white cursor-pointer"
                           >
                             <CheckCheck className="w-3.5 h-3.5" />
                             อ่านทั้งหมด
@@ -1210,7 +1314,7 @@ export default function App() {
                     whileTap={{ scale: 0.97 }}
                     type="button"
                     onClick={handleSignOut}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-1.5 text-xs font-semibold text-slate-700 bg-violet-50 hover:bg-violet-100 border border-violet-200/70 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-1.5 text-xs font-semibold text-slate-700 bg-white hover:bg-violet-50 border border-violet-200/90 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     ออกจากระบบ
@@ -1220,7 +1324,7 @@ export default function App() {
                     whileTap={{ scale: 0.97 }}
                     type="button"
                     onClick={() => switchView('leave')}
-                    className="inline-flex items-center gap-2 min-h-[40px] pl-1.5 pr-3.5 py-1 text-xs font-semibold text-white bg-gradient-to-r from-violet-900 to-purple-800 hover:from-violet-800 hover:to-purple-700 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                    className="inline-flex items-center gap-2 min-h-[40px] pl-1.5 pr-3.5 py-1 text-xs font-semibold text-white lux-btn-royal lux-gloss-sheen rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <StaffAvatar photoUrl={profile.photoUrl} name={profile.displayName} size="xs" />
                     <span>ระบบจองวันลา</span>
@@ -1233,7 +1337,7 @@ export default function App() {
                     type="button"
                     disabled={signingIn}
                     onClick={() => openRegistrationModal(true)}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-1.5 text-xs font-semibold text-violet-900 bg-violet-50 hover:bg-violet-100 border border-violet-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 sm:px-3.5 py-1.5 text-xs font-semibold text-violet-950 bg-white/95 hover:bg-violet-50 border border-violet-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
                   >
                     <UserPlus className="w-3.5 h-3.5" />
                     <span>สมัครสมาชิก</span>
@@ -1243,9 +1347,9 @@ export default function App() {
                     type="button"
                     disabled={signingIn}
                     onClick={() => openSignInModal(true, 'credentials')}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 sm:px-4 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-violet-900 to-purple-800 hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 sm:px-4 py-1.5 text-xs font-semibold text-white lux-btn-royal lux-gloss-sheen disabled:opacity-60 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <LogIn className="w-3.5 h-3.5" />
+                    <LogIn className="w-3.5 h-3.5 text-amber-200" />
                     <span>เข้าสู่ระบบ</span>
                   </motion.button>
                 </div>
@@ -1276,6 +1380,8 @@ export default function App() {
                   canManageContent={isPrivilegedRole}
                   myItaFeedbacks={myItaFeedbacks}
                   onSignInForFeedback={() => openSignInModal(false, 'credentials')}
+                  onOpenWelcomePopup={handleOpenWelcomePopup}
+                  onOpenPopupStudio={isPrivilegedRole ? handleOpenPopupStudio : undefined}
                 />
               </motion.div>
             ) : !authReady || loadingProfile ? (
@@ -1301,9 +1407,9 @@ export default function App() {
                 transition={{ duration: 0.24, ease: VIEW_EASE }}
                 className="max-w-xl mx-auto px-4 py-12 sm:py-16"
               >
-                <div className="surface-soft rounded-3xl p-7 sm:p-10 space-y-6 text-center">
-                  <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-900 to-purple-700 text-violet-100 flex items-center justify-center mx-auto shadow-md">
-                    <UserPlus className="w-7 h-7" />
+                <div className="lux-glass-card lux-champagne-frame rounded-3xl p-7 sm:p-10 space-y-6 text-center">
+                  <div className="w-14 h-14 rounded-2xl lux-obsidian-stage text-amber-200 flex items-center justify-center mx-auto shadow-lg">
+                    <UserPlus className="w-7 h-7 lux-diamond-glint" />
                   </div>
                   <div className="space-y-2">
                     <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
@@ -1317,15 +1423,15 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setRegistrationModalOpen(true)}
-                      className="flex-1 min-h-[46px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 cursor-pointer inline-flex items-center justify-center gap-2"
+                      className="flex-1 min-h-[46px] px-5 py-2.5 lux-btn-royal lux-gloss-sheen text-white text-sm font-semibold rounded-xl cursor-pointer inline-flex items-center justify-center gap-2"
                     >
-                      <UserPlus className="w-4 h-4" />
+                      <UserPlus className="w-4 h-4 text-amber-200" />
                       เปิดแบบฟอร์มสมัครสมาชิก
                     </button>
                     <button
                       type="button"
                       onClick={handleSignOut}
-                      className="min-h-[46px] px-4 py-2.5 border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer inline-flex items-center justify-center gap-1.5"
+                      className="min-h-[46px] px-4 py-2.5 border border-slate-200 bg-white text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer inline-flex items-center justify-center gap-1.5"
                     >
                       <LogOut className="w-4 h-4" />
                       เปลี่ยนบัญชี / ออกจากระบบ
@@ -1342,10 +1448,10 @@ export default function App() {
                 transition={{ duration: 0.24, ease: VIEW_EASE }}
                 className="max-w-xl mx-auto px-4 py-12 sm:py-16"
               >
-                <div className="surface-soft rounded-3xl p-7 sm:p-10 space-y-6">
+                <div className="lux-glass-card lux-champagne-frame rounded-3xl p-7 sm:p-10 space-y-6">
                   <div className="text-center space-y-3">
-                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-violet-900 to-purple-700 text-violet-100 flex items-center justify-center mx-auto shadow-md">
-                      <ShieldCheck className="w-7 h-7" />
+                    <div className="w-14 h-14 rounded-2xl lux-obsidian-stage text-amber-200 flex items-center justify-center mx-auto shadow-lg">
+                      <ShieldCheck className="w-7 h-7 lux-diamond-glint" />
                     </div>
                     <p className="text-xs font-semibold text-violet-900">
                       ระบบจัดเก็บข้อมูลบุคลากรที่มีความปลอดภัยสูง
@@ -1517,9 +1623,9 @@ export default function App() {
                           whileTap={{ scale: 0.98 }}
                           type="submit"
                           disabled={signingIn}
-                          className="w-full min-h-[48px] px-6 py-3 bg-gradient-to-r from-violet-900 via-purple-800 to-violet-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2 shadow-sm"
+                          className="w-full min-h-[48px] px-6 py-3 lux-btn-royal lux-gloss-sheen text-white text-sm font-semibold rounded-xl disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2"
                         >
-                          <KeyRound className="w-4 h-4" />
+                          <KeyRound className="w-4 h-4 text-amber-200" />
                           {signingIn ? 'กำลังตรวจสอบสิทธิ์...' : 'เข้าสู่ระบบด้วยชื่อผู้ใช้งาน'}
                         </motion.button>
                         <div className="pt-2 border-t border-violet-100 text-center space-y-2.5">
@@ -1545,9 +1651,9 @@ export default function App() {
                         type="button"
                         disabled={signingIn}
                         onClick={() => handleGoogleSignIn(true)}
-                        className="w-full min-h-[48px] px-6 py-3 bg-gradient-to-r from-violet-900 via-purple-800 to-violet-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2 shadow-sm"
+                        className="w-full min-h-[48px] px-6 py-3 lux-btn-royal lux-gloss-sheen text-white text-sm font-semibold rounded-xl disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2"
                       >
-                        <LogIn className="w-4 h-4" />
+                        <LogIn className="w-4 h-4 text-amber-200" />
                         {signingIn ? 'กำลังเชื่อมต่อบัญชี Google...' : 'เข้าสู่ระบบด้วยบัญชี Google'}
                       </motion.button>
                       <button
@@ -1573,8 +1679,8 @@ export default function App() {
                 exit={{ opacity: 0, y: -6 }}
                 transition={{ duration: 0.22, ease: VIEW_EASE }}
               >
-                {/* Workspace Toolbar */}
-                <div className="bg-white/90 backdrop-blur-sm border-b border-violet-200/70 no-print">
+                {/* Glossy Workspace Toolbar */}
+                <div className="bg-white/85 backdrop-blur-md border-b border-amber-300/35 shadow-xs no-print">
                   <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
                       <StaffAvatar photoUrl={profile.photoUrl} name={profile.displayName} size="xs" />
@@ -1690,6 +1796,8 @@ export default function App() {
                         auditLogs={auditLogs}
                         allItaFeedbacks={allItaFeedbacks}
                         memberRegistrations={allRegistrations}
+                        welcomePopupConfig={welcomePopupConfig}
+                        popupEditorSignal={popupEditorSignal}
                       />
                     </motion.div>
                   ) : workspaceMode === 'hr_dashboard' && isPrivilegedRole ? (
@@ -1715,6 +1823,8 @@ export default function App() {
                         auditLogs={auditLogs}
                         allItaFeedbacks={allItaFeedbacks}
                         memberRegistrations={allRegistrations}
+                        welcomePopupConfig={welcomePopupConfig}
+                        popupEditorSignal={popupEditorSignal}
                       />
                     </motion.div>
                   ) : (
@@ -1749,11 +1859,11 @@ export default function App() {
           </AnimatePresence>
         </main>
 
-        {/* Quiet Institutional Footer */}
-        <footer className="border-t border-violet-200/70 bg-white/90 py-6 mt-auto no-print">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+        {/* Glossy Champagne-Trimmed Institutional Footer */}
+        <footer className="border-t border-amber-300/35 bg-white/80 backdrop-blur-md py-6 mt-auto no-print">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-600">
             <p className="flex items-center gap-2">
-              <RoyalSparkleEmblem className="w-3.5 h-3.5 text-violet-700" />
+              <RoyalSparkleEmblem className="w-3.5 h-3.5 text-amber-600 lux-diamond-glint" />
               <span>
                 © {new Date().getFullYear() + 543} กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์ · สำนักงานปลัดกระทรวงสาธารณสุข
               </span>
@@ -1761,29 +1871,36 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-4">
               <button
                 type="button"
+                onClick={handleOpenWelcomePopup}
+                className="hover:text-violet-950 font-medium cursor-pointer"
+              >
+                ประกาศต้อนรับ
+              </button>
+              <button
+                type="button"
                 onClick={() => switchView('about')}
-                className="hover:text-violet-900 cursor-pointer"
+                className="hover:text-violet-950 cursor-pointer"
               >
                 เกี่ยวกับหน่วยงาน
               </button>
               <button
                 type="button"
                 onClick={() => switchView('news')}
-                className="hover:text-violet-900 cursor-pointer"
+                className="hover:text-violet-950 cursor-pointer"
               >
                 ข่าวประชาสัมพันธ์และ ITA
               </button>
               <button
                 type="button"
                 onClick={() => switchView('gallery')}
-                className="hover:text-violet-900 cursor-pointer"
+                className="hover:text-violet-950 cursor-pointer"
               >
                 อัลบั้มกิจกรรม
               </button>
               <button
                 type="button"
                 onClick={() => switchView('leave')}
-                className="hover:text-violet-900 cursor-pointer"
+                className="hover:text-violet-950 cursor-pointer"
               >
                 ระบบจองวันลาออนไลน์
               </button>
@@ -1795,7 +1912,7 @@ export default function App() {
         {/* Mobile Fixed Bottom Thumb-Zone Navigation (5 tabs) */}
         <nav
           aria-label="เมนูหลักมือถือ"
-          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-violet-200/80 pb-safe no-print"
+          className="lg:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/92 backdrop-blur-xl border-t border-amber-300/40 shadow-[0_-8px_24px_-12px_rgba(46,16,101,0.2)] pb-safe no-print"
         >
           <div className="grid grid-cols-5 h-14 items-center">
             {(
@@ -1817,14 +1934,14 @@ export default function App() {
                   type="button"
                   onClick={() => switchView(item.id)}
                   className={`relative flex flex-col items-center justify-center min-h-[44px] text-[11px] font-medium cursor-pointer ${
-                    isActive ? 'text-violet-900 font-semibold' : 'text-slate-500'
+                    isActive ? 'text-violet-950 font-semibold' : 'text-slate-500'
                   }`}
                 >
                   {isActive && (
                     <motion.span
                       layoutId="mobileNavIndicator"
                       transition={{ duration: 0.18, ease: VIEW_EASE }}
-                      className="absolute top-0 w-8 h-0.5 bg-gradient-to-r from-violet-800 to-purple-600 rounded-md"
+                      className="absolute top-0 w-9 h-0.5 bg-gradient-to-r from-violet-900 via-amber-500 to-purple-700 rounded-md"
                     />
                   )}
                   <Icon className="w-5 h-5 mb-0.5" />
@@ -1842,18 +1959,18 @@ export default function App() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+              className="fixed inset-0 z-50 bg-[#0d051f]/75 backdrop-blur-md flex items-center justify-center p-4 no-print"
             >
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 8, scale: 0.98 }}
                 transition={{ duration: 0.2, ease: VIEW_EASE }}
-                className="w-full max-w-md bg-white border border-violet-200/80 rounded-3xl shadow-2xl overflow-hidden"
+                className="w-full max-w-md lux-glass-card lux-champagne-frame rounded-3xl overflow-hidden"
               >
-                <div className="px-6 py-5 bg-gradient-to-r from-violet-950 via-purple-900 to-violet-900 text-white flex items-center justify-between gap-3">
+                <div className="px-6 py-5 lux-obsidian-stage lux-gloss-sheen text-white flex items-center justify-between gap-3 border-b border-amber-300/25">
                   <div className="flex items-center gap-2.5">
-                    <RoyalSparkleEmblem className="w-5 h-5 text-violet-200 sparkle-glint" />
+                    <RoyalSparkleEmblem className="w-5 h-5 text-amber-200 lux-diamond-glint" />
                     <div>
                       <h2 className="text-base font-bold">เข้าสู่ระบบเจ้าหน้าที่</h2>
                       <p className="text-[11px] text-violet-200">
@@ -1864,7 +1981,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setSignInModalOpen(false)}
-                    className="p-1.5 text-violet-200 hover:text-white hover:bg-white/10 rounded-xl cursor-pointer"
+                    className="p-1.5 text-amber-100 hover:text-white hover:bg-white/10 rounded-xl cursor-pointer"
                     aria-label="ปิดหน้าต่างเข้าสู่ระบบ"
                   >
                     <X className="w-5 h-5" />
@@ -2032,9 +2149,9 @@ export default function App() {
                         <button
                           type="submit"
                           disabled={signingIn}
-                          className="w-full min-h-[44px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2"
+                          className="w-full min-h-[44px] px-5 py-2.5 lux-btn-royal lux-gloss-sheen text-white text-sm font-semibold rounded-xl disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2"
                         >
-                          <KeyRound className="w-4 h-4" />
+                          <KeyRound className="w-4 h-4 text-amber-200" />
                           {signingIn ? 'กำลังเข้าสู่ระบบ...' : 'เข้าสู่ระบบ'}
                         </button>
                       </form>
@@ -2048,9 +2165,9 @@ export default function App() {
                         type="button"
                         disabled={signingIn}
                         onClick={() => handleGoogleSignIn()}
-                        className="w-full min-h-[44px] px-5 py-2.5 bg-gradient-to-r from-violet-900 to-purple-800 text-white text-sm font-semibold rounded-xl hover:from-violet-800 hover:to-purple-700 disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2"
+                        className="w-full min-h-[44px] px-5 py-2.5 lux-btn-royal lux-gloss-sheen text-white text-sm font-semibold rounded-xl disabled:opacity-60 transition-all cursor-pointer inline-flex items-center justify-center gap-2"
                       >
-                        <LogIn className="w-4 h-4" />
+                        <LogIn className="w-4 h-4 text-amber-200" />
                         {signingIn ? 'กำลังเชื่อมต่อบัญชี Google...' : 'ดำเนินการต่อด้วย Google'}
                       </button>
                     </div>
@@ -2090,18 +2207,18 @@ export default function App() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+              className="fixed inset-0 z-50 bg-[#0d051f]/75 backdrop-blur-md flex items-center justify-center p-4 no-print"
             >
               <motion.div
                 initial={{ opacity: 0, y: 12, scale: 0.98 }}
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: 8, scale: 0.98 }}
                 transition={{ duration: 0.2, ease: VIEW_EASE }}
-                className="w-full max-w-md bg-white border border-violet-200/80 rounded-3xl shadow-2xl overflow-hidden"
+                className="w-full max-w-md lux-glass-card lux-champagne-frame rounded-3xl overflow-hidden"
               >
-                <div className="px-6 py-5 bg-gradient-to-r from-violet-950 via-purple-900 to-violet-900 text-white flex items-center justify-between gap-3">
+                <div className="px-6 py-5 lux-obsidian-stage lux-gloss-sheen text-white flex items-center justify-between gap-3 border-b border-amber-300/25">
                   <div className="flex items-center gap-2.5">
-                    <KeyRound className="w-5 h-5 text-violet-200" />
+                    <KeyRound className="w-5 h-5 text-amber-200 lux-diamond-glint" />
                     <div>
                       <h2 className="text-base font-bold">ตั้งรหัสผ่านใหม่</h2>
                       <p className="text-[11px] text-violet-200">
@@ -2112,7 +2229,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setActionResetModalOpen(false)}
-                    className="p-1.5 text-violet-200 hover:text-white hover:bg-white/10 rounded-xl cursor-pointer"
+                    className="p-1.5 text-amber-100 hover:text-white hover:bg-white/10 rounded-xl cursor-pointer"
                     aria-label="ปิดหน้าต่างตั้งรหัสผ่านใหม่"
                   >
                     <X className="w-5 h-5" />
@@ -2208,6 +2325,16 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Pre-Entry PR Welcome Popup Modal */}
+        <WelcomePrPopupModal
+          open={welcomePopupOpen}
+          config={welcomePopupConfig}
+          dismissedToday={welcomeDismissedToday}
+          onToggleDismissToday={handleToggleWelcomeDismissToday}
+          onClose={() => setWelcomePopupOpen(false)}
+          onAction={handleWelcomePopupAction}
+        />
 
         <OfflineIndicator />
       </div>

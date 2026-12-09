@@ -78,6 +78,7 @@ import {
   type UserProfile,
   type UserRole,
   type UsernameLookupRecord,
+  type WelcomePopupConfig,
 } from '../types/anesthesiology';
 import {
   calculateMixedDaysForEntries,
@@ -2415,6 +2416,73 @@ export async function uploadPublicMediaImage(file: File): Promise<{ name: string
     name: clampString(data.name || file.name, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
     url: clampString(data.url, SCHEMA_LIMITS.ATTACHMENT_URL_MAX),
   };
+}
+
+export async function uploadPopupVideo(file: File): Promise<{ name: string; url: string }> {
+  const allowedVideoTypes = ['video/mp4', 'video/webm', 'video/quicktime'];
+  if (!allowedVideoTypes.includes(file.type) && !/\.(mp4|webm|mov)$/i.test(file.name)) {
+    throw new Error('รองรับเฉพาะไฟล์วิดีโอ MP4, WebM หรือ MOV เท่านั้น');
+  }
+  if (file.size > 25 * 1024 * 1024) {
+    throw new Error('ขนาดวิดีโอประชาสัมพันธ์ต้องไม่เกิน 25 MB');
+  }
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error('กรุณาเข้าสู่ระบบก่อนอัปโหลดวิดีโอ');
+  }
+
+  const resp = await fetch('/api/popup-video', {
+    method: 'POST',
+    headers: {
+      'Content-Type': file.type || 'video/mp4',
+      'X-File-Name': encodeURIComponent(file.name || 'pr-video.mp4'),
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: file,
+  });
+
+  const data = (await resp.json()) as { ok?: boolean; name?: string; url?: string; error?: string };
+  if (!resp.ok || !data.url) {
+    throw new Error(data.error || 'อัปโหลดวิดีโอไม่สำเร็จ');
+  }
+  return {
+    name: clampString(data.name || file.name, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
+    url: clampString(data.url, SCHEMA_LIMITS.ATTACHMENT_URL_MAX),
+  };
+}
+
+export async function updateWelcomePopupConfig(params: {
+  actor: UserProfile;
+  config: Omit<WelcomePopupConfig, 'updatedAt' | 'updatedByName'>;
+}): Promise<void> {
+  const cleanTitle = clampString(params.config.title, 160) || 'ประชาสัมพันธ์กลุ่มงานวิสัญญีวิทยา';
+  const cleanBadge = clampString(params.config.badgeText, 60);
+  const cleanMessage = clampString(params.config.message, 1200);
+  const cleanImage = clampString(params.config.imageUrl, 300);
+  const cleanVideo = clampString(params.config.videoUrl, 300);
+  const cleanCtaLabel = clampString(params.config.ctaLabel, 60) || 'เข้าสู่หน้าเว็บไซต์หลัก';
+  const cleanExternal = clampString(params.config.ctaExternalUrl, 300);
+  const safeExternal = cleanExternal.startsWith('https://') ? cleanExternal : '';
+
+  try {
+    await setDoc(doc(db, 'department_config', 'welcome_popup'), {
+      enabled: Boolean(params.config.enabled),
+      badgeText: cleanBadge,
+      title: cleanTitle,
+      message: cleanMessage,
+      mediaMode: params.config.mediaMode,
+      imageUrl: cleanImage,
+      videoUrl: cleanVideo,
+      ctaLabel: cleanCtaLabel,
+      ctaTarget: params.config.ctaTarget,
+      ctaExternalUrl: safeExternal,
+      allowDismissToday: Boolean(params.config.allowDismissToday),
+      updatedByName: clampString(params.actor.displayName, SCHEMA_LIMITS.NAME_MAX),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'department_config/welcome_popup');
+  }
 }
 
 export async function publishAnnouncement(params: {

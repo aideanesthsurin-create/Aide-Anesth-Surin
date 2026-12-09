@@ -168,6 +168,41 @@ export const DEFAULT_BOOKING_DEADLINES: BookingDeadlinesConfig = {
   monthlyOverrides: [],
 };
 
+export type WelcomePopupMediaMode = 'none' | 'image' | 'video' | 'both';
+export type WelcomePopupCtaTarget = 'close' | 'news' | 'gallery' | 'leave' | 'external';
+
+export interface WelcomePopupConfig {
+  enabled: boolean;
+  badgeText: string;
+  title: string;
+  message: string;
+  mediaMode: WelcomePopupMediaMode;
+  imageUrl: string;
+  videoUrl: string;
+  ctaLabel: string;
+  ctaTarget: WelcomePopupCtaTarget;
+  ctaExternalUrl: string;
+  allowDismissToday: boolean;
+  updatedByName?: string;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_WELCOME_POPUP_CONFIG: WelcomePopupConfig = {
+  enabled: true,
+  badgeText: 'ประกาศประชาสัมพันธ์ · กลุ่มงานวิสัญญีวิทยา',
+  title: 'ยินดีต้อนรับสู่พอร์ทัลกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์',
+  message:
+    'ติดตามข่าวประชาสัมพันธ์ หนังสือเวียน มาตรฐานการบริบาลผู้ป่วยระยะผ่าตัด อัลบั้มกิจกรรม และเข้าใช้งานระบบจองวันลา-ตารางเวรออนไลน์ครบวงจรพร้อมแจ้งเตือนผ่าน LINE และอีเมล',
+  mediaMode: 'image',
+  imageUrl: '',
+  videoUrl: '',
+  ctaLabel: 'เข้าสู่หน้าเว็บไซต์หลัก',
+  ctaTarget: 'close',
+  ctaExternalUrl: '',
+  allowDismissToday: true,
+  updatedByName: 'กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์',
+};
+
 export interface LeaveDayDetail {
   date: string; // YYYY-MM-DD
   leaveType: LeaveType;

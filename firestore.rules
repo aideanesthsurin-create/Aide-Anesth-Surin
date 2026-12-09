@@ -181,6 +181,32 @@ service cloud.firestore {
         isValidBookingOverridesList(data.monthlyOverrides);
     }
 
+    function isValidWelcomePopupConfig(data) {
+      return data.keys().hasAll([
+          'enabled', 'badgeText', 'title', 'message', 'mediaMode',
+          'imageUrl', 'videoUrl', 'ctaLabel', 'ctaTarget', 'ctaExternalUrl',
+          'allowDismissToday', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'enabled', 'badgeText', 'title', 'message', 'mediaMode',
+          'imageUrl', 'videoUrl', 'ctaLabel', 'ctaTarget', 'ctaExternalUrl',
+          'allowDismissToday', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.enabled is bool &&
+        data.badgeText is string && data.badgeText.size() <= 60 &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+        data.message is string && data.message.size() <= 1200 &&
+        data.mediaMode in ['none', 'image', 'video', 'both'] &&
+        data.imageUrl is string && data.imageUrl.size() <= 300 && (data.imageUrl == '' || data.imageUrl.matches('^(/api/media/|/src/assets/|https://).*')) &&
+        data.videoUrl is string && data.videoUrl.size() <= 300 && (data.videoUrl == '' || data.videoUrl.matches('^(/api/popup-video/|https://).*')) &&
+        data.ctaLabel is string && data.ctaLabel.size() <= 60 &&
+        data.ctaTarget in ['close', 'news', 'gallery', 'leave', 'external'] &&
+        data.ctaExternalUrl is string && data.ctaExternalUrl.size() <= 300 && (data.ctaExternalUrl == '' || data.ctaExternalUrl.matches('^https://.*')) &&
+        data.allowDismissToday is bool &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Entity Validation Blueprints ---
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll([
@@ -588,6 +614,7 @@ service cloud.firestore {
 
     match /department_config/{docId} {
       allow get: if isValidId(docId) && (
+        docId == 'welcome_popup' ||
         (docId == 'reviewers' && isSignedIn()) ||
         (docId in ['staffing_rules', 'holidays', 'booking_deadlines'] && isActiveMember())
       );
@@ -622,6 +649,11 @@ service cloud.firestore {
             docId == 'booking_deadlines' &&
             isSupervisorOrHr() &&
             isValidBookingDeadlinesConfig(incoming())
+          ) ||
+          (
+            docId == 'welcome_popup' &&
+            isSupervisorOrHr() &&
+            isValidWelcomePopupConfig(incoming())
           )
         );
       allow delete: if false;
