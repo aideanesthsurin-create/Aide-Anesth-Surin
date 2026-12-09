@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
 import {
   AlertCircle,
+  Camera,
   CheckCircle2,
   ClipboardCheck,
   KeyRound,
@@ -11,11 +12,13 @@ import {
   Mail,
   Phone,
   ShieldCheck,
+  Trash2,
   User as UserIcon,
   UserPlus,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { StaffAvatar } from './StaffAvatar';
 import {
   checkUsernameAvailability,
   normalizeUsername,
@@ -82,9 +85,39 @@ export function MemberRegistrationModal({
   } | null>(null);
 
   const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showGoogleFallbackHint, setShowGoogleFallbackHint] = useState(false);
+
+  useEffect(() => {
+    if (!photoFile) {
+      setPhotoPreviewUrl('');
+      return;
+    }
+    const objUrl = URL.createObjectURL(photoFile);
+    setPhotoPreviewUrl(objUrl);
+    return () => {
+      URL.revokeObjectURL(objUrl);
+    };
+  }, [photoFile]);
+
+  function handleSelectPhoto(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setErrorMsg('รูปโปรไฟล์รองรับเฉพาะไฟล์ JPG, PNG หรือ WEBP เท่านั้น');
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      setErrorMsg('ขนาดรูปโปรไฟล์ต้องไม่เกิน 2 MB');
+      return;
+    }
+    setErrorMsg(null);
+    setPhotoFile(file);
+  }
 
   useEffect(() => {
     if (!open) return;
@@ -203,10 +236,12 @@ export function MemberRegistrationModal({
         emailNotifyEnabled,
         lineNotifyEnabled,
         note,
+        photoFile,
       });
 
       setPassword('');
       setConfirmPassword('');
+      setPhotoFile(null);
       await onRegistrationSuccess({
         ...res,
         authMethod,
@@ -470,6 +505,48 @@ export function MemberRegistrationModal({
                   <ClipboardCheck className="w-3.5 h-3.5" />
                   ส่วนที่ 2 · ข้อมูลบุคลากรและสังกัด
                 </h3>
+
+                {/* Profile Photo Picker */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-3.5 bg-violet-50/50 border border-violet-200/70 rounded-2xl">
+                  <StaffAvatar
+                    photoUrl={photoPreviewUrl || pendingGoogleUser?.photoURL || ''}
+                    name={displayName || 'สมาชิกใหม่'}
+                    size="xl"
+                    className="mx-auto sm:mx-0 shadow-xs"
+                  />
+                  <div className="flex-1 space-y-2 text-center sm:text-left">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">
+                        รูปโปรไฟล์ส่วนตัว (ไม่บังคับ — อัปโหลดภายหลังได้)
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        รองรับ JPG, PNG หรือ WEBP ขนาดไม่เกิน 2 MB · ใช้แสดงบนรายชื่อและคำขออนุมัติ
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+                      <label className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 bg-white hover:bg-violet-50 border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl cursor-pointer">
+                        <Camera className="w-3.5 h-3.5" />
+                        <span>{photoFile ? 'เปลี่ยนรูปโปรไฟล์' : 'เลือกรูปโปรไฟล์'}</span>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          onChange={handleSelectPhoto}
+                          className="sr-only"
+                        />
+                      </label>
+                      {photoFile && (
+                        <button
+                          type="button"
+                          onClick={() => setPhotoFile(null)}
+                          className="inline-flex items-center gap-1 min-h-[38px] px-3 py-1.5 text-xs font-semibold text-red-700 bg-white border border-red-200 hover:bg-red-50 rounded-xl cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          ลบรูป
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>

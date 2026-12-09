@@ -2,15 +2,16 @@ import { useMemo, useState } from 'react';
 import { CalendarDays, Download, Printer, Search } from 'lucide-react';
 import { motion } from 'motion/react';
 import { DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
+import { StaffAvatar } from './StaffAvatar';
 import {
   DAY_PORTION_LABELS,
   DEPARTMENT_GROUP_LABELS,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
+  resolveActiveRequestDates,
   resolveDayLeaveType,
   resolveDayReason,
-  resolveRequestDates,
   type DepartmentGroup,
   type HolidayItem,
   type LeaveRequest,
@@ -129,7 +130,7 @@ export function MonthlyMatrixReport({
 
       const userLeaveWithDates = userLeaves.map((lv) => ({
         lv,
-        dates: resolveRequestDates(lv, 90),
+        dates: resolveActiveRequestDates(lv, 90),
       }));
 
       const dayCells = monthDays.map((md) => {
@@ -219,7 +220,7 @@ export function MonthlyMatrixReport({
         if (!cell) return '';
         const { lv, dayType } = cell;
         const isHalf =
-          resolveRequestDates(lv, 90).length === 1 &&
+          resolveActiveRequestDates(lv, 90).length === 1 &&
           (lv.dayPortion === 'morning' || lv.dayPortion === 'afternoon' || lv.totalDays === 0.5);
         return `${LEAVE_TYPE_SHORT_CODES[dayType]?.code || '?'}${isHalf ? '(0.5)' : ''}${lv.status === 'pending' ? '(รอ)' : ''}`;
       }),
@@ -474,12 +475,22 @@ export function MonthlyMatrixReport({
                     {idx + 1}
                   </td>
                   <td className="sticky left-8 z-10 bg-white border-r border-slate-300 px-3 py-2 text-left">
-                    <p className="font-semibold text-slate-900 truncate max-w-[165px]">
-                      {row.staff.displayName}
-                    </p>
-                    <p className="text-[10px] text-slate-500 truncate max-w-[165px]">
-                      {row.staff.position}
-                    </p>
+                    <div className="flex items-center gap-2">
+                      <StaffAvatar
+                        photoUrl={row.staff.photoUrl}
+                        name={row.staff.displayName}
+                        size="xs"
+                        className="no-print"
+                      />
+                      <div className="min-w-0">
+                        <p className="font-semibold text-slate-900 truncate max-w-[140px]">
+                          {row.staff.displayName}
+                        </p>
+                        <p className="text-[10px] text-slate-500 truncate max-w-[140px]">
+                          {row.staff.position}
+                        </p>
+                      </div>
+                    </div>
                   </td>
                   {monthDays.map((md, dayIdx) => {
                     const cell = row.dayCells[dayIdx];
@@ -489,7 +500,7 @@ export function MonthlyMatrixReport({
                     const codeInfo = dayType ? LEAVE_TYPE_SHORT_CODES[dayType] : null;
                     const isHalf =
                       lv &&
-                      resolveRequestDates(lv, 90).length === 1 &&
+                      resolveActiveRequestDates(lv, 90).length === 1 &&
                       (lv.dayPortion === 'morning' ||
                         lv.dayPortion === 'afternoon' ||
                         lv.totalDays === 0.5);

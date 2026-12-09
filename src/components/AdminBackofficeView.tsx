@@ -33,6 +33,7 @@ import { AnimatedNumber } from './AnimatedNumber';
 import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { ResilientImage } from './ResilientImage';
+import { StaffAvatar } from './StaffAvatar';
 import {
   calculateMixedDaysForEntries,
   DEFAULT_THAI_HOLIDAYS,
@@ -82,6 +83,7 @@ import {
   formatThaiShortDate,
   getAnnualCarryOverCap,
   getMonthDeadlineStatus,
+  getRequestDayDecisionSummary,
   getRequestUniqueLeaveTypes,
   hasMixedDayReasons,
   hasMixedLeaveTypes,
@@ -95,8 +97,10 @@ import {
   MAX_MULTI_BOOKING_DATES,
   normalizeSelectedDates,
   REGISTRATION_STATUS_LABELS,
+  resolveActiveRequestDates,
   resolveDayEntries,
   resolveDayLeaveType,
+  resolveDayStatus,
   resolveRequestDates,
   ROLE_LABELS,
   SCHEMA_LIMITS,
@@ -295,7 +299,10 @@ export function AdminBackofficeView({
     totalDays: 1,
     dayPortion: 'full' as DayPortion,
     reason: '',
-    dayOverrides: {} as Record<string, { leaveType?: LeaveType; reason?: string }>,
+    dayOverrides: {} as Record<
+      string,
+      { leaveType?: LeaveType; reason?: string; status?: 'pending' | 'approved' | 'rejected' }
+    >,
     substituteName: '',
     status: 'pending' as LeaveStatus,
     supervisorNote: '',
@@ -418,6 +425,11 @@ export function AdminBackofficeView({
   const mergedHolidays = useMemo(
     () => [...DEFAULT_THAI_HOLIDAYS, ...customHolidays],
     [customHolidays]
+  );
+
+  const userPhotoByUid = useMemo(
+    () => new Map(allUsers.map((u) => [u.uid, u.photoUrl])),
+    [allUsers]
   );
 
   const dailyCountMap = useMemo(() => {
@@ -673,7 +685,10 @@ export function AdminBackofficeView({
     dates: string[],
     defaultLt: LeaveType,
     defaultReason: string,
-    overrides: Record<string, { leaveType?: LeaveType; reason?: string }>
+    overrides: Record<
+      string,
+      { leaveType?: LeaveType; reason?: string; status?: 'pending' | 'approved' | 'rejected' }
+    >
   ): LeaveDayDetail[] | undefined {
     const entries: LeaveDayDetail[] = dates.map((d) => {
       const ov = overrides[d];
@@ -682,10 +697,18 @@ export function AdminBackofficeView({
         ov?.reason !== undefined && ov.reason.trim()
           ? ov.reason.trim()
           : defaultReason.trim() || LEAVE_TYPE_SHORT_CODES[lt]?.shortLabel || 'ลาราชการ';
-      return { date: d, leaveType: lt, reason: rsn };
+      return {
+        date: d,
+        leaveType: lt,
+        reason: rsn,
+        ...(ov?.status ? { status: ov.status } : {}),
+      };
     });
     const hasCustom = Object.values(overrides).some(
-      (ov) => ov.leaveType !== undefined || (ov.reason !== undefined && ov.reason.trim().length > 0)
+      (ov) =>
+        ov.leaveType !== undefined ||
+        (ov.reason !== undefined && ov.reason.trim().length > 0) ||
+        ov.status !== undefined
     );
     const hasMixed = new Set(entries.map((e) => e.leaveType)).size > 1;
     return hasCustom || hasMixed ? entries : undefined;
@@ -750,12 +773,16 @@ export function AdminBackofficeView({
   function openEditRequest(req: LeaveRequest) {
     const resolved = resolveRequestDates(req, 90);
     const nonConsec = isNonConsecutiveDates(resolved);
-    const initialOverrides: Record<string, { leaveType?: LeaveType; reason?: string }> = {};
+    const initialOverrides: Record<
+      string,
+      { leaveType?: LeaveType; reason?: string; status?: 'pending' | 'approved' | 'rejected' }
+    > = {};
     if (Array.isArray(req.dayDetails)) {
       req.dayDetails.forEach((d) => {
         initialOverrides[d.date] = {
           leaveType: d.leaveType,
           reason: d.reason,
+          ...(d.status ? { status: d.status } : {}),
         };
       });
     }
@@ -1284,7 +1311,7 @@ export function AdminBackofficeView({
   const duePreLeaveRequests = useMemo(
     () =>
       allRequests.filter(
-        (r) => r.status === 'approved' && resolveRequestDates(r, 90).includes(reminderTargetDate)
+        (r) => r.status === 'approved' && resolveActiveRequestDates(r, 90).includes(reminderTargetDate)
       ),
     [allRequests, reminderTargetDate]
   );
@@ -1693,20 +1720,26 @@ export function AdminBackofficeView({
                       className="bg-white border border-violet-200/70 rounded-xl p-4 space-y-3"
                     >
                       <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                        <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="font-bold text-sm text-slate-900">
-                              {app.displayName}
-                            </span>
-                            {app.username && (
-                              <span className="font-mono text-xs text-violet-900 font-semibold">
-                                @{app.username}
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <StaffAvatar
+                            photoUrl={matchedUser?.photoUrl}
+                            name={app.displayName}
+                            size="sm"
+                          />
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-bold text-sm text-slate-900">
+                                {app.displayName}
                               </span>
-                            )}
-                            <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
-                              {app.authMethod === 'google' ? 'Google Account' : 'Username / Password'}
-                            </span>
-                          </div>
+                              {app.username && (
+                                <span className="font-mono text-xs text-violet-900 font-semibold">
+                                  @{app.username}
+                                </span>
+                              )}
+                              <span className="text-[11px] px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+                                {app.authMethod === 'google' ? 'Google Account' : 'Username / Password'}
+                              </span>
+                            </div>
                           <p className="text-xs text-slate-600">
                             {app.position} · {DEPARTMENT_GROUP_LABELS[app.departmentGroup]} ·{' '}
                             {EMPLOYMENT_TYPE_LABELS[app.employmentType]} · อายุราชการ{' '}
@@ -1720,6 +1753,7 @@ export function AdminBackofficeView({
                               หมายเหตุจากผู้สมัคร: {app.note}
                             </p>
                           )}
+                          </div>
                         </div>
                         <div className="text-left sm:text-right shrink-0 space-y-1">
                           <span
@@ -1815,15 +1849,20 @@ export function AdminBackofficeView({
                   return (
                     <tr key={u.uid} className="hover:bg-slate-50/70">
                       <td className="py-3.5 pr-4">
-                        <p className="font-semibold text-slate-900">{u.displayName}</p>
-                        <p className="text-xs text-slate-500">
-                          {u.position} ·{' '}
-                          {u.username ? (
-                            <span className="font-mono text-violet-900 font-semibold">@{u.username}</span>
-                          ) : (
-                            <span className="font-mono text-[11px]">{u.uid.slice(0, 12)}</span>
-                          )}
-                        </p>
+                        <div className="flex items-center gap-2.5">
+                          <StaffAvatar photoUrl={u.photoUrl} name={u.displayName} size="sm" />
+                          <div className="min-w-0">
+                            <p className="font-semibold text-slate-900 truncate">{u.displayName}</p>
+                            <p className="text-xs text-slate-500">
+                              {u.position} ·{' '}
+                              {u.username ? (
+                                <span className="font-mono text-violet-900 font-semibold">@{u.username}</span>
+                              ) : (
+                                <span className="font-mono text-[11px]">{u.uid.slice(0, 12)}</span>
+                              )}
+                            </p>
+                          </div>
+                        </div>
                       </td>
                       <td className="py-3.5 px-3 text-xs">
                         <p className="text-slate-800">{DEPARTMENT_GROUP_LABELS[u.departmentGroup]}</p>
@@ -1942,11 +1981,22 @@ export function AdminBackofficeView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredRequests.map((req) => (
+                {filteredRequests.map((req) => {
+                  const decisionSummary = getRequestDayDecisionSummary(req);
+                  return (
                   <tr key={req.requestId} className="hover:bg-slate-50/70">
                     <td className="py-3.5 pr-4">
-                      <p className="font-semibold text-slate-900">{req.applicantName}</p>
-                      <p className="text-xs text-slate-500 truncate max-w-[260px]">{req.reason}</p>
+                      <div className="flex items-center gap-2.5">
+                        <StaffAvatar
+                          photoUrl={userPhotoByUid.get(req.applicantUid)}
+                          name={req.applicantName}
+                          size="xs"
+                        />
+                        <div className="min-w-0">
+                          <p className="font-semibold text-slate-900 truncate">{req.applicantName}</p>
+                          <p className="text-xs text-slate-500 truncate max-w-[230px]">{req.reason}</p>
+                        </div>
+                      </div>
                     </td>
                     <td className="py-3.5 px-3 text-xs text-slate-800">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -1960,15 +2010,20 @@ export function AdminBackofficeView({
                         ))}
                         <span>{formatRequestLeaveTypeSummary(req)}</span>
                       </div>
-                      {(hasMixedLeaveTypes(req) || hasMixedDayReasons(req)) && (
+                      {(hasMixedLeaveTypes(req) || hasMixedDayReasons(req) || decisionSummary.isPartial) && (
                         <div className="mt-1 space-y-0.5">
                           {resolveDayEntries(req)
                             .slice(0, 3)
-                            .map((d) => (
-                              <p key={d.date} className="text-[10px] text-slate-500 truncate max-w-[240px]">
-                                {formatThaiShortDate(d.date)} [{LEAVE_TYPE_SHORT_CODES[d.leaveType].code}]: {d.reason}
-                              </p>
-                            ))}
+                            .map((d) => {
+                              const ds = resolveDayStatus(req, d.date);
+                              return (
+                                <p key={d.date} className="text-[10px] text-slate-500 truncate max-w-[240px]">
+                                  {formatThaiShortDate(d.date)} [{LEAVE_TYPE_SHORT_CODES[d.leaveType].code}]
+                                  {ds === 'rejected' ? ' (ไม่อนุมัติ)' : ds === 'approved' && decisionSummary.isPartial ? ' (อนุมัติ)' : ''}
+                                  : {d.reason}
+                                </p>
+                              );
+                            })}
                           {resolveDayEntries(req).length > 3 && (
                             <p className="text-[10px] text-violet-800 font-medium">
                               +{resolveDayEntries(req).length - 3} วัน (กดแก้ไข/PDF เพื่อดูทั้งหมด)
@@ -2019,6 +2074,11 @@ export function AdminBackofficeView({
                       >
                         {LEAVE_STATUS_LABELS[req.status]}
                       </span>
+                      {decisionSummary.isPartial && (
+                        <span className="block text-[10px] text-violet-800 font-mono-nums mt-0.5">
+                          อนุมัติ {decisionSummary.approvedCount}/{decisionSummary.totalCount} วัน
+                        </span>
+                      )}
                     </td>
                     <td className="py-3.5 pl-3 text-right">
                       <div className="inline-flex items-center gap-1.5">
@@ -2049,7 +2109,8 @@ export function AdminBackofficeView({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -4423,35 +4484,70 @@ export function AdminBackofficeView({
                                 <span className="text-xs font-bold text-slate-900 font-mono-nums">
                                   {formatThaiShortDate(iso)}
                                 </span>
-                                <select
-                                  value={effLt}
-                                  onChange={(e) => {
-                                    const nextLt = e.target.value as LeaveType;
-                                    setEditReqForm((p) => {
-                                      const nextOverrides = {
-                                        ...p.dayOverrides,
-                                        [iso]: { ...p.dayOverrides[iso], leaveType: nextLt },
-                                      };
-                                      return {
-                                        ...p,
-                                        dayOverrides: nextOverrides,
-                                        totalDays: computeAdminFormDays(
-                                          editReqResolvedDates,
-                                          p.leaveType,
-                                          editReqResolvedDates.length === 1 ? p.dayPortion : 'full',
-                                          nextOverrides
-                                        ),
-                                      };
-                                    });
-                                  }}
-                                  className="min-h-[32px] px-2 py-1 border border-slate-200 rounded-lg text-xs bg-white"
-                                >
-                                  {(Object.keys(LEAVE_TYPE_LABELS) as LeaveType[]).map((lt) => (
-                                    <option key={lt} value={lt}>
-                                      {LEAVE_TYPE_LABELS[lt]}
-                                    </option>
-                                  ))}
-                                </select>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <select
+                                    value={ov?.status || (editReqForm.status === 'rejected' ? 'rejected' : editReqForm.status === 'approved' ? 'approved' : 'pending')}
+                                    onChange={(e) => {
+                                      const nextSt = e.target.value as 'pending' | 'approved' | 'rejected';
+                                      setEditReqForm((p) => {
+                                        const nextOverrides = {
+                                          ...p.dayOverrides,
+                                          [iso]: { ...p.dayOverrides[iso], status: nextSt },
+                                        };
+                                        const activeDates = editReqResolvedDates.filter(
+                                          (d) => (nextOverrides[d]?.status || (p.status === 'rejected' ? 'rejected' : 'approved')) !== 'rejected'
+                                        );
+                                        return {
+                                          ...p,
+                                          dayOverrides: nextOverrides,
+                                          totalDays:
+                                            activeDates.length > 0
+                                              ? computeAdminFormDays(
+                                                  activeDates,
+                                                  p.leaveType,
+                                                  activeDates.length === 1 ? p.dayPortion : 'full',
+                                                  nextOverrides
+                                                )
+                                              : p.totalDays,
+                                        };
+                                      });
+                                    }}
+                                    className="min-h-[32px] px-2 py-1 border border-slate-200 rounded-lg text-[11px] bg-white"
+                                  >
+                                    <option value="pending">รอพิจารณา</option>
+                                    <option value="approved">อนุมัติ</option>
+                                    <option value="rejected">ไม่อนุมัติ</option>
+                                  </select>
+                                  <select
+                                    value={effLt}
+                                    onChange={(e) => {
+                                      const nextLt = e.target.value as LeaveType;
+                                      setEditReqForm((p) => {
+                                        const nextOverrides = {
+                                          ...p.dayOverrides,
+                                          [iso]: { ...p.dayOverrides[iso], leaveType: nextLt },
+                                        };
+                                        return {
+                                          ...p,
+                                          dayOverrides: nextOverrides,
+                                          totalDays: computeAdminFormDays(
+                                            editReqResolvedDates,
+                                            p.leaveType,
+                                            editReqResolvedDates.length === 1 ? p.dayPortion : 'full',
+                                            nextOverrides
+                                          ),
+                                        };
+                                      });
+                                    }}
+                                    className="min-h-[32px] px-2 py-1 border border-slate-200 rounded-lg text-xs bg-white"
+                                  >
+                                    {(Object.keys(LEAVE_TYPE_LABELS) as LeaveType[]).map((lt) => (
+                                      <option key={lt} value={lt}>
+                                        {LEAVE_TYPE_LABELS[lt]}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
                               </div>
                               <input
                                 type="text"

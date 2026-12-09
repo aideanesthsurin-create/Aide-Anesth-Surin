@@ -199,21 +199,32 @@ async function dispatchEmailNotification(params: {
   statusLabel: string;
   reviewerName: string;
   supervisorNote: string;
+  approvedDates?: string[];
+  rejectedDates?: string[];
+  perDaySummaryLines?: string[];
 }): Promise<{ sent: boolean; detail: string }> {
-  const smtpHost = process.env.SMTP_HOST?.trim();
-  const smtpPort = Number(process.env.SMTP_PORT || 587);
   const smtpUser = process.env.SMTP_USER?.trim();
   const smtpPass = process.env.SMTP_PASS?.trim();
+  const smtpHost =
+    process.env.SMTP_HOST?.trim() || (smtpUser && smtpPass ? 'smtp.gmail.com' : '');
+  const smtpPort = Number(
+    process.env.SMTP_PORT || (smtpHost === 'smtp.gmail.com' ? 465 : 587)
+  );
   const smtpFrom = process.env.SMTP_FROM?.trim() || smtpUser || 'noreply@surinhospital.go.th';
 
-  if (!params.toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(params.toEmail)) {
+  const recipients = params.toEmail
+    .split(',')
+    .map((e) => e.trim())
+    .filter((e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e));
+
+  if (recipients.length === 0) {
     return { sent: false, detail: 'ไม่พบอีเมลผู้รับที่ถูกต้อง' };
   }
 
   if (!smtpHost || !smtpUser || !smtpPass) {
     return {
       sent: false,
-      detail: 'บันทึกคำสั่งแจ้งเตือนอีเมลแล้ว (ยังไม่ได้ตั้งค่า SMTP_HOST / SMTP_USER / SMTP_PASS ใน Secrets)',
+      detail: 'บันทึกคำสั่งแจ้งเตือนอีเมลแล้ว (ยังไม่ได้ตั้งค่า SMTP_USER / SMTP_PASS ใน Secrets)',
     };
   }
 
@@ -228,41 +239,73 @@ async function dispatchEmailNotification(params: {
     const subject = `[กลุ่มงานวิสัญญี รพ.สุรินทร์] แจ้งผลการพิจารณาวันลา: ${params.statusLabel}`;
     const safeName = escapeHtml(params.recipientName);
     const safeLeave = escapeHtml(params.leaveTypeLabel);
-    const safeDates = escapeHtml(`${params.startDate} ถึง ${params.endDate} (${params.totalDays} วันทำการ)`);
+    const dateRangeText =
+      params.startDate === params.endDate
+        ? `${params.startDate} (${params.totalDays} วันทำการ)`
+        : `${params.startDate} ถึง ${params.endDate} (${params.totalDays} วันทำการ)`;
+    const safeDates = escapeHtml(dateRangeText);
     const safeStatus = escapeHtml(params.statusLabel);
     const safeReviewer = escapeHtml(params.reviewerName);
     const safeNote = escapeHtml(params.supervisorNote || '-');
 
+    const approvedList = (params.approvedDates || []).slice(0, 60);
+    const rejectedList = (params.rejectedDates || []).slice(0, 60);
+    const dayLines = (params.perDaySummaryLines || []).slice(0, 60);
+
+    const perDayTextBlock =
+      dayLines.length > 0
+        ? `\nรายละเอียดรายวัน:\n${dayLines.map((l) => `- ${l}`).join('\n')}\n`
+        : '';
+
+    const perDayHtmlBlock =
+      dayLines.length > 0
+        ? `
+          <div style="margin-top: 16px; padding: 12px 14px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px;">
+            <p style="margin: 0 0 8px; font-size: 13px; font-weight: 700; color: #334155;">สรุปผลการพิจารณารายวัน</p>
+            <ul style="margin: 0; padding-left: 18px; font-size: 13px; color: #334155; line-height: 1.65;">
+              ${dayLines.map((l) => `<li>${escapeHtml(l)}</li>`).join('')}
+            </ul>
+          </div>`
+        : approvedList.length > 0 || rejectedList.length > 0
+          ? `
+          <div style="margin-top: 16px; padding: 12px 14px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; font-size: 13px; line-height: 1.6;">
+            ${approvedList.length > 0 ? `<p style="margin: 0 0 4px; color: #065f46;"><strong>วันที่อนุมัติ (${approvedList.length} วัน):</strong> ${escapeHtml(approvedList.join(', '))}</p>` : ''}
+            ${rejectedList.length > 0 ? `<p style="margin: 0; color: #991b1b;"><strong>วันที่ไม่อนุมัติ (${rejectedList.length} วัน):</strong> ${escapeHtml(rejectedList.join(', '))}</p>` : ''}
+          </div>`
+          : '';
+
     await transporter.sendMail({
       from: smtpFrom,
-      to: params.toEmail,
+      to: recipients.join(', '),
       subject,
       text:
         `เรียน ${params.recipientName}\n\n` +
         `คำขอลาของคุณได้รับการพิจารณาเรียบร้อยแล้ว\n` +
         `ประเภทการลา: ${params.leaveTypeLabel}\n` +
-        `ช่วงวันที่ลา: ${params.startDate} ถึง ${params.endDate} (${params.totalDays} วันทำการ)\n` +
+        `ช่วงวันที่ลา: ${dateRangeText}\n` +
         `ผลการพิจารณา: ${params.statusLabel}\n` +
         `ผู้พิจารณา: ${params.reviewerName}\n` +
-        `หมายเหตุ: ${params.supervisorNote || '-'}\n\n` +
-        `กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์`,
+        `หมายเหตุ: ${params.supervisorNote || '-'}\n` +
+        perDayTextBlock +
+        `\nกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์`,
       html: `
-        <div style="font-family: 'Noto Sans Thai', sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #ddd6fe; border-radius: 14px; padding: 24px; color: #0f172a; background: #faf8ff;">
-          <h2 style="margin: 0 0 8px; font-size: 18px; color: #5b21b6;">กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์</h2>
-          <p style="margin: 0 0 20px; font-size: 14px; color: #475569;">แจ้งผลการพิจารณาคำขออนุญาตลาปฏิบัติงาน</p>
+        <div style="font-family: 'Noto Sans Thai', sans-serif; max-width: 580px; margin: 0 auto; border: 1px solid #ddd6fe; border-radius: 14px; padding: 24px; color: #0f172a; background: #faf8ff;">
+          <h2 style="margin: 0 0 6px; font-size: 18px; color: #5b21b6;">กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์</h2>
+          <p style="margin: 0 0 18px; font-size: 14px; color: #475569;">แจ้งผลการพิจารณาคำขออนุญาตลาปฏิบัติงาน</p>
           <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-            <tr><td style="padding: 8px 0; color: #64748b;">ผู้ยื่นคำขอ</td><td style="padding: 8px 0; font-weight: 600;">${safeName}</td></tr>
+            <tr><td style="padding: 8px 0; color: #64748b; width: 130px;">ผู้ยื่นคำขอ</td><td style="padding: 8px 0; font-weight: 600;">${safeName}</td></tr>
             <tr><td style="padding: 8px 0; color: #64748b;">ประเภทการลา</td><td style="padding: 8px 0;">${safeLeave}</td></tr>
             <tr><td style="padding: 8px 0; color: #64748b;">วันที่ลา</td><td style="padding: 8px 0;">${safeDates}</td></tr>
-            <tr><td style="padding: 8px 0; color: #64748b;">สถานะ</td><td style="padding: 8px 0; font-weight: 700;">${safeStatus}</td></tr>
+            <tr><td style="padding: 8px 0; color: #64748b;">สถานะ</td><td style="padding: 8px 0; font-weight: 700; color: #4c1d95;">${safeStatus}</td></tr>
             <tr><td style="padding: 8px 0; color: #64748b;">ผู้พิจารณา</td><td style="padding: 8px 0;">${safeReviewer}</td></tr>
             <tr><td style="padding: 8px 0; color: #64748b;">หมายเหตุ</td><td style="padding: 8px 0;">${safeNote}</td></tr>
           </table>
+          ${perDayHtmlBlock}
         </div>
       `,
     });
 
-    return { sent: true, detail: `ส่งอีเมลไปยัง ${params.toEmail} สำเร็จ` };
+    return { sent: true, detail: `ส่งอีเมลไปยัง ${recipients.join(', ')} สำเร็จ` };
   } catch (err) {
     return {
       sent: false,
@@ -276,27 +319,56 @@ async function dispatchLineNotification(params: {
   message: string;
 }): Promise<{ sent: boolean; detail: string }> {
   const channelToken = process.env.LINE_CHANNEL_ACCESS_TOKEN?.trim();
-  const targetId = params.lineUserId.trim() || process.env.LINE_DEFAULT_TARGET_ID?.trim() || '';
+  const rawTargets = params.lineUserId.trim() || process.env.LINE_DEFAULT_TARGET_ID?.trim() || '';
+  const targets = Array.from(
+    new Set(
+      rawTargets
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length >= 10 && id.length <= 128)
+    )
+  ).slice(0, 150);
   const notifyToken = process.env.LINE_NOTIFY_TOKEN?.trim();
 
-  if (channelToken && targetId) {
+  if (channelToken && targets.length > 0) {
     try {
-      const response = await fetch('https://api.line.me/v2/bot/message/push', {
+      const endpoint =
+        targets.length === 1
+          ? 'https://api.line.me/v2/bot/message/push'
+          : 'https://api.line.me/v2/bot/message/multicast';
+      const payload =
+        targets.length === 1
+          ? {
+              to: targets[0],
+              messages: [{ type: 'text', text: params.message.slice(0, 1800) }],
+            }
+          : {
+              to: targets,
+              messages: [{ type: 'text', text: params.message.slice(0, 1800) }],
+            };
+
+      const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${channelToken}`,
         },
-        body: JSON.stringify({
-          to: targetId,
-          messages: [{ type: 'text', text: params.message.slice(0, 1800) }],
-        }),
+        body: JSON.stringify(payload),
       });
       if (response.ok) {
-        return { sent: true, detail: 'ส่งแจ้งเตือนผ่าน LINE Messaging API สำเร็จ' };
+        return {
+          sent: true,
+          detail:
+            targets.length === 1
+              ? 'ส่งแจ้งเตือนผ่าน LINE Messaging API สำเร็จ'
+              : `ส่งแจ้งเตือนผ่าน LINE Messaging API (${targets.length} ผู้รับ) สำเร็จ`,
+        };
       }
       const errText = await response.text();
-      return { sent: false, detail: `LINE Messaging API error (${response.status}): ${errText.slice(0, 120)}` };
+      return {
+        sent: false,
+        detail: `LINE Messaging API error (${response.status}): ${errText.slice(0, 140)}`,
+      };
     } catch (err) {
       return {
         sent: false,
@@ -330,7 +402,10 @@ async function dispatchLineNotification(params: {
 
   return {
     sent: false,
-    detail: 'บันทึกข้อความแจ้งเตือน LINE แล้ว (รอตั้งค่า LINE_CHANNEL_ACCESS_TOKEN หรือ LINE_NOTIFY_TOKEN ใน Secrets)',
+    detail:
+      channelToken && targets.length === 0
+        ? 'ยังไม่ได้ระบุ LINE User ID ของผู้รับหรือ LINE_DEFAULT_TARGET_ID'
+        : 'บันทึกข้อความแจ้งเตือน LINE แล้ว (รอตั้งค่า LINE_CHANNEL_ACCESS_TOKEN หรือ LINE_NOTIFY_TOKEN ใน Secrets)',
   };
 }
 
@@ -371,15 +446,115 @@ async function startServer() {
   const httpServer = http.createServer(app);
 
   app.get('/api/health', (_req, res) => {
-    const emailConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+    const smtpUser = process.env.SMTP_USER?.trim();
+    const smtpPass = process.env.SMTP_PASS?.trim();
+    const smtpHost =
+      process.env.SMTP_HOST?.trim() || (smtpUser && smtpPass ? 'smtp.gmail.com' : '');
+    const emailConfigured = Boolean(smtpHost && smtpUser && smtpPass);
     const lineConfigured = Boolean(process.env.LINE_CHANNEL_ACCESS_TOKEN || process.env.LINE_NOTIFY_TOKEN);
+    const lineWebhookReady = Boolean(
+      process.env.LINE_CHANNEL_SECRET && process.env.LINE_CHANNEL_ACCESS_TOKEN
+    );
+    const adminNotifyEmailConfigured = Boolean(process.env.ADMIN_NOTIFY_EMAIL?.trim());
     res.json({
       ok: true,
       channels: {
         emailConfigured,
         lineConfigured,
+        lineWebhookReady,
+        adminNotifyEmailConfigured,
       },
     });
+  });
+
+  // LINE Messaging API Webhook for User ID self-discovery ("id", "uid", "myid", "รหัส")
+  app.post('/api/line-webhook', express.raw({ type: 'application/json', limit: '256kb' }), async (req, res) => {
+    const channelSecret = process.env.LINE_CHANNEL_SECRET?.trim();
+    const channelToken = process.env.LINE_CHANNEL_ACCESS_TOKEN?.trim();
+    const signatureHeader = req.headers['x-line-signature'];
+    const rawBody = Buffer.isBuffer(req.body) ? req.body : Buffer.from('');
+
+    if (!channelSecret) {
+      res.status(401).json({ error: 'LINE_CHANNEL_SECRET is not configured' });
+      return;
+    }
+    if (typeof signatureHeader !== 'string' || !signatureHeader) {
+      res.status(401).json({ error: 'Missing X-Line-Signature' });
+      return;
+    }
+
+    const expectedSig = crypto
+      .createHmac('sha256', channelSecret)
+      .update(rawBody)
+      .digest('base64');
+
+    const actualBuf = Buffer.from(signatureHeader, 'utf-8');
+    const expectedBuf = Buffer.from(expectedSig, 'utf-8');
+    if (
+      actualBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(actualBuf, expectedBuf)
+    ) {
+      res.status(401).json({ error: 'Invalid LINE signature' });
+      return;
+    }
+
+    let parsed: {
+      events?: Array<{
+        type?: string;
+        replyToken?: string;
+        source?: { type?: string; userId?: string; groupId?: string; roomId?: string };
+        message?: { type?: string; text?: string };
+      }>;
+    } = {};
+    try {
+      parsed = JSON.parse(rawBody.toString('utf-8')) as typeof parsed;
+    } catch {
+      res.status(400).json({ error: 'Invalid JSON payload' });
+      return;
+    }
+
+    const events = Array.isArray(parsed.events) ? parsed.events.slice(0, 20) : [];
+    if (channelToken) {
+      for (const evt of events) {
+        const replyToken = evt.replyToken;
+        if (!replyToken) continue;
+
+        const userId = evt.source?.userId || '';
+        const groupId = evt.source?.groupId || '';
+        const textCmd = (evt.message?.text || '').trim().toLowerCase();
+        const isIdRequest =
+          evt.type === 'follow' ||
+          (evt.type === 'message' &&
+            evt.message?.type === 'text' &&
+            ['id', 'uid', 'myid', 'userid', 'user id', 'รหัส', 'รหัส line'].includes(textCmd));
+
+        if (!isIdRequest) continue;
+
+        const replyLines = [
+          'กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์',
+          userId
+            ? `LINE User ID ของคุณคือ:\n${userId}\n\nนำรหัสนี้ไปวางในหน้า "โปรไฟล์ & แจ้งเตือน" เพื่อรับผลอนุมัติวันลาผ่าน LINE ได้ทันที`
+            : 'ไม่พบ LINE User ID จากแหล่งข้อความนี้',
+        ];
+        if (groupId) {
+          replyLines.push(`\nGroup ID: ${groupId}`);
+        }
+
+        await fetch('https://api.line.me/v2/bot/message/reply', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${channelToken}`,
+          },
+          body: JSON.stringify({
+            replyToken,
+            messages: [{ type: 'text', text: replyLines.join('\n') }],
+          }),
+        }).catch(() => undefined);
+      }
+    }
+
+    res.json({ ok: true });
   });
 
   // Secure attachment upload (max 2MB decoded, JPG/PNG/PDF signature verified)
@@ -567,6 +742,76 @@ async function startServer() {
     fs.createReadStream(resolvedPath).pipe(res);
   });
 
+  // Authenticated member profile avatar upload (max 2MB decoded, JPG/PNG/WEBP signature verified)
+  app.post('/api/profile-photo', express.json({ limit: '4mb' }), async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Unauthorized: please sign in' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const base64Raw = typeof body.base64Data === 'string' ? body.base64Data : '';
+    const cleanedBase64 = base64Raw.includes(',') ? base64Raw.split(',')[1] : base64Raw;
+
+    if (!cleanedBase64 || cleanedBase64.length > 3_200_000) {
+      res.status(400).json({ error: 'รูปโปรไฟล์ต้องมีขนาดไม่เกิน 2 MB' });
+      return;
+    }
+
+    const buffer = Buffer.from(cleanedBase64, 'base64');
+    if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
+      res.status(400).json({ error: 'ขนาดรูปโปรไฟล์เกิน 2 MB หรือไฟล์เสียหาย' });
+      return;
+    }
+
+    const detected = detectFileSignature(buffer);
+    if (!detected || detected.ext === 'pdf') {
+      res.status(400).json({ error: 'รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WEBP เท่านั้น' });
+      return;
+    }
+
+    const safeUidPrefix = caller.uid.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'user';
+    const safeFilename = `avatar_${safeUidPrefix}_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}.${detected.ext}`;
+    const resolvedPath = path.resolve(UPLOAD_DIR, safeFilename);
+    if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid avatar target' });
+      return;
+    }
+
+    fs.writeFileSync(resolvedPath, buffer);
+    res.json({
+      ok: true,
+      url: `/api/profile-photo/${safeFilename}`,
+      mimeType: detected.mime,
+      size: buffer.length,
+    });
+  });
+
+  // Public read-only serving for member avatar photos
+  app.get('/api/profile-photo/:filename', (req, res) => {
+    const filename = req.params.filename || '';
+    if (!/^avatar_[a-zA-Z0-9_-]+\.(jpg|png|webp)$/.test(filename)) {
+      res.status(400).json({ error: 'Invalid profile photo filename' });
+      return;
+    }
+
+    const resolvedPath = path.resolve(UPLOAD_DIR, filename);
+    if (!resolvedPath.startsWith(UPLOAD_DIR + path.sep) || !fs.existsSync(resolvedPath)) {
+      res.status(404).json({ error: 'ไม่พบรูปโปรไฟล์สมาชิก' });
+      return;
+    }
+
+    const ext = path.extname(filename).toLowerCase();
+    const mime =
+      ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+
+    res.setHeader('Content-Type', mime);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    fs.createReadStream(resolvedPath).pipe(res);
+  });
+
   app.use(express.json({ limit: '64kb' }));
 
   app.post('/api/notify-leave-status', async (req, res) => {
@@ -600,13 +845,26 @@ async function startServer() {
     const notifyEmail = Boolean(body.notifyEmail);
     const notifyLine = Boolean(body.notifyLine);
 
-    if (!Number.isFinite(totalDays) || totalDays <= 0 || totalDays > 180) {
+    const approvedDates = Array.isArray(body.approvedDates)
+      ? body.approvedDates.slice(0, 60).map((d) => sanitizeSingleLine(d, 20)).filter(Boolean)
+      : [];
+    const rejectedDates = Array.isArray(body.rejectedDates)
+      ? body.rejectedDates.slice(0, 60).map((d) => sanitizeSingleLine(d, 20)).filter(Boolean)
+      : [];
+    const perDaySummaryLines = Array.isArray(body.perDaySummaryLines)
+      ? body.perDaySummaryLines.slice(0, 60).map((l) => sanitizeSingleLine(l, 180)).filter(Boolean)
+      : [];
+
+    if (!Number.isFinite(totalDays) || totalDays < 0 || totalDays > 180) {
       res.status(400).json({ error: 'Invalid totalDays' });
       return;
     }
 
     const leaveTypeLabel = leaveTypeLabelOverride || LEAVE_TYPE_TH[leaveType] || 'ลาราชการ';
-    const statusLabel = STATUS_TH[status] || status;
+    const isPartialDecision = status === 'approved' && approvedDates.length > 0 && rejectedDates.length > 0;
+    const statusLabel = isPartialDecision
+      ? `อนุมัติบางส่วน (อนุมัติ ${approvedDates.length} วัน · ไม่อนุมัติ ${rejectedDates.length} วัน)`
+      : STATUS_TH[status] || status;
 
     let emailResult = { sent: false, detail: 'ผู้ขอไม่ได้เปิดรับแจ้งเตือนอีเมล' };
     if (notifyEmail) {
@@ -620,18 +878,28 @@ async function startServer() {
         statusLabel,
         reviewerName,
         supervisorNote,
+        approvedDates,
+        rejectedDates,
+        perDaySummaryLines,
       });
     }
 
     let lineResult = { sent: false, detail: 'ผู้ขอไม่ได้เปิดรับแจ้งเตือน LINE' };
     if (notifyLine) {
+      const dateStr =
+        startDate === endDate ? `${startDate} (${totalDays} วัน)` : `${startDate} ถึง ${endDate} (${totalDays} วัน)`;
+      const dayDetailLine =
+        perDaySummaryLines.length > 0
+          ? `\nรายละเอียดรายวัน:\n${perDaySummaryLines.slice(0, 15).map((l) => `• ${l}`).join('\n')}`
+          : '';
       const lineMessage =
         `\n[กลุ่มงานวิสัญญี รพ.สุรินทร์]\n` +
         `ผลการพิจารณาวันลา: ${statusLabel}\n` +
         `ผู้ยื่นคำขอ: ${recipientName}\n` +
         `ประเภท: ${leaveTypeLabel}\n` +
-        `วันที่: ${startDate} ถึง ${endDate} (${totalDays} วัน)\n` +
+        `วันที่: ${dateStr}\n` +
         `ผู้อนุมัติ: ${reviewerName}` +
+        dayDetailLine +
         (supervisorNote ? `\nหมายเหตุ: ${supervisorNote}` : '');
       lineResult = await dispatchLineNotification({
         lineUserId: recipientLineUserId,
@@ -644,6 +912,61 @@ async function startServer() {
       emailSent: emailResult.sent,
       lineSent: lineResult.sent,
       details: [emailResult.detail, lineResult.detail].join(' | '),
+    });
+  });
+
+  // Notify supervisors/admin when a staff member submits a new leave request
+  app.post('/api/notify-leave-submitted', async (req, res) => {
+    const caller = await verifyFirebaseBearerToken(req.headers.authorization);
+    if (!caller) {
+      res.status(401).json({ error: 'Unauthorized: please sign in' });
+      return;
+    }
+
+    const body = req.body as Record<string, unknown>;
+    const applicantName = sanitizeSingleLine(body.applicantName, 120) || 'เจ้าหน้าที่';
+    const departmentGroup = DEPT_GROUP_TH[sanitizeSingleLine(body.departmentGroup, 40)] || '';
+    const leaveTypeLabel = sanitizeSingleLine(body.leaveTypeLabel, 180) || 'ขอลาปฏิบัติงาน';
+    const dateSummary = sanitizeSingleLine(body.dateSummary, 160) || '';
+    const totalDays = Math.max(0.5, Math.min(180, Number(body.totalDays) || 1));
+    const reason = sanitizeSingleLine(body.reason, 200);
+    const substituteName = sanitizeSingleLine(body.substituteName, 120);
+
+    const lineMessage =
+      `\n[มีคำขอลาใหม่รออนุมัติ · กลุ่มงานวิสัญญี รพ.สุรินทร์]\n` +
+      `ผู้ขอ: ${applicantName}${departmentGroup ? ` (${departmentGroup})` : ''}\n` +
+      `ประเภท: ${leaveTypeLabel}\n` +
+      `วันที่: ${dateSummary || '-'} (${totalDays} วัน)\n` +
+      (substituteName ? `ผู้รับเวรแทน: ${substituteName}\n` : '') +
+      (reason ? `เหตุผล: ${reason}\n` : '') +
+      `กรุณาเข้าสู่ระบบเพื่อพิจารณาอนุมัติ (รายวัน / ทั้งหมด)`;
+
+    const lineRes = await dispatchLineNotification({
+      lineUserId: '',
+      message: lineMessage,
+    });
+
+    const adminEmail = process.env.ADMIN_NOTIFY_EMAIL?.trim() || '';
+    let emailRes = { sent: false, detail: 'ไม่ได้ตั้งค่า ADMIN_NOTIFY_EMAIL' };
+    if (adminEmail) {
+      emailRes = await dispatchEmailNotification({
+        toEmail: adminEmail,
+        recipientName: 'หัวหน้างาน / ฝ่ายบุคคล (กลุ่มงานวิสัญญี)',
+        leaveTypeLabel,
+        startDate: dateSummary || '-',
+        endDate: dateSummary || '-',
+        totalDays,
+        statusLabel: `คำขอลาใหม่จาก ${applicantName}`,
+        reviewerName: applicantName,
+        supervisorNote: reason || '-',
+      });
+    }
+
+    res.json({
+      ok: true,
+      lineSent: lineRes.sent,
+      emailSent: emailRes.sent,
+      detail: [lineRes.detail, emailRes.detail].join(' | '),
     });
   });
 

@@ -33,12 +33,16 @@ import {
   formatRequestLeaveTypeSummary,
   formatThaiShortDate,
   getAnnualCarryOverCap,
+  getRequestDayDecisionSummary,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
   MAX_ALBUM_GALLERY_PHOTOS,
   MAX_MULTI_BOOKING_DATES,
   normalizeSelectedDates,
+  resolveActiveRequestDates,
+  resolveDayEntries,
   resolveDayLeaveType,
+  resolveDayStatus,
   resolveRequestDates,
   SCHEMA_LIMITS,
   STAFF_AUTH_EMAIL_DOMAIN,
@@ -48,6 +52,7 @@ import {
   type AnnouncementCategory,
   type BookingDeadlinesConfig,
   type DailyLeaveCount,
+  type DayApprovalStatus,
   type DayPortion,
   type DepartmentGroup,
   type EmploymentType,
@@ -74,7 +79,11 @@ import {
   type UserRole,
   type UsernameLookupRecord,
 } from '../types/anesthesiology';
-import { computeQuotaUsageByType, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
+import {
+  calculateMixedDaysForEntries,
+  computeQuotaUsageByType,
+  DEFAULT_THAI_HOLIDAYS,
+} from '../data/thaiHolidays';
 
 function clampString(value: string, maxLength: number): string {
   return value.trim().slice(0, maxLength);
@@ -114,10 +123,15 @@ function sanitizeDayDetails(
   rawDetails.forEach((item) => {
     if (item && typeof item.date === 'string' && SCHEMA_LIMITS.DATE_PATTERN.test(item.date)) {
       const lt = VALID_LEAVE_TYPE_SET.has(item.leaveType) ? item.leaveType : fallbackLeaveType;
+      const safeStatus: DayApprovalStatus | undefined =
+        item.status === 'approved' || item.status === 'rejected' || item.status === 'pending'
+          ? item.status
+          : undefined;
       byDate.set(item.date, {
         date: item.date,
         leaveType: lt,
         reason: clampString(item.reason || '', SCHEMA_LIMITS.DAY_REASON_MAX),
+        ...(safeStatus ? { status: safeStatus } : {}),
       });
     }
   });
@@ -134,12 +148,14 @@ function sanitizeDayDetails(
       date,
       leaveType: lt,
       reason: clampString(reason, SCHEMA_LIMITS.DAY_REASON_MAX) || typeFallback,
+      ...(matched?.status ? { status: matched.status } : {}),
     };
   });
 
   const dayLeaveTypes: LeaveCoverageDayType[] = normalized.map((d) => ({
     date: d.date,
     leaveType: d.leaveType,
+    ...(d.status ? { status: d.status } : {}),
   }));
 
   const uniqueReasons = Array.from(new Set(normalized.map((d) => d.reason)));
@@ -330,14 +346,19 @@ export async function ensureUserProfileAndContact(firebaseUser: User): Promise<{
     }
   } else {
     try {
-      await setDoc(directoryDocRef, {
-        uid,
-        displayName: clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX),
-        position: clampString(profile.position, SCHEMA_LIMITS.POSITION_MAX),
-        departmentGroup: profile.departmentGroup,
-        isActive: true,
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(
+        directoryDocRef,
+        {
+          uid,
+          displayName: clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX),
+          position: clampString(profile.position, SCHEMA_LIMITS.POSITION_MAX),
+          departmentGroup: profile.departmentGroup,
+          ...(profile.photoUrl ? { photoUrl: profile.photoUrl } : {}),
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
     } catch {
       // Non-fatal sync
     }
@@ -664,14 +685,18 @@ export async function updateOwnProfileInfo(
       ...(safeTenure !== undefined ? { serviceTenureYears: safeTenure } : {}),
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'staff_directory', uid), {
-      uid,
-      displayName: safeName,
-      position: safePos,
-      departmentGroup: updates.departmentGroup,
-      isActive: true,
-      updatedAt: serverTimestamp(),
-    });
+    batch.set(
+      doc(db, 'staff_directory', uid),
+      {
+        uid,
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: updates.departmentGroup,
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
@@ -736,6 +761,69 @@ export async function uploadLeaveAttachment(file: File): Promise<{ name: string;
     name: clampString(data.name || file.name, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
     url: clampString(data.url, SCHEMA_LIMITS.ATTACHMENT_URL_MAX),
   };
+}
+
+const ALLOWED_PROFILE_PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+
+export async function uploadProfilePhoto(file: File): Promise<string> {
+  if (!ALLOWED_PROFILE_PHOTO_TYPES.has(file.type)) {
+    throw new Error('รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WEBP เท่านั้น');
+  }
+  if (file.size > 2 * 1024 * 1024) {
+    throw new Error('ขนาดรูปโปรไฟล์ต้องไม่เกิน 2 MB');
+  }
+  const base64Data = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
+    reader.readAsDataURL(file);
+  });
+
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    throw new Error('กรุณาเข้าสู่ระบบก่อนอัปโหลดรูปโปรไฟล์');
+  }
+
+  const resp = await fetch('/api/profile-photo', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({
+      fileName: file.name,
+      mimeType: file.type,
+      base64Data,
+    }),
+  });
+
+  const data = (await resp.json()) as { ok?: boolean; url?: string; error?: string };
+  if (!resp.ok || !data.url) {
+    throw new Error(data.error || 'อัปโหลดรูปโปรไฟล์ไม่สำเร็จ');
+  }
+  return clampString(data.url, SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
+}
+
+export async function updateOwnProfilePhoto(uid: string, photoUrl: string): Promise<void> {
+  const safePhotoUrl = clampString(photoUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', uid), {
+      photoUrl: safePhotoUrl,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(
+      doc(db, 'staff_directory', uid),
+      {
+        photoUrl: safePhotoUrl,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
+  }
 }
 
 export async function openAuthenticatedAttachment(attachmentUrl: string): Promise<void> {
@@ -931,6 +1019,47 @@ export async function submitLeaveRequest(params: {
       tx.set(doc(db, 'leave_requests', requestId), payload);
       tx.set(doc(db, 'leave_coverage', requestId), coveragePayload);
     });
+
+    // Fire-and-forget supervisor/admin notification for new request
+    void (async () => {
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) return;
+        await fetch('/api/notify-leave-submitted', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            requestId,
+            applicantName: clampString(params.profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+            departmentGroup: params.profile.departmentGroup,
+            leaveTypeLabel: formatRequestLeaveTypeSummary({
+              leaveType: primaryLeaveType,
+              startDate: effectiveStartDate,
+              endDate: effectiveEndDate,
+              selectedDates: dates.length <= MAX_MULTI_BOOKING_DATES ? dates : undefined,
+              dayDetails,
+            }),
+            dateSummary: formatRequestDateSummary(
+              {
+                startDate: effectiveStartDate,
+                endDate: effectiveEndDate,
+                selectedDates: dates.length <= MAX_MULTI_BOOKING_DATES ? dates : undefined,
+              },
+              6
+            ),
+            totalDays: effectiveTotalDays,
+            reason: synthesizedReason,
+            substituteName: clampString(params.substituteName, SCHEMA_LIMITS.NAME_MAX),
+          }),
+        });
+      } catch {
+        // Non-blocking alert failure must never affect saved booking
+      }
+    })();
+
     return requestId;
   } catch (error) {
     if (error instanceof BusinessValidationError) {
@@ -1009,16 +1138,27 @@ export async function reviewLeaveRequest(params: {
   reviewer: UserProfile;
   decision: 'approved' | 'rejected';
   supervisorNote: string;
+  dayDecisions?: Record<string, 'approved' | 'rejected'>;
 }): Promise<{
   emailSent: boolean;
   lineSent: boolean;
   details: string;
   notificationStatus: NotificationStatus;
+  finalStatus: 'approved' | 'rejected';
+  approvedCount: number;
+  rejectedCount: number;
 }> {
   const requestRef = doc(db, 'leave_requests', params.request.requestId);
   const coverageRef = doc(db, 'leave_coverage', params.request.requestId);
   const applicantRef = doc(db, 'users', params.request.applicantUid);
   const safeNote = clampString(params.supervisorNote, SCHEMA_LIMITS.NOTE_MAX);
+
+  let outcomeFinalStatus: 'approved' | 'rejected' = params.decision;
+  let outcomeApprovedEntries: LeaveDayDetail[] = [];
+  let outcomeRejectedEntries: LeaveDayDetail[] = [];
+  let outcomeDecidedEntries: LeaveDayDetail[] = [];
+  let outcomeEffectiveTotalDays = params.request.totalDays || 1;
+  let outcomeLeaveTypeSummary = formatRequestLeaveTypeSummary(params.request);
 
   try {
     await runTransaction(db, async (tx) => {
@@ -1031,58 +1171,127 @@ export async function reviewLeaveRequest(params: {
         throw new BusinessValidationError('คำขอนี้ได้รับการพิจารณาไปแล้ว');
       }
 
-      const covSnap = await tx.get(coverageRef);
-      let applicantData: UserProfile | null = null;
-      if (params.decision === 'approved') {
-        const appSnap = await tx.get(applicantRef);
-        if (appSnap.exists()) {
-          applicantData = appSnap.data() as UserProfile;
-        }
-      }
+      const rawEntries = resolveDayEntries(reqData, 90);
+      const decidedEntries: LeaveDayDetail[] = rawEntries.map((entry) => {
+        const chosen = params.dayDecisions?.[entry.date] || params.decision;
+        const statusVal: DayApprovalStatus = chosen === 'rejected' ? 'rejected' : 'approved';
+        const fallbackReason =
+          LEAVE_TYPE_SHORT_CODES[entry.leaveType]?.shortLabel || 'ลาราชการ';
+        return {
+          date: entry.date,
+          leaveType: entry.leaveType,
+          reason:
+            clampString(entry.reason || reqData.reason || fallbackReason, SCHEMA_LIMITS.DAY_REASON_MAX) ||
+            fallbackReason,
+          status: statusVal,
+        };
+      });
 
-      const dates =
-        params.decision === 'rejected'
+      const approvedEntries = decidedEntries.filter((d) => d.status === 'approved');
+      const rejectedEntries = decidedEntries.filter((d) => d.status === 'rejected');
+      const finalStatus: 'approved' | 'rejected' =
+        approvedEntries.length > 0 ? 'approved' : 'rejected';
+
+      const covSnap = await tx.get(coverageRef);
+      const appSnap = finalStatus === 'approved' ? await tx.get(applicantRef) : null;
+      const applicantData =
+        appSnap && appSnap.exists() ? (appSnap.data() as UserProfile) : null;
+
+      // Release daily_leave_counts slots for rejected dates (all dates if fully rejected, or rejected subset if partial)
+      const datesToRelease =
+        finalStatus === 'rejected'
           ? resolveRequestDates(reqData, 90)
-          : [];
-      const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
+          : rejectedEntries.map((d) => d.date);
+      const countRefs = datesToRelease.map((d) => doc(db, 'daily_leave_counts', d));
       const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
 
-      tx.update(requestRef, {
-        status: params.decision,
+      let effectiveTotalDays = Math.max(0.5, Number(reqData.totalDays) || rawEntries.length || 1);
+      if (finalStatus === 'approved' && rejectedEntries.length > 0) {
+        const portionForCalc: DayPortion =
+          approvedEntries.length === 1 && (reqData.dayPortion === 'morning' || reqData.dayPortion === 'afternoon')
+            ? reqData.dayPortion
+            : 'full';
+        const calc = calculateMixedDaysForEntries(
+          approvedEntries,
+          DEFAULT_THAI_HOLIDAYS,
+          false,
+          portionForCalc
+        );
+        effectiveTotalDays =
+          calc.workingDays > 0
+            ? calc.workingDays
+            : portionForCalc === 'full'
+            ? approvedEntries.length
+            : 0.5;
+      }
+
+      const canPersistDayDetails =
+        decidedEntries.length > 0 && decidedEntries.length <= MAX_MULTI_BOOKING_DATES;
+
+      const reqUpdatePayload: Record<string, unknown> = {
+        status: finalStatus,
+        ...(canPersistDayDetails ? { dayDetails: decidedEntries } : {}),
+        totalDays: Math.max(0.5, Math.min(180, effectiveTotalDays)),
         supervisorNote: safeNote,
         reviewedByUid: params.reviewer.uid,
         reviewedByName: clampString(params.reviewer.displayName, SCHEMA_LIMITS.NAME_MAX),
         reviewedAt: serverTimestamp(),
         notificationStatus: 'pending',
         updatedAt: serverTimestamp(),
-      });
+      };
+
+      tx.update(requestRef, reqUpdatePayload);
 
       if (covSnap.exists()) {
+        const covDayTypes: LeaveCoverageDayType[] = decidedEntries.map((d) => ({
+          date: d.date,
+          leaveType: d.leaveType,
+          status: d.status,
+        }));
         tx.update(coverageRef, {
-          status: params.decision,
+          status: finalStatus,
+          ...(canPersistDayDetails ? { dayLeaveTypes: covDayTypes } : {}),
           updatedAt: serverTimestamp(),
         });
       }
 
-      if (params.decision === 'rejected') {
-        countSnaps.forEach((snap, idx) => {
-          if (snap.exists()) {
-            const prev = Number((snap.data() as DailyLeaveCount).count || 0);
-            tx.update(countRefs[idx], {
-              count: Math.max(0, prev - 1),
-              updatedAt: serverTimestamp(),
-            });
-          }
-        });
-      }
+      countSnaps.forEach((snap, idx) => {
+        if (snap.exists()) {
+          const prev = Number((snap.data() as DailyLeaveCount).count || 0);
+          tx.update(countRefs[idx], {
+            count: Math.max(0, prev - 1),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
 
-      if (params.decision === 'approved' && applicantData) {
-        const usageByType = computeQuotaUsageByType(reqData, DEFAULT_THAI_HOLIDAYS);
+      if (finalStatus === 'approved' && applicantData) {
+        const usageByType = computeQuotaUsageByType(
+          {
+            ...reqData,
+            dayDetails: canPersistDayDetails ? decidedEntries : reqData.dayDetails,
+            totalDays: effectiveTotalDays,
+          },
+          DEFAULT_THAI_HOLIDAYS
+        );
         const quotaPatch = buildQuotaDeltaUpdate(applicantData, usageByType);
         if (quotaPatch) {
           tx.update(applicantRef, quotaPatch);
         }
       }
+
+      outcomeFinalStatus = finalStatus;
+      outcomeApprovedEntries = approvedEntries;
+      outcomeRejectedEntries = rejectedEntries;
+      outcomeDecidedEntries = decidedEntries;
+      outcomeEffectiveTotalDays = effectiveTotalDays;
+      outcomeLeaveTypeSummary = formatRequestLeaveTypeSummary({
+        leaveType: reqData.leaveType,
+        startDate: reqData.startDate,
+        endDate: reqData.endDate,
+        selectedDates: reqData.selectedDates,
+        dayDetails: canPersistDayDetails ? decidedEntries : reqData.dayDetails,
+      });
     });
   } catch (error) {
     if (error instanceof BusinessValidationError) {
@@ -1116,6 +1325,15 @@ export async function reviewLeaveRequest(params: {
   let details = 'ผู้ขอปิดรับการแจ้งเตือนอัตโนมัติ';
   let notificationStatus: NotificationStatus = 'skipped';
 
+  const approvedDates = outcomeApprovedEntries.map((d) => d.date);
+  const rejectedDates = outcomeRejectedEntries.map((d) => d.date);
+  const perDaySummaryLines = outcomeDecidedEntries.map((d) => {
+    const code = LEAVE_TYPE_SHORT_CODES[d.leaveType]?.code || d.leaveType;
+    const label = LEAVE_TYPE_SHORT_CODES[d.leaveType]?.shortLabel || LEAVE_TYPE_LABELS[d.leaveType];
+    const decisionTh = d.status === 'rejected' ? 'ไม่อนุมัติ' : 'อนุมัติ';
+    return `${formatThaiShortDate(d.date)} (${code} · ${label}): ${decisionTh}`;
+  });
+
   if (allowEmail || allowLine) {
     try {
       const idToken = await auth.currentUser?.getIdToken();
@@ -1126,19 +1344,22 @@ export async function reviewLeaveRequest(params: {
           ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
         },
         body: JSON.stringify({
-          status: params.decision,
+          status: outcomeFinalStatus,
           recipientName: params.request.applicantName,
           recipientEmail,
           recipientLineUserId,
           leaveType: params.request.leaveType,
-          leaveTypeLabelOverride: formatRequestLeaveTypeSummary(params.request),
+          leaveTypeLabelOverride: outcomeLeaveTypeSummary,
           startDate: params.request.startDate,
           endDate: params.request.endDate,
-          totalDays: params.request.totalDays,
+          totalDays: outcomeEffectiveTotalDays,
           reviewerName: params.reviewer.displayName,
           supervisorNote: safeNote,
           notifyEmail: allowEmail,
           notifyLine: allowLine,
+          approvedDates,
+          rejectedDates,
+          perDaySummaryLines,
         }),
       });
 
@@ -1195,17 +1416,32 @@ export async function reviewLeaveRequest(params: {
     handleFirestoreError(error, OperationType.CREATE, `notification_logs/${logId}`);
   }
 
+  const auditActionText =
+    outcomeFinalStatus === 'approved' && outcomeRejectedEntries.length > 0
+      ? `อนุมัติบางส่วน (อนุมัติ ${outcomeApprovedEntries.length} วัน · ไม่อนุมัติ ${outcomeRejectedEntries.length} วัน)`
+      : outcomeFinalStatus === 'approved'
+      ? 'อนุมัติ'
+      : 'ไม่อนุมัติ';
+
   await writeAuditLog({
     actorUid: params.reviewer.uid,
     actorName: params.reviewer.displayName,
-    action: params.decision === 'approved' ? 'leave_approve' : 'leave_reject',
+    action: outcomeFinalStatus === 'approved' ? 'leave_approve' : 'leave_reject',
     targetType: 'leave_request',
     targetId: params.request.requestId,
-    summary: `${params.decision === 'approved' ? 'อนุมัติ' : 'ไม่อนุมัติ'}ใบลาของ ${params.request.applicantName} (${params.request.startDate}–${params.request.endDate}, ${params.request.totalDays} วัน)`,
+    summary: `${auditActionText}ใบลาของ ${params.request.applicantName} (${params.request.startDate}–${params.request.endDate}, อนุมัติ ${outcomeEffectiveTotalDays} วัน)`,
     reviewerUids: params.request.authorizedReviewerUids,
   });
 
-  return { emailSent, lineSent, details, notificationStatus };
+  return {
+    emailSent,
+    lineSent,
+    details,
+    notificationStatus,
+    finalStatus: outcomeFinalStatus,
+    approvedCount: outcomeApprovedEntries.length,
+    rejectedCount: outcomeRejectedEntries.length,
+  };
 }
 
 export async function updateStaffQuotaAndRole(params: {
@@ -1286,14 +1522,19 @@ export async function updateStaffQuotaAndRole(params: {
       }
     });
 
-    batch.set(doc(db, 'staff_directory', params.targetUser.uid), {
-      uid: params.targetUser.uid,
-      displayName: clampString(params.updates.displayName, SCHEMA_LIMITS.NAME_MAX),
-      position: clampString(params.updates.position, SCHEMA_LIMITS.POSITION_MAX),
-      departmentGroup: params.updates.departmentGroup,
-      isActive: true,
-      updatedAt: serverTimestamp(),
-    });
+    batch.set(
+      doc(db, 'staff_directory', params.targetUser.uid),
+      {
+        uid: params.targetUser.uid,
+        displayName: clampString(params.updates.displayName, SCHEMA_LIMITS.NAME_MAX),
+        position: clampString(params.updates.position, SCHEMA_LIMITS.POSITION_MAX),
+        departmentGroup: params.updates.departmentGroup,
+        ...(params.targetUser.photoUrl ? { photoUrl: params.targetUser.photoUrl } : {}),
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
     batch.set(doc(db, 'department_config', 'reviewers'), {
       reviewerUids,
       updatedAt: serverTimestamp(),
@@ -1824,11 +2065,13 @@ export async function adminUpdateLeaveRequest(params: {
 
   const oldDates =
     params.existingRequest.status === 'pending' || params.existingRequest.status === 'approved'
-      ? resolveRequestDates(params.existingRequest, 90)
+      ? resolveActiveRequestDates(params.existingRequest, 90)
       : [];
   const newDates =
     params.updates.status === 'pending' || params.updates.status === 'approved'
-      ? resolvedNewDates
+      ? (dayDetails
+          ? dayDetails.filter((d) => d.status !== 'rejected').map((d) => d.date)
+          : resolvedNewDates)
       : [];
 
   const allAffectedDates = Array.from(new Set([...oldDates, ...newDates]));
@@ -1988,7 +2231,7 @@ export async function adminDeleteLeaveRequest(req: LeaveRequest): Promise<void> 
       const appSnap = curReq.status === 'approved' ? await tx.get(applicantRef) : null;
 
       const occupiesSlots = curReq.status === 'pending' || curReq.status === 'approved';
-      const dates = occupiesSlots ? resolveRequestDates(curReq, 90) : [];
+      const dates = occupiesSlots ? resolveActiveRequestDates(curReq, 90) : [];
       const countRefs = dates.map((d) => doc(db, 'daily_leave_counts', d));
       const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
 
@@ -2042,7 +2285,7 @@ export async function adminSyncDailyLeaveCounts(
   allRequests
     .filter((r) => r.status === 'pending' || r.status === 'approved')
     .forEach((r) => {
-      resolveRequestDates(r, 90).forEach((d) => {
+      resolveActiveRequestDates(r, 90).forEach((d) => {
         computed.set(d, Math.min(DAILY_LEAVE_HARD_CAP, (computed.get(d) || 0) + 1));
       });
     });
@@ -2779,7 +3022,7 @@ export async function dispatchPreLeaveReminders(params: {
   summaryDetail: string;
 }> {
   const dueRequests = params.requests.filter(
-    (r) => r.status === 'approved' && resolveRequestDates(r, 90).includes(params.targetDate)
+    (r) => r.status === 'approved' && resolveActiveRequestDates(r, 90).includes(params.targetDate)
   );
 
   if (dueRequests.length === 0) {
@@ -3028,6 +3271,7 @@ export interface SelfRegistrationInput {
   emailNotifyEnabled: boolean;
   lineNotifyEnabled: boolean;
   note: string;
+  photoFile?: File | null;
 }
 
 export async function submitSelfRegistrationApplication(
@@ -3206,6 +3450,15 @@ export async function submitSelfRegistrationApplication(
       });
 
       await batch.commit();
+
+      if (params.photoFile) {
+        try {
+          const uploadedUrl = await uploadProfilePhoto(params.photoFile);
+          await updateOwnProfilePhoto(uid, uploadedUrl);
+        } catch {
+          // Non-fatal: registration already succeeded; member can re-upload in profile tab
+        }
+      }
     } catch (batchErr) {
       if (createdAuthUser) {
         await deleteUser(createdAuthUser).catch(() => undefined);

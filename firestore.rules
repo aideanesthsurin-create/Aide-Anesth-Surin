@@ -103,13 +103,18 @@ service cloud.firestore {
         isValidDateId(listVal[listVal.size() - 1]);
     }
 
+    function isValidPhotoUrl(url) {
+      return url is string && url.size() <= 300 && (url == '' || url.matches('^(/api/profile-photo/|https://).*'));
+    }
+
     function isValidLeaveDayDetailItem(item) {
       return item is map &&
         item.keys().hasAll(['date', 'leaveType', 'reason']) &&
-        item.keys().hasOnly(['date', 'leaveType', 'reason']) &&
+        item.keys().hasOnly(['date', 'leaveType', 'reason', 'status']) &&
         isValidDateId(item.date) &&
         isValidLeaveType(item.leaveType) &&
-        item.reason is string && item.reason.size() >= 1 && item.reason.size() <= 200;
+        item.reason is string && item.reason.size() >= 1 && item.reason.size() <= 200 &&
+        (!('status' in item) || item.status in ['pending', 'approved', 'rejected']);
     }
 
     function isValidLeaveDayDetailsList(listVal) {
@@ -123,9 +128,10 @@ service cloud.firestore {
     function isValidCoverageDayTypeItem(item) {
       return item is map &&
         item.keys().hasAll(['date', 'leaveType']) &&
-        item.keys().hasOnly(['date', 'leaveType']) &&
+        item.keys().hasOnly(['date', 'leaveType', 'status']) &&
         isValidDateId(item.date) &&
-        isValidLeaveType(item.leaveType);
+        isValidLeaveType(item.leaveType) &&
+        (!('status' in item) || item.status in ['pending', 'approved', 'rejected']);
     }
 
     function isValidCoverageDayTypesList(listVal) {
@@ -184,7 +190,7 @@ service cloud.firestore {
           'authorizedReviewerUids', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'uid', 'username', 'displayName', 'position', 'departmentGroup', 'employmentType',
+          'uid', 'username', 'photoUrl', 'displayName', 'position', 'departmentGroup', 'employmentType',
           'role', 'serviceTenureYears', 'annualQuota', 'annualCarryOver', 'annualUsed',
           'sickQuota', 'sickUsed', 'personalQuota', 'personalUsed',
           'trainingUsed', 'maternityUsed', 'ordinationUsed',
@@ -192,6 +198,7 @@ service cloud.firestore {
         ]) &&
         isValidId(data.uid) && data.uid == userId &&
         (!('username' in data) || data.username == '' || isValidUsernameId(data.username)) &&
+        (!('photoUrl' in data) || isValidPhotoUrl(data.photoUrl)) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.position is string && data.position.size() >= 1 && data.position.size() <= 120 &&
         data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
@@ -252,11 +259,12 @@ service cloud.firestore {
 
     function isValidStaffDirectoryPublic(data, userId) {
       return data.keys().hasAll(['uid', 'displayName', 'position', 'departmentGroup', 'isActive', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'displayName', 'position', 'departmentGroup', 'isActive', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'position', 'departmentGroup', 'photoUrl', 'isActive', 'updatedAt']) &&
         isValidId(data.uid) && data.uid == userId &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.position is string && data.position.size() >= 1 && data.position.size() <= 120 &&
         data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
+        (!('photoUrl' in data) || isValidPhotoUrl(data.photoUrl)) &&
         data.isActive is bool &&
         data.updatedAt is timestamp;
     }
@@ -523,7 +531,7 @@ service cloud.firestore {
           'authorizedReviewerUids', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'registrationId', 'applicantUid', 'username', 'displayName', 'position',
+          'registrationId', 'applicantUid', 'username', 'photoUrl', 'displayName', 'position',
           'departmentGroup', 'employmentType', 'serviceTenureYears', 'authMethod',
           'note', 'reviewStatus', 'reviewerNote', 'reviewedByUid', 'reviewedByName',
           'authorizedReviewerUids', 'createdAt', 'updatedAt'
@@ -531,6 +539,7 @@ service cloud.firestore {
         isValidId(data.registrationId) && data.registrationId == registrationId &&
         isValidId(data.applicantUid) &&
         (data.username == '' || isValidUsernameId(data.username)) &&
+        (!('photoUrl' in data) || isValidPhotoUrl(data.photoUrl)) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.position is string && data.position.size() >= 1 && data.position.size() <= 120 &&
         data.departmentGroup in ['anesthesiologist', 'nurse_anesthetist', 'support_staff'] &&
@@ -611,7 +620,7 @@ service cloud.firestore {
           ) ||
           (
             docId == 'booking_deadlines' &&
-            isHrOrAdmin() &&
+            isSupervisorOrHr() &&
             isValidBookingDeadlinesConfig(incoming())
           )
         );
@@ -700,13 +709,13 @@ service cloud.firestore {
           (
             request.auth.uid == userId &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'username', 'displayName', 'position', 'departmentGroup', 'employmentType', 'serviceTenureYears', 'updatedAt'
+              'username', 'photoUrl', 'displayName', 'position', 'departmentGroup', 'employmentType', 'serviceTenureYears', 'updatedAt'
             ])
           ) ||
           (
             isHrOrAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'username', 'displayName', 'position', 'departmentGroup', 'employmentType',
+              'username', 'photoUrl', 'displayName', 'position', 'departmentGroup', 'employmentType',
               'role', 'serviceTenureYears', 'annualQuota', 'annualCarryOver', 'annualUsed',
               'sickQuota', 'sickUsed', 'personalQuota', 'personalUsed',
               'trainingUsed', 'maternityUsed', 'ordinationUsed',
@@ -838,7 +847,7 @@ service cloud.firestore {
             incoming().reviewedByUid == request.auth.uid &&
             incoming().reviewedAt == request.time &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'status', 'supervisorNote', 'reviewedByUid', 'reviewedByName',
+              'status', 'dayDetails', 'totalDays', 'supervisorNote', 'reviewedByUid', 'reviewedByName',
               'reviewedAt', 'notificationStatus', 'updatedAt'
             ])
           ) ||
@@ -888,7 +897,7 @@ service cloud.firestore {
           ) ||
           (
             isSupervisorOrHr() &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'dayLeaveTypes', 'updatedAt'])
           )
         );
       allow delete: if isValidId(requestId) && isAdmin();

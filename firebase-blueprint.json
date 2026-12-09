@@ -17,6 +17,11 @@
           "description": "Optional unique username for staff login.",
           "maxLength": 40
         },
+        "photoUrl": {
+          "type": "string",
+          "description": "Profile avatar URL served via /api/profile-photo or HTTPS.",
+          "maxLength": 300
+        },
         "displayName": {
           "type": "string",
           "description": "Full Thai/English name of the staff member.",
@@ -169,6 +174,7 @@
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "position": { "type": "string", "minLength": 1, "maxLength": 120 },
         "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "photoUrl": { "type": "string", "maxLength": 300 },
         "isActive": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -364,6 +370,7 @@
         "registrationId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "username": { "type": "string", "maxLength": 40 },
+        "photoUrl": { "type": "string", "maxLength": 300 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "position": { "type": "string", "minLength": 1, "maxLength": 120 },
         "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },

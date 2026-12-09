@@ -13,7 +13,7 @@ import {
   DAILY_LEAVE_HARD_CAP,
   DEPARTMENT_GROUP_LABELS,
   LEAVE_TYPE_LABELS,
-  resolveRequestDates,
+  resolveActiveRequestDates,
   type DailyLeaveCount,
   type DepartmentGroup,
   type HolidayItem,
@@ -74,7 +74,7 @@ export function ExecutiveAnalyticsTab({
   const metrics = useMemo(() => {
     const yearPrefix = `${selectedYear}-`;
     const yearReqs = allRequests.filter((r) =>
-      resolveRequestDates(r, 90).some((d) => d.startsWith(yearPrefix))
+      resolveActiveRequestDates(r, 90).some((d) => d.startsWith(yearPrefix))
     );
     const approved = yearReqs.filter((r) => r.status === 'approved');
     const pending = yearReqs.filter((r) => r.status === 'pending');
@@ -99,7 +99,7 @@ export function ExecutiveAnalyticsTab({
 
     yearReqs.forEach((req) => {
       if (req.status !== 'approved' && req.status !== 'pending') return;
-      const dates = resolveRequestDates(req, 90);
+      const dates = resolveActiveRequestDates(req, 90);
       const totalSelected = Math.max(1, dates.length);
       const monthCounts = new Map<number, number>();
       dates.forEach((iso) => {

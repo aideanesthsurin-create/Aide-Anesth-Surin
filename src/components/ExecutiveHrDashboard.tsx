@@ -11,6 +11,7 @@ import {
   ChevronRight,
   Clock,
   Download,
+  Edit3,
   FileText,
   History,
   Megaphone,
@@ -35,6 +36,7 @@ import { ExecutiveAnalyticsTab } from './ExecutiveAnalyticsTab';
 import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { ResilientImage } from './ResilientImage';
+import { StaffAvatar } from './StaffAvatar';
 import { DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import { auth } from '../lib/firebase';
 import {
@@ -51,6 +53,7 @@ import {
   reviewMemberRegistration,
   reviewShiftSwapRequest,
   runFiscalYearEndRollover,
+  saveBookingDeadlines,
   saveCustomHolidays,
   saveStaffingRules,
   updateStaffQuotaAndRole,
@@ -68,6 +71,7 @@ import {
   formatThaiShortDate,
   getAnnualCarryOverCap,
   getMonthDeadlineStatus,
+  getRequestDayDecisionSummary,
   getRequestUniqueLeaveTypes,
   hasMixedDayReasons,
   hasMixedLeaveTypes,
@@ -78,6 +82,7 @@ import {
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
   REGISTRATION_STATUS_LABELS,
+  resolveActiveRequestDates,
   resolveDayEntries,
   resolveDayLeaveType,
   resolveDayReason,
@@ -91,6 +96,9 @@ import {
   type Announcement,
   type AnnouncementCategory,
   type AuditLogEntry,
+  type BookingDeadlineCutoffBoundary,
+  type BookingDeadlineOverride,
+  type BookingDeadlineOverrideMode,
   type BookingDeadlinesConfig,
   type DailyLeaveCount,
   type DepartmentGroup,
@@ -99,6 +107,7 @@ import {
   type ItaFeedbackItem,
   type ItaFeedbackStatus,
   type LeaveRequest,
+  type LeaveType,
   type MemberRegistrationApplication,
   type NotificationLog,
   type ShiftAssignment,
@@ -210,6 +219,9 @@ export function ExecutiveHrDashboard({
     | 'governance'
   >('overview');
   const [noteByRequestId, setNoteByRequestId] = useState<Record<string, string>>({});
+  const [dayDecisionsByReqId, setDayDecisionsByReqId] = useState<
+    Record<string, Record<string, 'approved' | 'rejected'>>
+  >({});
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [printingRequest, setPrintingRequest] = useState<LeaveRequest | null>(null);
@@ -242,6 +254,8 @@ export function ExecutiveHrDashboard({
   const [channelHealth, setChannelHealth] = useState<{
     emailConfigured: boolean;
     lineConfigured: boolean;
+    lineWebhookReady?: boolean;
+    adminNotifyEmailConfigured?: boolean;
   } | null>(null);
   const [testEmail, setTestEmail] = useState<string>('');
   const [testLineId, setTestLineId] = useState<string>('');
@@ -294,11 +308,48 @@ export function ExecutiveHrDashboard({
   const [newHolidayName, setNewHolidayName] = useState<string>('');
   const [savingHolidays, setSavingHolidays] = useState<boolean>(false);
 
+  // Supervisor monthly booking deadline management states
+  const defaultNextMonthYm = useMemo(() => {
+    const d = new Date();
+    const nextD = new Date(d.getFullYear(), d.getMonth() + 1, 1);
+    return `${nextD.getFullYear()}-${String(nextD.getMonth() + 1).padStart(2, '0')}`;
+  }, []);
+  const [deadlineEnabled, setDeadlineEnabled] = useState<boolean>(bookingDeadlines.enabled);
+  const [defaultCutoffDay, setDefaultCutoffDay] = useState<number>(bookingDeadlines.defaultCutoffDay);
+  const [cutoffBoundary, setCutoffBoundary] = useState<BookingDeadlineCutoffBoundary>(
+    bookingDeadlines.cutoffBoundary
+  );
+  const [exemptLeaveTypes, setExemptLeaveTypes] = useState<LeaveType[]>(
+    bookingDeadlines.exemptLeaveTypes
+  );
+  const [monthlyOverrides, setMonthlyOverrides] = useState<BookingDeadlineOverride[]>(
+    bookingDeadlines.monthlyOverrides
+  );
+  const [savingDeadlines, setSavingDeadlines] = useState<boolean>(false);
+  const [ovMonth, setOvMonth] = useState<string>(defaultNextMonthYm);
+  const [ovMode, setOvMode] = useState<BookingDeadlineOverrideMode>('custom');
+  const [ovDate, setOvDate] = useState<string>(todayIso);
+  const [ovTime, setOvTime] = useState<string>('23:59');
+  const [ovNote, setOvNote] = useState<string>('');
+
+  const userPhotoByUid = useMemo(
+    () => new Map(allUsers.map((u) => [u.uid, u.photoUrl])),
+    [allUsers]
+  );
+
   useEffect(() => {
     setRuleAnes(staffingRules.maxAnesthesiologist);
     setRuleNurse(staffingRules.maxNurseAnesthetist);
     setRuleSupport(staffingRules.maxSupportStaff);
   }, [staffingRules]);
+
+  useEffect(() => {
+    setDeadlineEnabled(bookingDeadlines.enabled);
+    setDefaultCutoffDay(bookingDeadlines.defaultCutoffDay);
+    setCutoffBoundary(bookingDeadlines.cutoffBoundary);
+    setExemptLeaveTypes(bookingDeadlines.exemptLeaveTypes);
+    setMonthlyOverrides(bookingDeadlines.monthlyOverrides);
+  }, [bookingDeadlines]);
 
   useEffect(() => {
     if (!shiftStaffUid && allUsers.length > 0) {
@@ -309,11 +360,22 @@ export function ExecutiveHrDashboard({
   useEffect(() => {
     fetch('/api/health')
       .then((res) => (res.ok ? res.json() : null))
-      .then((data: { channels?: { emailConfigured: boolean; lineConfigured: boolean } } | null) => {
-        if (data?.channels) {
-          setChannelHealth(data.channels);
+      .then(
+        (
+          data: {
+            channels?: {
+              emailConfigured: boolean;
+              lineConfigured: boolean;
+              lineWebhookReady?: boolean;
+              adminNotifyEmailConfigured?: boolean;
+            };
+          } | null
+        ) => {
+          if (data?.channels) {
+            setChannelHealth(data.channels);
+          }
         }
-      })
+      )
       .catch(() => {});
   }, []);
 
@@ -327,7 +389,7 @@ export function ExecutiveHrDashboard({
   const onLeaveToday = useMemo(
     () =>
       allRequests
-        .filter((r) => r.status === 'approved' && resolveRequestDates(r, 90).includes(todayIso))
+        .filter((r) => r.status === 'approved' && resolveActiveRequestDates(r, 90).includes(todayIso))
         .sort(compareRequestsChronologically),
     [allRequests, todayIso]
   );
@@ -337,7 +399,7 @@ export function ExecutiveHrDashboard({
       allRequests.filter(
         (r) =>
           r.status === 'approved' &&
-          resolveRequestDates(r, 90).some((d) => d.startsWith(currentMonthPrefix))
+          resolveActiveRequestDates(r, 90).some((d) => d.startsWith(currentMonthPrefix))
       ).length,
     [allRequests, currentMonthPrefix]
   );
@@ -384,7 +446,7 @@ export function ExecutiveHrDashboard({
         .filter(
           (r) =>
             (r.status === 'approved' || r.status === 'pending') &&
-            resolveRequestDates(r, 90).includes(iso)
+            resolveActiveRequestDates(r, 90).includes(iso)
         )
         .sort(compareRequestsChronologically);
       cells.push({
@@ -403,7 +465,7 @@ export function ExecutiveHrDashboard({
         .filter(
           (r) =>
             (r.status === 'approved' || r.status === 'pending') &&
-            resolveRequestDates(r, 90).includes(selectedCalIso)
+            resolveActiveRequestDates(r, 90).includes(selectedCalIso)
         )
         .sort(compareRequestsChronologically),
     [allRequests, selectedCalIso]
@@ -417,13 +479,13 @@ export function ExecutiveHrDashboard({
         ? staffingRules.maxNurseAnesthetist
         : staffingRules.maxSupportStaff;
 
-    const reqDateSet = new Set(resolveRequestDates(req, 90));
+    const reqDateSet = new Set(resolveActiveRequestDates(req, 90));
     const overlappingApproved = allRequests.filter(
       (other) =>
         other.requestId !== req.requestId &&
         other.departmentGroup === req.departmentGroup &&
         other.status === 'approved' &&
-        resolveRequestDates(other, 90).some((d) => reqDateSet.has(d))
+        resolveActiveRequestDates(other, 90).some((d) => reqDateSet.has(d))
     ).length;
 
     return { count: overlappingApproved, limit };
@@ -477,19 +539,84 @@ export function ExecutiveHrDashboard({
     }
   }
 
-  async function handleDecision(request: LeaveRequest, decision: 'approved' | 'rejected') {
+  function toggleDayDecision(
+    requestId: string,
+    dateIso: string,
+    decision: 'approved' | 'rejected'
+  ) {
+    setDayDecisionsByReqId((prev) => ({
+      ...prev,
+      [requestId]: {
+        ...(prev[requestId] || {}),
+        [dateIso]: decision,
+      },
+    }));
+  }
+
+  function setAllDaysDecision(
+    requestId: string,
+    dates: string[],
+    decision: 'approved' | 'rejected'
+  ) {
+    const map: Record<string, 'approved' | 'rejected'> = {};
+    dates.forEach((d) => {
+      map[d] = decision;
+    });
+    setDayDecisionsByReqId((prev) => ({
+      ...prev,
+      [requestId]: map,
+    }));
+  }
+
+  async function handleDecision(
+    request: LeaveRequest,
+    mode: 'approve_all' | 'reject_all' | 'apply_day_decisions'
+  ) {
     setReviewingId(request.requestId);
     setActionFeedback(null);
     try {
+      const entries = resolveDayEntries(request, 60);
+      let decision: 'approved' | 'rejected' = mode === 'reject_all' ? 'rejected' : 'approved';
+      let dayDecisions: Record<string, 'approved' | 'rejected'> | undefined;
+      let approvedDaysCount = entries.length;
+      let rejectedDaysCount = 0;
+
+      if (mode === 'apply_day_decisions' && entries.length > 0) {
+        const currentSelections = dayDecisionsByReqId[request.requestId] || {};
+        const resolvedMap: Record<string, 'approved' | 'rejected'> = {};
+        approvedDaysCount = 0;
+        rejectedDaysCount = 0;
+        entries.forEach((entry) => {
+          const dStatus = currentSelections[entry.date] || 'approved';
+          resolvedMap[entry.date] = dStatus;
+          if (dStatus === 'approved') approvedDaysCount += 1;
+          else rejectedDaysCount += 1;
+        });
+        dayDecisions = resolvedMap;
+        decision = approvedDaysCount > 0 ? 'approved' : 'rejected';
+      }
+
       const result = await reviewLeaveRequest({
         request,
         reviewer: currentUser,
         decision,
         supervisorNote: noteByRequestId[request.requestId] || '',
+        dayDecisions,
       });
-      setActionFeedback(
-        `${decision === 'approved' ? 'อนุมัติ' : 'ไม่อนุมัติ'}คำขอของ ${request.applicantName} แล้ว — ${result.details}`
-      );
+
+      setDayDecisionsByReqId((prev) => {
+        if (!prev[request.requestId]) return prev;
+        const copy = { ...prev };
+        delete copy[request.requestId];
+        return copy;
+      });
+
+      const outcomeText =
+        mode === 'apply_day_decisions' && approvedDaysCount > 0 && rejectedDaysCount > 0
+          ? `พิจารณาแบบรายวันให้ ${request.applicantName} แล้ว (อนุมัติ ${approvedDaysCount} วัน · ไม่อนุมัติ ${rejectedDaysCount} วัน)`
+          : `${decision === 'approved' ? 'อนุมัติ' : 'ไม่อนุมัติ'}คำขอของ ${request.applicantName} แล้ว`;
+
+      setActionFeedback(`${outcomeText} — ${result.details}`);
     } catch (err) {
       setActionFeedback(
         err instanceof Error ? err.message : 'เกิดข้อผิดพลาดในการพิจารณาคำขอ'
@@ -690,6 +817,105 @@ export function ExecutiveHrDashboard({
     }
   }
 
+  function handleToggleExemptLeaveType(lt: LeaveType) {
+    setExemptLeaveTypes((prev) =>
+      prev.includes(lt) ? prev.filter((item) => item !== lt) : [...prev, lt]
+    );
+  }
+
+  async function handleSaveBookingDeadlinesConfig(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingDeadlines(true);
+    setActionFeedback(null);
+    try {
+      await saveBookingDeadlines({
+        enabled: deadlineEnabled,
+        defaultCutoffDay,
+        cutoffBoundary,
+        exemptLeaveTypes,
+        monthlyOverrides,
+      });
+      setActionFeedback('บันทึกกำหนดวันหมดเขตการจองรายเดือนเรียบร้อยแล้ว');
+    } catch (err) {
+      setActionFeedback(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกกำหนดวันหมดเขตการจองได้'
+      );
+    } finally {
+      setSavingDeadlines(false);
+    }
+  }
+
+  async function handleUpsertMonthlyOverride(e: React.FormEvent) {
+    e.preventDefault();
+    if (!/^[0-9]{4}-[0-9]{2}$/.test(ovMonth)) {
+      setActionFeedback('กรุณาเลือกเดือนเป้าหมายให้ถูกต้อง');
+      return;
+    }
+    if (ovMode === 'custom' && !SCHEMA_LIMITS.DATE_PATTERN.test(ovDate)) {
+      setActionFeedback('กรุณาระบุวันที่ปิดรับสำหรับเดือนนี้');
+      return;
+    }
+    const nextItem: BookingDeadlineOverride = {
+      month: ovMonth,
+      mode: ovMode,
+      deadlineDate: ovMode === 'custom' ? ovDate : '',
+      deadlineTime: ovMode === 'custom' ? ovTime || '23:59' : '23:59',
+      note: ovNote.trim(),
+    };
+    const nextList = [
+      ...monthlyOverrides.filter((item) => item.month !== ovMonth),
+      nextItem,
+    ].sort((a, b) => a.month.localeCompare(b.month));
+
+    setSavingDeadlines(true);
+    setActionFeedback(null);
+    try {
+      await saveBookingDeadlines({
+        enabled: deadlineEnabled,
+        defaultCutoffDay,
+        cutoffBoundary,
+        exemptLeaveTypes,
+        monthlyOverrides: nextList,
+      });
+      setMonthlyOverrides(nextList);
+      setOvNote('');
+      setActionFeedback(
+        `บันทึกกำหนดการปิดรับเฉพาะเดือน ${formatThaiMonthYear(ovMonth, true)} เรียบร้อยแล้ว`
+      );
+    } catch (err) {
+      setActionFeedback(
+        err instanceof Error ? err.message : 'ไม่สามารถบันทึกกำหนดการเฉพาะเดือนได้'
+      );
+    } finally {
+      setSavingDeadlines(false);
+    }
+  }
+
+  async function handleDeleteMonthlyOverride(targetMonth: string) {
+    const nextList = monthlyOverrides.filter((item) => item.month !== targetMonth);
+    setSavingDeadlines(true);
+    setActionFeedback(null);
+    try {
+      await saveBookingDeadlines({
+        enabled: deadlineEnabled,
+        defaultCutoffDay,
+        cutoffBoundary,
+        exemptLeaveTypes,
+        monthlyOverrides: nextList,
+      });
+      setMonthlyOverrides(nextList);
+      setActionFeedback(
+        `ลบกำหนดการพิเศษของเดือน ${formatThaiMonthYear(targetMonth, true)} แล้ว (กลับไปใช้เกณฑ์ปกติ)`
+      );
+    } catch (err) {
+      setActionFeedback(
+        err instanceof Error ? err.message : 'ไม่สามารถลบกำหนดการเฉพาะเดือนได้'
+      );
+    } finally {
+      setSavingDeadlines(false);
+    }
+  }
+
   const canManageRolesAndQuotas = currentUser.role === 'hr' || currentUser.role === 'admin';
 
   const pendingSwapsCount = useMemo(
@@ -705,7 +931,7 @@ export function ExecutiveHrDashboard({
   const duePreLeaveRequests = useMemo(
     () =>
       allRequests.filter(
-        (r) => r.status === 'approved' && resolveRequestDates(r, 90).includes(reminderTargetDate)
+        (r) => r.status === 'approved' && resolveActiveRequestDates(r, 90).includes(reminderTargetDate)
       ),
     [allRequests, reminderTargetDate]
   );
@@ -904,7 +1130,7 @@ export function ExecutiveHrDashboard({
     { id: 'matrix', label: 'รายงานเมทริกซ์ PDF/Excel' },
     { id: 'calendar', label: 'ปฏิทินการลาทีม' },
     { id: 'channels', label: 'แจ้งเตือน & ประกาศ' },
-    { id: 'policies', label: 'เกณฑ์กำลังคน & วันหยุด' },
+    { id: 'policies', label: 'กำหนดปิดรับ & เกณฑ์กำลังคน' },
     ...(canManageRolesAndQuotas
       ? [
           {
@@ -1069,8 +1295,26 @@ export function ExecutiveHrDashboard({
                       const uniqueTypes = getRequestUniqueLeaveTypes(req);
                       const mixedTypes = hasMixedLeaveTypes(req);
                       const mixedReasons = hasMixedDayReasons(req);
-                      const dayEntries =
-                        mixedTypes || mixedReasons ? resolveDayEntries(req, 60) : [];
+                      const requestDayEntries = resolveDayEntries(req, 60);
+                      const savedDaySelections = dayDecisionsByReqId[req.requestId] || {};
+                      const dayDecisionCount = requestDayEntries.reduce(
+                        (acc, entry) => {
+                          const st = savedDaySelections[entry.date] || 'approved';
+                          if (st === 'approved') acc.approved += 1;
+                          else acc.rejected += 1;
+                          return acc;
+                        },
+                        { approved: 0, rejected: 0 }
+                      );
+                      const hasMixedDecisions =
+                        requestDayEntries.length > 1 &&
+                        dayDecisionCount.approved > 0 &&
+                        dayDecisionCount.rejected > 0;
+                      const isAllRejected =
+                        requestDayEntries.length > 0 &&
+                        dayDecisionCount.approved === 0 &&
+                        dayDecisionCount.rejected === requestDayEntries.length;
+
                       return (
                         <motion.div
                           layout
@@ -1081,14 +1325,21 @@ export function ExecutiveHrDashboard({
                           transition={{ duration: 0.2, ease: EASE_OUT }}
                           className="py-5 first:pt-0 last:pb-0 space-y-3"
                         >
-                          <div className="flex flex-wrap items-baseline justify-between gap-2">
-                            <div>
-                              <h3 className="text-base font-bold text-slate-900">
-                                {req.applicantName}
-                              </h3>
-                              <p className="text-xs text-slate-500">
-                                {req.applicantPosition} · {DEPARTMENT_GROUP_LABELS[req.departmentGroup]}
-                              </p>
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <StaffAvatar
+                                photoUrl={userPhotoByUid.get(req.applicantUid)}
+                                name={req.applicantName}
+                                size="md"
+                              />
+                              <div className="min-w-0">
+                                <h3 className="text-base font-bold text-slate-900 truncate">
+                                  {req.applicantName}
+                                </h3>
+                                <p className="text-xs text-slate-500 truncate">
+                                  {req.applicantPosition} · {DEPARTMENT_GROUP_LABELS[req.departmentGroup]}
+                                </p>
+                              </div>
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5">
                               {uniqueTypes.map((lt) => (
@@ -1110,7 +1361,7 @@ export function ExecutiveHrDashboard({
                             </div>
                           </div>
 
-                          <div className="text-xs text-slate-600 space-y-1.5">
+                          <div className="text-xs text-slate-600 space-y-2">
                             <p className="font-mono-nums flex flex-wrap items-center gap-1.5">
                               <span>
                                 วันที่ขอ: <strong className="text-slate-900">{formatRequestDateSummary(req, 6)}</strong>
@@ -1126,32 +1377,121 @@ export function ExecutiveHrDashboard({
                                 </span>
                               )}
                             </p>
-                            {dayEntries.length > 0 ? (
-                              <div className="bg-slate-50 border border-slate-200/80 rounded-xl p-2.5 space-y-1">
-                                <p className="text-[11px] font-semibold text-slate-700">
-                                  รายละเอียดแยกตามวัน ({dayEntries.length} วัน):
-                                </p>
-                                {dayEntries.map((entry) => (
-                                  <div
-                                    key={entry.date}
-                                    className="flex flex-wrap items-center gap-1.5 text-[11px]"
-                                  >
-                                    <span className="font-mono-nums font-semibold text-slate-800">
-                                      {formatThaiShortDate(entry.date)}
-                                    </span>
-                                    <span
-                                      className={`inline-flex items-center px-1.5 py-0.2 rounded border text-[10px] font-bold ${LEAVE_TYPE_SHORT_CODES[entry.leaveType].badgeClass}`}
-                                    >
-                                      {LEAVE_TYPE_SHORT_CODES[entry.leaveType].code} ·{' '}
-                                      {LEAVE_TYPE_SHORT_CODES[entry.leaveType].shortLabel}
-                                    </span>
-                                    <span className="text-slate-600">— {entry.reason}</span>
-                                  </div>
-                                ))}
-                              </div>
-                            ) : (
+
+                            {(!mixedTypes && !mixedReasons) && (
                               <p>เหตุผล: {req.reason}</p>
                             )}
+
+                            {/* Interactive Per-Day Approval Selector */}
+                            {requestDayEntries.length > 0 && (
+                              <div className="bg-slate-50 border border-slate-200/80 rounded-2xl p-3 space-y-2">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="text-[11px] font-bold text-slate-800">
+                                    พิจารณาอนุมัติรายวัน ({requestDayEntries.length} วัน):
+                                  </p>
+                                  {requestDayEntries.length > 1 && (
+                                    <div className="flex items-center gap-2 text-[11px]">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAllDaysDecision(
+                                            req.requestId,
+                                            requestDayEntries.map((d) => d.date),
+                                            'approved'
+                                          )
+                                        }
+                                        className="font-semibold text-emerald-700 hover:underline cursor-pointer"
+                                      >
+                                        เลือกอนุมัติทุกวัน
+                                      </button>
+                                      <span className="text-slate-300">|</span>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setAllDaysDecision(
+                                            req.requestId,
+                                            requestDayEntries.map((d) => d.date),
+                                            'rejected'
+                                          )
+                                        }
+                                        className="font-semibold text-red-700 hover:underline cursor-pointer"
+                                      >
+                                        เลือกไม่อนุมัติทุกวัน
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                                  {requestDayEntries.map((entry) => {
+                                    const currentChoice = savedDaySelections[entry.date] || 'approved';
+                                    const isDayRejected = currentChoice === 'rejected';
+                                    return (
+                                      <div
+                                        key={entry.date}
+                                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-xl border px-2.5 py-2 transition-colors ${
+                                          isDayRejected
+                                            ? 'bg-red-50/60 border-red-200'
+                                            : 'bg-white border-slate-200'
+                                        }`}
+                                      >
+                                        <div className="flex flex-wrap items-center gap-1.5 min-w-0 text-[11px]">
+                                          <span
+                                            className={`font-mono-nums font-bold ${
+                                              isDayRejected
+                                                ? 'text-red-800 line-through'
+                                                : 'text-slate-900'
+                                            }`}
+                                          >
+                                            {formatThaiShortDate(entry.date)}
+                                          </span>
+                                          <span
+                                            className={`inline-flex items-center px-1.5 py-0.2 rounded border text-[10px] font-bold ${LEAVE_TYPE_SHORT_CODES[entry.leaveType].badgeClass}`}
+                                          >
+                                            {LEAVE_TYPE_SHORT_CODES[entry.leaveType].code} ·{' '}
+                                            {LEAVE_TYPE_SHORT_CODES[entry.leaveType].shortLabel}
+                                          </span>
+                                          {entry.reason && (
+                                            <span className="text-slate-600 truncate max-w-[230px]">
+                                              — {entry.reason}
+                                            </span>
+                                          )}
+                                        </div>
+
+                                        <div className="inline-flex items-center gap-1 shrink-0">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              toggleDayDecision(req.requestId, entry.date, 'approved')
+                                            }
+                                            className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                                              !isDayRejected
+                                                ? 'bg-emerald-700 text-white shadow-xs'
+                                                : 'bg-white border border-slate-200 text-slate-600 hover:bg-emerald-50 hover:text-emerald-800'
+                                            }`}
+                                          >
+                                            อนุมัติ
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              toggleDayDecision(req.requestId, entry.date, 'rejected')
+                                            }
+                                            className={`min-h-[30px] px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                                              isDayRejected
+                                                ? 'bg-red-700 text-white shadow-xs'
+                                                : 'bg-white border border-slate-200 text-slate-600 hover:bg-red-50 hover:text-red-700'
+                                            }`}
+                                          >
+                                            ไม่อนุมัติ
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            )}
+
                             {req.substituteName && (
                               <p>
                                 ผู้ปฏิบัติงานแทน: <strong className="text-slate-800">{req.substituteName}</strong>{' '}
@@ -1215,28 +1555,52 @@ export function ExecutiveHrDashboard({
                               className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-violet-900/20 focus:border-violet-900"
                             />
 
-                            <div className="flex flex-wrap items-center gap-3">
+                            <div className="flex flex-wrap items-center gap-2.5">
+                              {(hasMixedDecisions || isAllRejected) && (
+                                <motion.button
+                                  whileTap={{ scale: 0.98 }}
+                                  type="button"
+                                  disabled={reviewingId === req.requestId}
+                                  onClick={() => handleDecision(req, 'apply_day_decisions')}
+                                  className="flex-1 min-h-[44px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                >
+                                  <CheckCircle2 className="w-4 h-4" />
+                                  {reviewingId === req.requestId
+                                    ? 'กำลังบันทึก...'
+                                    : hasMixedDecisions
+                                    ? `บันทึกผลตามวันที่เลือก (อนุมัติ ${dayDecisionCount.approved} · ไม่อนุมัติ ${dayDecisionCount.rejected})`
+                                    : `บันทึกไม่อนุมัติทุกวัน (${dayDecisionCount.rejected} วัน)`}
+                                </motion.button>
+                              )}
+
                               <motion.button
                                 whileTap={{ scale: 0.98 }}
                                 type="button"
                                 disabled={reviewingId === req.requestId}
-                                onClick={() => handleDecision(req, 'approved')}
-                                className="flex-1 min-h-[44px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                onClick={() => handleDecision(req, 'approve_all')}
+                                className={`${
+                                  hasMixedDecisions || isAllRejected
+                                    ? 'min-h-[44px] px-3.5 py-2 bg-emerald-700 text-white hover:bg-emerald-800'
+                                    : 'flex-1 min-h-[44px] px-4 py-2 bg-violet-900 text-white hover:bg-violet-800'
+                                } text-xs font-semibold rounded-xl disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap`}
                               >
                                 <CheckCircle2 className="w-4 h-4" />
                                 {reviewingId === req.requestId
                                   ? 'กำลังดำเนินการ...'
+                                  : requestDayEntries.length > 1
+                                  ? `อนุมัติทั้งหมด (${requestDayEntries.length} วัน)`
                                   : 'อนุมัติและส่งแจ้งเตือน'}
                               </motion.button>
+
                               <motion.button
                                 whileTap={{ scale: 0.98 }}
                                 type="button"
                                 disabled={reviewingId === req.requestId}
-                                onClick={() => handleDecision(req, 'rejected')}
+                                onClick={() => handleDecision(req, 'reject_all')}
                                 className="min-h-[44px] px-4 py-2 bg-white border border-red-200 text-red-700 text-xs font-semibold rounded-xl hover:bg-red-50 disabled:opacity-60 transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
                               >
                                 <XCircle className="w-4 h-4" />
-                                ไม่อนุมัติ
+                                {requestDayEntries.length > 1 ? 'ไม่อนุมัติทั้งหมด' : 'ไม่อนุมัติ'}
                               </motion.button>
                             </div>
                           </div>
@@ -1316,6 +1680,15 @@ export function ExecutiveHrDashboard({
                       </pre>
                     </div>
                   )}
+
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('policies')}
+                    className="w-full min-h-[40px] px-4 py-2 bg-violet-50 border border-violet-200 text-violet-950 text-xs font-semibold rounded-xl hover:bg-violet-100 transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
+                  >
+                    <Clock className="w-3.5 h-3.5 text-violet-800" />
+                    กำหนดวันหมดเขตขอหยุด/ขอลาประจำเดือน →
+                  </button>
                 </div>
               </div>
 
@@ -1327,37 +1700,56 @@ export function ExecutiveHrDashboard({
                   {allRequests
                     .filter((r) => r.status !== 'pending')
                     .slice(0, 6)
-                    .map((req) => (
-                      <div key={req.requestId} className="py-3 first:pt-0 last:pb-0 space-y-1">
-                        <div className="flex items-center justify-between gap-2 text-xs">
-                          <span className="font-semibold text-slate-900">{req.applicantName}</span>
-                          <span
-                            className={
-                              req.status === 'approved'
-                                ? 'text-emerald-700 font-semibold'
-                                : req.status === 'rejected'
-                                ? 'text-red-700 font-semibold'
-                                : 'text-slate-500'
-                            }
-                          >
-                            {LEAVE_STATUS_LABELS[req.status]}
-                          </span>
+                    .map((req) => {
+                      const decisionSummary = getRequestDayDecisionSummary(req);
+                      return (
+                        <div key={req.requestId} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <StaffAvatar
+                                photoUrl={userPhotoByUid.get(req.applicantUid)}
+                                name={req.applicantName}
+                                size="xs"
+                              />
+                              <span className="font-semibold text-slate-900 truncate">
+                                {req.applicantName}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {decisionSummary.isPartial && (
+                                <span className="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-900 text-[10px] font-semibold font-mono-nums">
+                                  อนุมัติ {decisionSummary.approvedCount}/{decisionSummary.totalCount} วัน
+                                </span>
+                              )}
+                              <span
+                                className={
+                                  req.status === 'approved'
+                                    ? 'text-emerald-700 font-semibold'
+                                    : req.status === 'rejected'
+                                    ? 'text-red-700 font-semibold'
+                                    : 'text-slate-500'
+                                }
+                              >
+                                {LEAVE_STATUS_LABELS[req.status]}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
+                            <span className="font-mono-nums">
+                              {formatRequestLeaveTypeSummary(req)} · {formatRequestDateSummary(req, 3)} ({req.totalDays} วัน)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPrintingRequest(req)}
+                              className="inline-flex items-center gap-1 text-violet-900 hover:underline cursor-pointer shrink-0"
+                            >
+                              <Printer className="w-3 h-3" />
+                              พิมพ์ใบลา
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex items-center justify-between gap-2 text-xs text-slate-500">
-                          <span className="font-mono-nums">
-                            {formatRequestLeaveTypeSummary(req)} · {formatRequestDateSummary(req, 3)} ({req.totalDays} วัน)
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setPrintingRequest(req)}
-                            className="inline-flex items-center gap-1 text-violet-900 hover:underline cursor-pointer shrink-0"
-                          >
-                            <Printer className="w-3 h-3" />
-                            พิมพ์ใบลา
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   {allRequests.filter((r) => r.status !== 'pending').length === 0 && (
                     <p className="text-xs text-slate-500">ยังไม่มีประวัติรายการที่พิจารณาแล้ว</p>
                   )}
@@ -1461,17 +1853,23 @@ export function ExecutiveHrDashboard({
                         className="bg-white border border-violet-200/70 rounded-xl p-3.5 space-y-2.5"
                       >
                         <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                          <div className="space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-bold text-sm text-slate-900">
-                                {app.displayName}
-                              </span>
-                              {app.username && (
-                                <span className="font-mono text-xs text-violet-900 font-semibold">
-                                  @{app.username}
+                          <div className="flex items-start gap-2.5 min-w-0">
+                            <StaffAvatar
+                              photoUrl={matchedUser?.photoUrl}
+                              name={app.displayName}
+                              size="sm"
+                            />
+                            <div className="space-y-0.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-bold text-sm text-slate-900">
+                                  {app.displayName}
                                 </span>
-                              )}
-                            </div>
+                                {app.username && (
+                                  <span className="font-mono text-xs text-violet-900 font-semibold">
+                                    @{app.username}
+                                  </span>
+                                )}
+                              </div>
                             <p className="text-xs text-slate-600">
                               {app.position} · {DEPARTMENT_GROUP_LABELS[app.departmentGroup]} ·{' '}
                               {EMPLOYMENT_TYPE_LABELS[app.employmentType]} · อายุราชการ{' '}
@@ -1485,6 +1883,7 @@ export function ExecutiveHrDashboard({
                                 หมายเหตุผู้สมัคร: {app.note}
                               </p>
                             )}
+                            </div>
                           </div>
                           <span
                             className={`inline-block px-2.5 py-1 rounded-lg text-[11px] font-bold border shrink-0 ${
@@ -1602,10 +2001,19 @@ export function ExecutiveHrDashboard({
                     return (
                       <tr key={staff.uid} className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-3.5 pr-4">
-                          <p className="font-semibold text-slate-900">{staff.displayName}</p>
-                          <p className="text-xs text-slate-500">
-                            {staff.position} · {ROLE_LABELS[staff.role]}
-                          </p>
+                          <div className="flex items-center gap-2.5">
+                            <StaffAvatar
+                              photoUrl={staff.photoUrl}
+                              name={staff.displayName}
+                              size="sm"
+                            />
+                            <div className="min-w-0">
+                              <p className="font-semibold text-slate-900 truncate">{staff.displayName}</p>
+                              <p className="text-xs text-slate-500">
+                                {staff.position} · {ROLE_LABELS[staff.role]}
+                              </p>
+                            </div>
+                          </div>
                         </td>
                         <td className="py-3.5 px-3">
                           <p className="text-xs text-slate-800">
@@ -2208,7 +2616,7 @@ export function ExecutiveHrDashboard({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                   <div className="border border-slate-200 rounded-xl p-4">
-                    <p className="font-semibold text-slate-900 mb-1">Email SMTP</p>
+                    <p className="font-semibold text-slate-900 mb-1">Email SMTP / Gmail</p>
                     <p
                       className={
                         channelHealth?.emailConfigured
@@ -2217,8 +2625,8 @@ export function ExecutiveHrDashboard({
                       }
                     >
                       {channelHealth?.emailConfigured
-                        ? 'เชื่อมต่อ SMTP พร้อมส่งจริงแล้ว'
-                        : 'รอเพิ่ม SMTP_HOST / USER / PASS ใน Secrets'}
+                        ? 'เชื่อมต่อ Email พร้อมส่งแจ้งเตือนจริงแล้ว'
+                        : 'รอตั้งค่า Email SMTP ในตัวแปรสภาพแวดล้อมของเซิร์ฟเวอร์'}
                     </p>
                   </div>
                   <div className="border border-slate-200 rounded-xl p-4">
@@ -2232,7 +2640,35 @@ export function ExecutiveHrDashboard({
                     >
                       {channelHealth?.lineConfigured
                         ? 'เชื่อมต่อ LINE Token พร้อมส่งจริงแล้ว'
-                        : 'รอเพิ่ม LINE_CHANNEL_ACCESS_TOKEN หรือ LINE_NOTIFY_TOKEN ใน Secrets'}
+                        : 'รอตั้งค่า LINE Channel Token ในตัวแปรสภาพแวดล้อม'}
+                    </p>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl p-4">
+                    <p className="font-semibold text-slate-900 mb-1">LINE Webhook (ขอรหัส ID อัตโนมัติ)</p>
+                    <p
+                      className={
+                        channelHealth?.lineWebhookReady
+                          ? 'text-emerald-700 font-medium'
+                          : 'text-amber-700'
+                      }
+                    >
+                      {channelHealth?.lineWebhookReady
+                        ? 'เปิดรับ Webhook พิมพ์คำว่า "id" หรือ "รหัส" ใน LINE แล้ว'
+                        : 'รอเปิดใช้งาน LINE Channel Secret สำหรับ Webhook'}
+                    </p>
+                  </div>
+                  <div className="border border-slate-200 rounded-xl p-4">
+                    <p className="font-semibold text-slate-900 mb-1">อีเมลแจ้งเตือนผู้บริหาร / หัวหน้าเวร</p>
+                    <p
+                      className={
+                        channelHealth?.adminNotifyEmailConfigured
+                          ? 'text-emerald-700 font-medium'
+                          : 'text-amber-700'
+                      }
+                    >
+                      {channelHealth?.adminNotifyEmailConfigured
+                        ? 'พร้อมส่งอีเมลเตือนทันทีเมื่อมีเจ้าหน้าที่ส่งคำขอลาใหม่'
+                        : 'ยังไม่ได้ตั้งค่าอีเมลหัวหน้าเวรสำหรับรับคำขอใหม่'}
                     </p>
                   </div>
                 </div>
@@ -2541,106 +2977,336 @@ export function ExecutiveHrDashboard({
             transition={{ duration: 0.2, ease: EASE_OUT }}
             className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start"
           >
-            {/* OR Staffing Guardrail Thresholds */}
-            <section className="lg:col-span-5 surface-soft rounded-3xl p-6 sm:p-8 space-y-5">
-              <div className="flex items-center gap-2 text-violet-900">
-                <Shield className="w-5 h-5" />
-                <div>
-                  <h2 className="text-lg font-bold text-slate-900">
-                    เกณฑ์ความพร้อมอัตรากำลังห้องผ่าตัด (OR Guardrail)
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    กำหนดจำนวนบุคลากรสูงสุดที่อนุญาตให้ลาพร้อมกันในแต่ละวันต่อสายงาน
-                  </p>
+            {/* Supervisor Monthly Deadlines & OR Staffing Guardrail Thresholds */}
+            <section className="lg:col-span-5 space-y-6">
+              <div className="surface-soft rounded-3xl p-6 sm:p-8 space-y-5 border border-violet-200/80">
+                <div className="flex items-start gap-2.5">
+                  <Clock className="w-5 h-5 text-violet-900 shrink-0 mt-0.5" />
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      กำหนดวันหมดเวลาการขอหยุด / ขอลาแต่ละเดือน
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-1">
+                      หัวหน้างานกำหนดวันหมดเขตจองของแต่ละเดือนได้ทันที (ค่าเริ่มต้นก่อนวันที่ 10 สำหรับขอหยุดเดือนถัดไป)
+                    </p>
+                  </div>
+                </div>
+
+                <form onSubmit={handleSaveBookingDeadlinesConfig} className="space-y-4">
+                  <label className="inline-flex items-center gap-2.5 text-sm font-medium text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deadlineEnabled}
+                      onChange={(e) => setDeadlineEnabled(e.target.checked)}
+                      className="w-4 h-4 accent-violet-900"
+                    />
+                    เปิดใช้งานการล็อกวันหมดเขตขอหยุด/ขอลาล่วงหน้ารายเดือน
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        วันที่หมดเขตปกติ (1–28)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={28}
+                        value={defaultCutoffDay}
+                        onChange={(e) => setDefaultCutoffDay(Number(e.target.value))}
+                        className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 mb-1">
+                        เงื่อนไขเวลาหมดเขต
+                      </label>
+                      <select
+                        value={cutoffBoundary}
+                        onChange={(e) =>
+                          setCutoffBoundary(e.target.value as BookingDeadlineCutoffBoundary)
+                        }
+                        className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-xs bg-white"
+                      >
+                        <option value="before_day">
+                          ก่อนวันที่ {defaultCutoffDay} (ยื่นได้ถึงสิ้นวันที่ {Math.max(1, defaultCutoffDay - 1)})
+                        </option>
+                        <option value="end_of_day">
+                          ถึงสิ้นวันที่ {defaultCutoffDay} เวลา 23:59 น.
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <p className="text-xs font-medium text-slate-700 mb-2">
+                      ประเภทที่ยกเว้นวันหมดเขต (ยื่นฉุกเฉินได้ตลอดเวลา):
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {(Object.keys(LEAVE_TYPE_SHORT_CODES) as LeaveType[]).map((lt) => {
+                        const checked = exemptLeaveTypes.includes(lt);
+                        const meta = LEAVE_TYPE_SHORT_CODES[lt];
+                        return (
+                          <button
+                            key={lt}
+                            type="button"
+                            onClick={() => handleToggleExemptLeaveType(lt)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-violet-900 text-white border-violet-900 font-semibold'
+                                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className="font-bold">{meta.code}</span>
+                            <span>{meta.shortLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="bg-violet-50/70 border border-violet-200/80 rounded-xl p-3 space-y-1 text-xs">
+                    <p className="font-semibold text-violet-950">สถานะการจองตามเกณฑ์ปัจจุบัน:</p>
+                    {[0, 1, 2].map((offset) => {
+                      const d = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset, 1);
+                      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+                      const st = getMonthDeadlineStatus(ym, {
+                        enabled: deadlineEnabled,
+                        defaultCutoffDay,
+                        cutoffBoundary,
+                        exemptLeaveTypes,
+                        monthlyOverrides,
+                      }, nowDate);
+                      return (
+                        <div key={ym} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-semibold text-slate-800">{formatThaiMonthYear(ym, true)}</span>
+                          <span className={st.allowed ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
+                            {st.allowed ? `เปิดรับ (${st.cutoffDescription})` : st.reasonIfBlocked}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <motion.button
+                    whileTap={{ scale: 0.98 }}
+                    type="submit"
+                    disabled={savingDeadlines}
+                    className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingDeadlines ? 'กำลังบันทึก...' : 'บันทึกกติกาวันหมดเขตหลัก'}
+                  </motion.button>
+                </form>
+
+                {/* Per-month custom override form & list */}
+                <div className="pt-4 border-t border-slate-200 space-y-3">
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900">
+                      กำหนดวันหมดเวลาเฉพาะเดือน (กรณีเลื่อนกำหนด / เปิด-ปิดพิเศษ)
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      เลือกเดือนเป้าหมายเพื่อกำหนดวัน-เวลาปิดรับเอง เปิดรับตลอด หรือปิดรับทันที
+                    </p>
+                  </div>
+
+                  <form onSubmit={handleUpsertMonthlyOverride} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">เดือนเป้าหมาย</label>
+                      <input
+                        type="month"
+                        required
+                        value={ovMonth}
+                        onChange={(e) => setOvMonth(e.target.value)}
+                        className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs font-mono-nums bg-white"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-medium text-slate-700 mb-1">รูปแบบ</label>
+                      <select
+                        value={ovMode}
+                        onChange={(e) => setOvMode(e.target.value as BookingDeadlineOverrideMode)}
+                        className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs bg-white"
+                      >
+                        <option value="custom">กำหนดวัน-เวลาปิดรับเอง</option>
+                        <option value="open">เปิดรับตลอด (กรณีพิเศษ)</option>
+                        <option value="closed">ปิดรับคำขอเดือนนี้ทันที</option>
+                      </select>
+                    </div>
+                    <div className="sm:col-span-4">
+                      <button
+                        type="submit"
+                        disabled={savingDeadlines}
+                        className="w-full min-h-[40px] px-3 py-1.5 bg-slate-900 text-white text-xs font-semibold rounded-xl hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                      >
+                        เพิ่ม / อัปเดตเดือนนี้
+                      </button>
+                    </div>
+
+                    {ovMode === 'custom' && (
+                      <>
+                        <div className="sm:col-span-5">
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">ปิดรับวันที่</label>
+                          <input
+                            type="date"
+                            required
+                            value={ovDate}
+                            onChange={(e) => setOvDate(e.target.value)}
+                            className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs font-mono-nums bg-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">เวลา (น.)</label>
+                          <input
+                            type="time"
+                            required
+                            value={ovTime}
+                            onChange={(e) => setOvTime(e.target.value)}
+                            className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs font-mono-nums bg-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-4">
+                          <label className="block text-[11px] font-medium text-slate-700 mb-1">หมายเหตุ</label>
+                          <input
+                            type="text"
+                            maxLength={120}
+                            value={ovNote}
+                            onChange={(e) => setOvNote(e.target.value)}
+                            placeholder="เช่น ขยายเวลา"
+                            className="w-full min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-xs bg-white"
+                          />
+                        </div>
+                      </>
+                    )}
+                    {ovMode !== 'custom' && (
+                      <div className="sm:col-span-12">
+                        <input
+                          type="text"
+                          maxLength={120}
+                          value={ovNote}
+                          onChange={(e) => setOvNote(e.target.value)}
+                          placeholder="หมายเหตุสำหรับบุคลากร (ไม่บังคับ)"
+                          className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-xs bg-white"
+                        />
+                      </div>
+                    )}
+                  </form>
+
+                  {monthlyOverrides.length > 0 && (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl px-3 bg-white">
+                      {monthlyOverrides.map((ov) => (
+                        <div key={ov.month} className="py-2 flex items-center justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <span className="font-bold text-violet-950 mr-2">
+                              {formatThaiMonthYear(ov.month, true)}
+                            </span>
+                            <span className="text-slate-700">
+                              {ov.mode === 'open'
+                                ? 'เปิดรับเป็นกรณีพิเศษ'
+                                : ov.mode === 'closed'
+                                ? 'ปิดรับทันที'
+                                : `ปิดรับ ${ov.deadlineDate} เวลา ${ov.deadlineTime} น.`}
+                              {ov.note ? ` · ${ov.note}` : ''}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOvMonth(ov.month);
+                                setOvMode(ov.mode);
+                                if (ov.deadlineDate) setOvDate(ov.deadlineDate);
+                                setOvTime(ov.deadlineTime || '23:59');
+                                setOvNote(ov.note || '');
+                              }}
+                              className="p-1.5 text-violet-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                              aria-label="แก้ไขกำหนดการเดือน"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingDeadlines}
+                              onClick={() => handleDeleteMonthlyOverride(ov.month)}
+                              className="p-1.5 text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
+                              aria-label="ลบกำหนดการเดือน"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              <form onSubmit={handleSaveStaffingRules} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    วิสัญญีแพทย์ (ลาพร้อมกันได้สูงสุด / วัน)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={ruleAnes}
-                    onChange={(e) => setRuleAnes(Number(e.target.value))}
-                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
-                  />
+              <div className="surface-soft rounded-3xl p-6 sm:p-8 space-y-5">
+                <div className="flex items-center gap-2 text-violet-900">
+                  <Shield className="w-5 h-5" />
+                  <div>
+                    <h2 className="text-lg font-bold text-slate-900">
+                      เกณฑ์ความพร้อมอัตรากำลังห้องผ่าตัด (OR Guardrail)
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      กำหนดจำนวนบุคลากรสูงสุดที่อนุญาตให้ลาพร้อมกันในแต่ละวันต่อสายงาน
+                    </p>
+                  </div>
                 </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    พยาบาลวิสัญญี (ลาพร้อมกันได้สูงสุด / วัน)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={40}
-                    value={ruleNurse}
-                    onChange={(e) => setRuleNurse(Number(e.target.value))}
-                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
-                  />
-                </div>
+                <form onSubmit={handleSaveStaffingRules} className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      วิสัญญีแพทย์ (ลาพร้อมกันได้สูงสุด / วัน)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={ruleAnes}
+                      onChange={(e) => setRuleAnes(Number(e.target.value))}
+                      className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                  </div>
 
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    เจ้าหน้าที่สนับสนุนบริการ (ลาพร้อมกันได้สูงสุด / วัน)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={ruleSupport}
-                    onChange={(e) => setRuleSupport(Number(e.target.value))}
-                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
-                  />
-                </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      พยาบาลวิสัญญี (ลาพร้อมกันได้สูงสุด / วัน)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={40}
+                      value={ruleNurse}
+                      onChange={(e) => setRuleNurse(Number(e.target.value))}
+                      className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                  </div>
 
-                <motion.button
-                  whileTap={{ scale: 0.98 }}
-                  type="submit"
-                  disabled={savingRules}
-                  className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
-                >
-                  <Save className="w-4 h-4" />
-                  {savingRules ? 'กำลังบันทึก...' : 'บันทึกเกณฑ์อัตรากำลัง'}
-                </motion.button>
-              </form>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      เจ้าหน้าที่สนับสนุนบริการ (ลาพร้อมกันได้สูงสุด / วัน)
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={ruleSupport}
+                      onChange={(e) => setRuleSupport(Number(e.target.value))}
+                      className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                  </div>
 
-              {/* Current Monthly Booking Deadline Summary */}
-              <div className="pt-4 border-t border-slate-100 space-y-2 text-xs">
-                <div className="flex items-center gap-2 text-violet-900 font-bold">
-                  <Clock className="w-4 h-4" />
-                  <span>กำหนดปิดรับคำขอลา/ขอหยุดรายเดือน (ปัจจุบัน)</span>
-                </div>
-                <p className="text-slate-600">
-                  {bookingDeadlines.enabled
-                    ? `เปิดบังคับใช้ · ปกติปิดรับ${
-                        bookingDeadlines.cutoffBoundary === 'before_day' ? 'ก่อนวันที่' : 'ถึงสิ้นวันที่'
-                      } ${bookingDeadlines.defaultCutoffDay} ของเดือนก่อนหน้าสำหรับขอหยุดเดือนถัดไป`
-                    : 'ปิดการล็อกวันหมดเขต (ยื่นได้ตลอดเวลา)'}
-                </p>
-                <div className="flex flex-wrap gap-2">
-                  {[0, 1, 2].map((offset) => {
-                    const d = new Date(nowDate.getFullYear(), nowDate.getMonth() + offset, 1);
-                    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-                    const st = getMonthDeadlineStatus(ym, bookingDeadlines, nowDate);
-                    return (
-                      <span
-                        key={ym}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-medium ${
-                          st.allowed
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                            : 'bg-slate-100 border-slate-200 text-slate-600'
-                        }`}
-                      >
-                        {formatThaiMonthYear(ym)}: {st.allowed ? 'เปิดรับ' : 'ปิดแล้ว'}
-                      </span>
-                    );
-                  })}
-                </div>
+                  <motion.button
+                    whileTap={{ scale: 0.98 }}
+                    type="submit"
+                    disabled={savingRules}
+                    className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Save className="w-4 h-4" />
+                    {savingRules ? 'กำลังบันทึก...' : 'บันทึกเกณฑ์อัตรากำลัง'}
+                  </motion.button>
+                </form>
               </div>
             </section>
 

@@ -19,6 +19,8 @@ export type NotificationStatus = 'pending' | 'sent' | 'partial' | 'skipped' | 'f
 export type AnnouncementCategory = 'circular' | 'ita' | 'sop' | 'schedule' | 'news';
 export type ActivityCategory = 'conference' | 'workshop' | 'outreach' | 'wellness';
 
+export type DayApprovalStatus = 'pending' | 'approved' | 'rejected';
+
 export type DayPortion = 'full' | 'morning' | 'afternoon';
 export type ShiftType = 'morning' | 'afternoon' | 'night' | 'oncall';
 export type SwapTargetStatus = 'pending' | 'accepted' | 'declined';
@@ -72,6 +74,7 @@ export function getAnnualCarryOverCap(serviceTenureYears?: number): number {
 export interface UserProfile {
   uid: string;
   username?: string;
+  photoUrl?: string;
   displayName: string;
   position: string;
   departmentGroup: DepartmentGroup;
@@ -116,6 +119,7 @@ export interface StaffColleagueOption {
   displayName: string;
   position: string;
   departmentGroup: DepartmentGroup;
+  photoUrl?: string;
 }
 
 export interface StaffingGuardrailConfig {
@@ -168,11 +172,13 @@ export interface LeaveDayDetail {
   date: string; // YYYY-MM-DD
   leaveType: LeaveType;
   reason: string;
+  status?: DayApprovalStatus;
 }
 
 export interface LeaveCoverageDayType {
   date: string; // YYYY-MM-DD
   leaveType: LeaveType;
+  status?: DayApprovalStatus;
 }
 
 export interface LeaveCoverageSlot {
@@ -332,6 +338,7 @@ export interface MemberRegistrationApplication {
   registrationId: string;
   applicantUid: string;
   username: string;
+  photoUrl?: string;
   displayName: string;
   position: string;
   departmentGroup: DepartmentGroup;
@@ -609,14 +616,99 @@ export function resolveDayReason(
   return item.reason;
 }
 
-export function resolveDayEntries(
+export function resolveDayStatus(
   item: {
-    leaveType: LeaveType;
-    reason: string;
+    status?: LeaveStatus;
+    dayDetails?: LeaveDayDetail[];
+    dayLeaveTypes?: LeaveCoverageDayType[];
+  },
+  dateIso: string
+): DayApprovalStatus {
+  if (item.status === 'rejected' || item.status === 'cancelled') {
+    return 'rejected';
+  }
+  if (Array.isArray(item.dayDetails)) {
+    const found = item.dayDetails.find((d) => d.date === dateIso);
+    if (found?.status === 'approved' || found?.status === 'rejected' || found?.status === 'pending') {
+      return found.status;
+    }
+  }
+  if (Array.isArray(item.dayLeaveTypes)) {
+    const found = item.dayLeaveTypes.find((d) => d.date === dateIso);
+    if (found?.status === 'approved' || found?.status === 'rejected' || found?.status === 'pending') {
+      return found.status;
+    }
+  }
+  if (item.status === 'approved') return 'approved';
+  return 'pending';
+}
+
+export function resolveActiveRequestDates(
+  item: {
+    status?: LeaveStatus;
     startDate: string;
     endDate: string;
     selectedDates?: string[];
     dayDetails?: LeaveDayDetail[];
+    dayLeaveTypes?: LeaveCoverageDayType[];
+  },
+  maxDays = 90
+): string[] {
+  if (item.status === 'rejected' || item.status === 'cancelled') {
+    return [];
+  }
+  return resolveRequestDates(item, maxDays).filter((d) => resolveDayStatus(item, d) !== 'rejected');
+}
+
+export interface RequestDayDecisionSummary {
+  totalCount: number;
+  approvedCount: number;
+  rejectedCount: number;
+  approvedDates: string[];
+  rejectedDates: string[];
+  pendingDates: string[];
+  isPartial: boolean;
+}
+
+export function getRequestDayDecisionSummary(item: {
+  status?: LeaveStatus;
+  startDate: string;
+  endDate: string;
+  selectedDates?: string[];
+  dayDetails?: LeaveDayDetail[];
+  dayLeaveTypes?: LeaveCoverageDayType[];
+}): RequestDayDecisionSummary {
+  const dates = resolveRequestDates(item, 90);
+  const approvedDates: string[] = [];
+  const rejectedDates: string[] = [];
+  const pendingDates: string[] = [];
+  for (const d of dates) {
+    const st = resolveDayStatus(item, d);
+    if (st === 'approved') approvedDates.push(d);
+    else if (st === 'rejected') rejectedDates.push(d);
+    else pendingDates.push(d);
+  }
+  return {
+    totalCount: dates.length,
+    approvedCount: approvedDates.length,
+    rejectedCount: rejectedDates.length,
+    approvedDates,
+    rejectedDates,
+    pendingDates,
+    isPartial: item.status === 'approved' && approvedDates.length > 0 && rejectedDates.length > 0,
+  };
+}
+
+export function resolveDayEntries(
+  item: {
+    leaveType: LeaveType;
+    reason: string;
+    status?: LeaveStatus;
+    startDate: string;
+    endDate: string;
+    selectedDates?: string[];
+    dayDetails?: LeaveDayDetail[];
+    dayLeaveTypes?: LeaveCoverageDayType[];
   },
   maxDays = 90
 ): LeaveDayDetail[] {
@@ -625,6 +717,7 @@ export function resolveDayEntries(
     date,
     leaveType: resolveDayLeaveType(item, date),
     reason: resolveDayReason(item, date),
+    status: resolveDayStatus(item, date),
   }));
 }
 

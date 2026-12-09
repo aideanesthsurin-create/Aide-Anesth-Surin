@@ -207,21 +207,37 @@ export function computeQuotaUsageByType(
   },
   holidays: HolidayItem[] = DEFAULT_THAI_HOLIDAYS
 ): Partial<Record<LeaveType, number>> {
-  const dates = resolveRequestDates(req, 90);
-  if (dates.length === 0) {
+  const allDates = resolveRequestDates(req, 90);
+  if (allDates.length === 0) {
     return { [req.leaveType]: req.totalDays };
   }
+
+  const rejectedSet = new Set(
+    (req.dayDetails || []).filter((d) => d.status === 'rejected').map((d) => d.date)
+  );
+  const dates = rejectedSet.size > 0 ? allDates.filter((d) => !rejectedSet.has(d)) : allDates;
+  if (dates.length === 0) {
+    return {};
+  }
+
   const entries = dates.map((date) => ({
     date,
     leaveType: resolveDayLeaveType(req, date),
   }));
   const uniqueTypes = Array.from(new Set(entries.map((e) => e.leaveType)));
-  if (uniqueTypes.length <= 1) {
+  const portion = req.dayPortion || 'full';
+
+  if (rejectedSet.size === 0 && uniqueTypes.length <= 1) {
     return { [uniqueTypes[0] || req.leaveType]: req.totalDays };
   }
 
-  const portion = req.dayPortion || 'full';
   const workingCalc = calculateMixedDaysForEntries(entries, holidays, false, portion);
+  if (rejectedSet.size > 0) {
+    return Object.keys(workingCalc.byType).length > 0
+      ? workingCalc.byType
+      : calculateMixedDaysForEntries(entries, holidays, true, portion).byType;
+  }
+
   if (Math.abs(workingCalc.workingDays - req.totalDays) <= 0.01) {
     return workingCalc.byType;
   }

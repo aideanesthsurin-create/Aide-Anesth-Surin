@@ -35,6 +35,7 @@ import { LeaveBookingView } from './components/LeaveBookingView';
 import { MemberRegistrationModal } from './components/MemberRegistrationModal';
 import { PortalPages, type PublicPageTab } from './components/PortalPages';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAPromptBanner';
+import { StaffAvatar } from './components/StaffAvatar';
 import { DEFAULT_ANNOUNCEMENTS } from './data/departmentContent';
 import {
   auth,
@@ -1219,10 +1220,10 @@ export default function App() {
                     whileTap={{ scale: 0.97 }}
                     type="button"
                     onClick={() => switchView('leave')}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-1.5 text-xs font-semibold text-white bg-gradient-to-r from-violet-900 to-purple-800 hover:from-violet-800 hover:to-purple-700 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                    className="inline-flex items-center gap-2 min-h-[40px] pl-1.5 pr-3.5 py-1 text-xs font-semibold text-white bg-gradient-to-r from-violet-900 to-purple-800 hover:from-violet-800 hover:to-purple-700 rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
                   >
-                    <CalendarCheck className="w-3.5 h-3.5" />
-                    ระบบจองวันลา
+                    <StaffAvatar photoUrl={profile.photoUrl} name={profile.displayName} size="xs" />
+                    <span>ระบบจองวันลา</span>
                   </motion.button>
                 )
               ) : (
@@ -1575,7 +1576,8 @@ export default function App() {
                 {/* Workspace Toolbar */}
                 <div className="bg-white/90 backdrop-blur-sm border-b border-violet-200/70 no-print">
                   <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                    <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-600">
+                      <StaffAvatar photoUrl={profile.photoUrl} name={profile.displayName} size="xs" />
                       <span className="font-semibold text-slate-900">{profile.displayName}</span>
                       {profile.username && (
                         <span className="font-mono text-[11px] text-violet-800">

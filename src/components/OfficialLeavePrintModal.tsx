@@ -9,6 +9,7 @@ import {
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
   formatRequestLeaveTypeSummary,
+  getRequestDayDecisionSummary,
   getRequestUniqueLeaveTypes,
   hasMixedDayReasons,
   hasMixedLeaveTypes,
@@ -16,7 +17,9 @@ import {
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
+  resolveActiveRequestDates,
   resolveDayEntries,
+  resolveDayStatus,
   resolveRequestDates,
   type HolidayItem,
   type LeaveRequest,
@@ -81,7 +84,8 @@ export function OfficialLeavePrintModal({
   const uniqueTypes = getRequestUniqueLeaveTypes(request);
   const isMixedTypes = hasMixedLeaveTypes(request);
   const isMixedReasons = hasMixedDayReasons(request);
-  const showPerDayTable = isMixedTypes || isMixedReasons;
+  const dayDecisionSummary = getRequestDayDecisionSummary(request);
+  const showPerDayTable = isMixedTypes || isMixedReasons || dayDecisionSummary.isPartial;
   const typeSummaryLabel = formatRequestLeaveTypeSummary(request);
   const dayEntries = resolveDayEntries(request, 90);
 
@@ -109,8 +113,12 @@ export function OfficialLeavePrintModal({
 
   const docRefCode = `REF-${request.requestId.slice(-8).toUpperCase()}`;
 
-  const resolvedDates = resolveRequestDates(request, 90);
-  const nonConsecutive = isNonConsecutiveDates(resolvedDates);
+  const rawResolvedDates = resolveRequestDates(request, 90);
+  const resolvedDates =
+    request.status === 'approved'
+      ? resolveActiveRequestDates(request, 90)
+      : rawResolvedDates;
+  const nonConsecutive = isNonConsecutiveDates(resolvedDates) || dayDecisionSummary.isPartial;
 
   useEffect(() => {
     let active = true;
@@ -287,26 +295,37 @@ export function OfficialLeavePrintModal({
                     <th className="border border-slate-400 py-1.5 px-2.5 text-left">วันที่ขอ</th>
                     <th className="border border-slate-400 py-1.5 px-2.5 text-left">รหัส / ประเภท</th>
                     <th className="border border-slate-400 py-1.5 px-2.5 text-left">วัตถุประสงค์เฉพาะวัน</th>
+                    <th className="border border-slate-400 py-1.5 px-2.5 text-center">ผลพิจารณา</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {dayEntries.map((entry, idx) => (
-                    <tr key={entry.date}>
-                      <td className="border border-slate-400 py-1.5 px-2.5 text-center font-mono-nums">
-                        {idx + 1}
-                      </td>
-                      <td className="border border-slate-400 py-1.5 px-2.5 font-mono-nums whitespace-nowrap">
-                        {formatThaiDate(entry.date)}
-                      </td>
-                      <td className="border border-slate-400 py-1.5 px-2.5">
-                        <strong>{LEAVE_TYPE_SHORT_CODES[entry.leaveType].code}</strong> ·{' '}
-                        {LEAVE_TYPE_LABELS[entry.leaveType]}
-                      </td>
-                      <td className="border border-slate-400 py-1.5 px-2.5">
-                        {entry.reason || request.reason}
-                      </td>
-                    </tr>
-                  ))}
+                  {dayEntries.map((entry, idx) => {
+                    const dayStatus = resolveDayStatus(request, entry.date);
+                    return (
+                      <tr key={entry.date}>
+                        <td className="border border-slate-400 py-1.5 px-2.5 text-center font-mono-nums">
+                          {idx + 1}
+                        </td>
+                        <td className="border border-slate-400 py-1.5 px-2.5 font-mono-nums whitespace-nowrap">
+                          {formatThaiDate(entry.date)}
+                        </td>
+                        <td className="border border-slate-400 py-1.5 px-2.5">
+                          <strong>{LEAVE_TYPE_SHORT_CODES[entry.leaveType].code}</strong> ·{' '}
+                          {LEAVE_TYPE_LABELS[entry.leaveType]}
+                        </td>
+                        <td className="border border-slate-400 py-1.5 px-2.5">
+                          {entry.reason || request.reason}
+                        </td>
+                        <td className="border border-slate-400 py-1.5 px-2.5 text-center font-semibold">
+                          {dayStatus === 'approved'
+                            ? 'อนุมัติ'
+                            : dayStatus === 'rejected'
+                            ? 'ไม่อนุมัติ'
+                            : 'รอพิจารณา'}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -363,7 +382,10 @@ export function OfficialLeavePrintModal({
             <div className="border border-slate-300 rounded-xl p-4 space-y-3 text-xs">
               <p className="font-bold">คำสั่ง / ผลการพิจารณาในระบบอิเล็กทรอนิกส์</p>
               <p className="font-semibold text-violet-900">
-                สถานะ: {LEAVE_STATUS_LABELS[request.status]}
+                สถานะ:{' '}
+                {dayDecisionSummary.isPartial
+                  ? `อนุมัติบางส่วน (อนุมัติ ${dayDecisionSummary.approvedCount} วัน · ไม่อนุมัติ ${dayDecisionSummary.rejectedCount} วัน)`
+                  : LEAVE_STATUS_LABELS[request.status]}
               </p>
               <div className="pt-4 text-center space-y-1">
                 <p>ลงชื่อ .......................................................</p>
