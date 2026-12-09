@@ -372,7 +372,12 @@ export function ExecutiveHrDashboard({
 
   useEffect(() => {
     fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : null))
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('application/json')) return null;
+        return res.json().catch(() => null);
+      })
       .then(
         (
           data: {
@@ -661,13 +666,17 @@ export function ExecutiveHrDashboard({
           })),
         }),
       });
-      const data = (await resp.json()) as {
-        detail?: string;
-        formattedMessage?: string;
-        error?: string;
-      };
+      const rawText = await resp.text().catch(() => '');
+      let data: { detail?: string; formattedMessage?: string; error?: string } = {};
+      if (rawText.trim() && !rawText.trim().startsWith('<')) {
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          data = {};
+        }
+      }
       if (!resp.ok) {
-        setActionFeedback(data.error || 'ไม่สามารถส่งสรุปเข้ากลุ่ม LINE ได้');
+        setActionFeedback(data.error || `ไม่สามารถส่งสรุปเข้ากลุ่ม LINE ได้ (HTTP ${resp.status})`);
         return;
       }
       setMorningSummaryPreview({
@@ -700,8 +709,20 @@ export function ExecutiveHrDashboard({
           lineUserId: testLineId,
         }),
       });
-      const data = (await resp.json()) as { details?: string; error?: string };
-      setTestResult(data.details || data.error || 'ทดสอบเสร็จสิ้น');
+      const rawText = await resp.text().catch(() => '');
+      let data: { details?: string; error?: string } = {};
+      if (rawText.trim() && !rawText.trim().startsWith('<')) {
+        try {
+          data = JSON.parse(rawText) as typeof data;
+        } catch {
+          data = {};
+        }
+      }
+      setTestResult(
+        data.details ||
+          data.error ||
+          (resp.ok ? 'ทดสอบเสร็จสิ้น' : `เซิร์ฟเวอร์แจ้งเตือนไม่พร้อมใช้งาน (HTTP ${resp.status})`)
+      );
     } catch (err) {
       setTestResult(err instanceof Error ? err.message : 'ไม่สามารถทดสอบส่งแจ้งเตือนได้');
     } finally {

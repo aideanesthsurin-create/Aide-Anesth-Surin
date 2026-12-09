@@ -729,6 +729,55 @@ export async function updateOwnContactSettings(
   }
 }
 
+export interface ParsedApiResult<T> {
+  ok: boolean;
+  status: number;
+  data: T | null;
+  isHtmlOrNonJson: boolean;
+  rawText: string;
+}
+
+export async function parseApiJsonResponse<T = Record<string, unknown>>(
+  resp: Response
+): Promise<ParsedApiResult<T>> {
+  const contentType = (resp.headers.get('content-type') || '').toLowerCase();
+  const rawText = await resp.text().catch(() => '');
+  const trimmed = rawText.trim();
+  const looksHtml =
+    contentType.includes('text/html') ||
+    trimmed.startsWith('<') ||
+    /^<!doctype/i.test(trimmed);
+
+  if (!trimmed || looksHtml) {
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      data: null,
+      isHtmlOrNonJson: true,
+      rawText,
+    };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as T;
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      data: parsed,
+      isHtmlOrNonJson: false,
+      rawText,
+    };
+  } catch {
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      data: null,
+      isHtmlOrNonJson: true,
+      rawText,
+    };
+  }
+}
+
 export async function uploadLeaveAttachment(file: File): Promise<{ name: string; url: string }> {
   if (file.size > 2 * 1024 * 1024) {
     throw new Error('ขนาดไฟล์ต้องไม่เกิน 2 MB');
@@ -754,9 +803,13 @@ export async function uploadLeaveAttachment(file: File): Promise<{ name: string;
     }),
   });
 
-  const data = (await resp.json()) as { ok?: boolean; name?: string; url?: string; error?: string };
-  if (!resp.ok || !data.url) {
-    throw new Error(data.error || 'อัปโหลดเอกสารแนบไม่สำเร็จ');
+  const parsed = await parseApiJsonResponse<{ ok?: boolean; name?: string; url?: string; error?: string }>(resp);
+  if (parsed.isHtmlOrNonJson) {
+    throw new Error('ไม่พบบริการอัปโหลดเอกสารแนบบนเซิร์ฟเวอร์ (หากใช้งานผ่านลิงก์ Static เช่น GitHub Pages จำเป็นต้องเปิดผ่านเซิร์ฟเวอร์หลัก)');
+  }
+  const data = parsed.data;
+  if (!parsed.ok || !data?.url) {
+    throw new Error(data?.error || 'อัปโหลดเอกสารแนบไม่สำเร็จ');
   }
   return {
     name: clampString(data.name || file.name, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
@@ -764,49 +817,184 @@ export async function uploadLeaveAttachment(file: File): Promise<{ name: string;
   };
 }
 
-const ALLOWED_PROFILE_PHOTO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_PROFILE_PHOTO_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
+const COMPACT_DATA_URL_PATTERN = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 
-export async function uploadProfilePhoto(file: File): Promise<string> {
-  if (!ALLOWED_PROFILE_PHOTO_TYPES.has(file.type)) {
-    throw new Error('รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WEBP เท่านั้น');
+function isSupportedProfilePhotoFile(file: File): boolean {
+  if (file.type && ALLOWED_PROFILE_PHOTO_TYPES.has(file.type.toLowerCase())) {
+    return true;
   }
-  if (file.size > 2 * 1024 * 1024) {
-    throw new Error('ขนาดรูปโปรไฟล์ต้องไม่เกิน 2 MB');
-  }
-  const base64Data = await new Promise<string>((resolve, reject) => {
+  return /\.(jpe?g|png|webp)$/i.test(file.name);
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result || ''));
     reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์รูปภาพได้'));
     reader.readAsDataURL(file);
   });
+}
+
+async function optimizeProfilePhotoForUpload(
+  file: File
+): Promise<{ dataUrl: string; mimeType: string; fileName: string }> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('ไม่สามารถประมวลผลไฟล์รูปภาพได้'));
+      el.src = objectUrl;
+    });
+
+    const srcWidth = img.naturalWidth || img.width;
+    const srcHeight = img.naturalHeight || img.height;
+    if (!srcWidth || !srcHeight) {
+      throw new Error('ไฟล์รูปภาพไม่ถูกต้องหรือเสียหาย');
+    }
+
+    const attempts: Array<{ maxSide: number; quality: number }> = [
+      { maxSide: 280, quality: 0.84 },
+      { maxSide: 256, quality: 0.74 },
+      { maxSide: 224, quality: 0.66 },
+      { maxSide: 192, quality: 0.6 },
+      { maxSide: 160, quality: 0.54 },
+    ];
+
+    let bestDataUrl = '';
+    for (const attempt of attempts) {
+      const scale = Math.min(1, attempt.maxSide / Math.max(srcWidth, srcHeight));
+      const targetWidth = Math.max(1, Math.round(srcWidth * scale));
+      const targetHeight = Math.max(1, Math.round(srcHeight * scale));
+
+      const canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('เบราว์เซอร์ไม่รองรับการย่อขนาดรูปภาพ');
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, targetWidth, targetHeight);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(img, 0, 0, targetWidth, targetHeight);
+
+      const candidate = canvas.toDataURL('image/jpeg', attempt.quality);
+      bestDataUrl = candidate;
+      if (candidate.length <= SCHEMA_LIMITS.PHOTO_URL_MAX - 2000) {
+        break;
+      }
+    }
+
+    if (!COMPACT_DATA_URL_PATTERN.test(bestDataUrl)) {
+      throw new Error('ไม่สามารถแปลงรูปโปรไฟล์เป็น JPEG ได้');
+    }
+
+    const safeBaseName = (file.name || 'avatar').replace(/\.[^/.]+$/, '');
+    return {
+      dataUrl: bestDataUrl,
+      mimeType: 'image/jpeg',
+      fileName: `${safeBaseName || 'avatar'}.jpg`,
+    };
+  } catch {
+    if (file.size <= 2 * 1024 * 1024) {
+      const fallbackUrl = await readFileAsDataUrl(file);
+      return {
+        dataUrl: fallbackUrl,
+        mimeType: file.type || 'image/jpeg',
+        fileName: file.name || 'avatar.jpg',
+      };
+    }
+    throw new Error('ไม่สามารถประมวลผลไฟล์รูปภาพขนาดใหญ่ได้ กรุณาเลือกไฟล์ JPG, PNG หรือ WEBP อื่น');
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function uploadProfilePhoto(file: File): Promise<string> {
+  if (!isSupportedProfilePhotoFile(file)) {
+    throw new Error('รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WEBP เท่านั้น');
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    throw new Error('ขนาดไฟล์รูปภาพต้นฉบับต้องไม่เกิน 20 MB');
+  }
 
   const idToken = await auth.currentUser?.getIdToken();
   if (!idToken) {
     throw new Error('กรุณาเข้าสู่ระบบก่อนอัปโหลดรูปโปรไฟล์');
   }
 
-  const resp = await fetch('/api/profile-photo', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      fileName: file.name,
-      mimeType: file.type,
-      base64Data,
-    }),
-  });
+  const optimized = await optimizeProfilePhotoForUpload(file);
 
-  const data = (await resp.json()) as { ok?: boolean; url?: string; error?: string };
-  if (!resp.ok || !data.url) {
-    throw new Error(data.error || 'อัปโหลดรูปโปรไฟล์ไม่สำเร็จ');
+  try {
+    const resp = await fetch('/api/profile-photo', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        fileName: optimized.fileName,
+        mimeType: optimized.mimeType,
+        base64Data: optimized.dataUrl,
+      }),
+    });
+
+    const parsed = await parseApiJsonResponse<{ ok?: boolean; url?: string; error?: string }>(resp);
+    if (parsed.ok && parsed.data?.url) {
+      return clampString(parsed.data.url, SCHEMA_LIMITS.PHOTO_URL_MAX);
+    }
+
+    // Real server-side validation/auth JSON error (400/401/403) should surface directly
+    const isFallbackStatus =
+      parsed.isHtmlOrNonJson ||
+      parsed.status === 404 ||
+      parsed.status === 405 ||
+      parsed.status === 502 ||
+      parsed.status === 503 ||
+      parsed.status >= 500;
+
+    if (!isFallbackStatus && parsed.data?.error) {
+      throw new Error(parsed.data.error);
+    }
+  } catch (err) {
+    if (
+      err instanceof Error &&
+      !(err instanceof TypeError) &&
+      !err.message.includes('Failed to fetch') &&
+      !err.message.includes('NetworkError')
+    ) {
+      throw err;
+    }
   }
-  return clampString(data.url, SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
+
+  // Seamless fallback for static hosting (e.g., GitHub Pages) or unavailable /api proxy:
+  // store the compact resized JPEG Data URL directly within the strict Firestore photoUrl limit.
+  if (
+    optimized.dataUrl.length <= SCHEMA_LIMITS.PHOTO_URL_MAX &&
+    COMPACT_DATA_URL_PATTERN.test(optimized.dataUrl)
+  ) {
+    return optimized.dataUrl;
+  }
+
+  throw new Error('ไฟล์รูปภาพยังมีขนาดใหญ่เกินกำหนด กรุณาเลือกรูปภาพที่มีความละเอียดเล็กลง');
 }
 
 export async function updateOwnProfilePhoto(uid: string, photoUrl: string): Promise<void> {
-  const safePhotoUrl = clampString(photoUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
+  const trimmed = photoUrl.trim();
+  const safePhotoUrl = trimmed.startsWith('data:image/')
+    ? trimmed
+    : clampString(trimmed, SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
+
+  if (
+    trimmed.startsWith('data:image/') &&
+    (safePhotoUrl.length > SCHEMA_LIMITS.PHOTO_URL_MAX || !COMPACT_DATA_URL_PATTERN.test(safePhotoUrl))
+  ) {
+    throw new Error('ข้อมูลรูปโปรไฟล์ไม่ถูกต้องหรือมีขนาดใหญ่เกินกำหนด');
+  }
+
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'users', uid), {
@@ -1364,12 +1552,14 @@ export async function reviewLeaveRequest(params: {
         }),
       });
 
-      if (resp.ok) {
-        const result = (await resp.json()) as {
-          emailSent: boolean;
-          lineSent: boolean;
-          details: string;
-        };
+      const parsed = await parseApiJsonResponse<{
+        emailSent: boolean;
+        lineSent: boolean;
+        details: string;
+      }>(resp);
+
+      if (parsed.ok && parsed.data) {
+        const result = parsed.data;
         emailSent = Boolean(result.emailSent);
         lineSent = Boolean(result.lineSent);
         details = result.details || 'ดำเนินการส่งแจ้งเตือนแล้ว';
@@ -2408,9 +2598,13 @@ export async function uploadPublicMediaImage(file: File): Promise<{ name: string
     }),
   });
 
-  const data = (await resp.json()) as { ok?: boolean; name?: string; url?: string; error?: string };
-  if (!resp.ok || !data.url) {
-    throw new Error(data.error || 'อัปโหลดรูปภาพไม่สำเร็จ');
+  const parsed = await parseApiJsonResponse<{ ok?: boolean; name?: string; url?: string; error?: string }>(resp);
+  if (parsed.isHtmlOrNonJson) {
+    throw new Error('ไม่พบบริการอัปโหลดรูปภาพบนเซิร์ฟเวอร์ (หากเปิดผ่านลิงก์ Static สามารถวาง URL รูปภาพภายนอกแทนได้)');
+  }
+  const data = parsed.data;
+  if (!parsed.ok || !data?.url) {
+    throw new Error(data?.error || 'อัปโหลดรูปภาพไม่สำเร็จ');
   }
   return {
     name: clampString(data.name || file.name, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
@@ -2441,9 +2635,13 @@ export async function uploadPopupVideo(file: File): Promise<{ name: string; url:
     body: file,
   });
 
-  const data = (await resp.json()) as { ok?: boolean; name?: string; url?: string; error?: string };
-  if (!resp.ok || !data.url) {
-    throw new Error(data.error || 'อัปโหลดวิดีโอไม่สำเร็จ');
+  const parsed = await parseApiJsonResponse<{ ok?: boolean; name?: string; url?: string; error?: string }>(resp);
+  if (parsed.isHtmlOrNonJson) {
+    throw new Error('ไม่พบบริการอัปโหลดวิดีโอบนเซิร์ฟเวอร์ (หากเปิดผ่านลิงก์ Static สามารถวางลิงก์วิดีโอ HTTPS แทนได้)');
+  }
+  const data = parsed.data;
+  if (!parsed.ok || !data?.url) {
+    throw new Error(data?.error || 'อัปโหลดวิดีโอไม่สำเร็จ');
   }
   return {
     name: clampString(data.name || file.name, SCHEMA_LIMITS.ATTACHMENT_NAME_MAX),
@@ -2578,15 +2776,19 @@ export async function broadcastNewsNotification(params: {
       recipientEmails: params.recipientEmails || [],
     }),
   });
-  const data = (await resp.json()) as {
+  const parsed = await parseApiJsonResponse<{
     ok?: boolean;
     lineSent?: boolean;
     emailSentCount?: number;
     detail?: string;
     error?: string;
-  };
-  if (!resp.ok) {
-    throw new Error(data.error || `ส่งแจ้งเตือนข่าวสารไม่สำเร็จ (HTTP ${resp.status})`);
+  }>(resp);
+  if (parsed.isHtmlOrNonJson) {
+    throw new Error(`ไม่สามารถเชื่อมต่อบริการส่งแจ้งเตือนข่าวสารได้ (HTTP ${resp.status})`);
+  }
+  const data = parsed.data;
+  if (!parsed.ok || !data) {
+    throw new Error(data?.error || `ส่งแจ้งเตือนข่าวสารไม่สำเร็จ (HTTP ${resp.status})`);
   }
   return {
     lineSent: Boolean(data.lineSent),
@@ -3153,11 +3355,7 @@ export async function dispatchPreLeaveReminders(params: {
     }),
   });
 
-  if (!resp.ok) {
-    throw new Error(`เซิร์ฟเวอร์แจ้งเตือนตอบกลับ HTTP ${resp.status}`);
-  }
-
-  const data = (await resp.json()) as {
+  const parsed = await parseApiJsonResponse<{
     results: Array<{
       requestId: string;
       applicantUid: string;
@@ -3168,7 +3366,14 @@ export async function dispatchPreLeaveReminders(params: {
     }>;
     summaryLineSent: boolean;
     summaryDetail: string;
-  };
+    error?: string;
+  }>(resp);
+
+  if (!parsed.ok || !parsed.data || parsed.isHtmlOrNonJson) {
+    throw new Error(parsed.data?.error || `เซิร์ฟเวอร์แจ้งเตือนตอบกลับ HTTP ${resp.status}`);
+  }
+
+  const data = parsed.data;
 
   let emailsSent = 0;
   let linesSent = 0;

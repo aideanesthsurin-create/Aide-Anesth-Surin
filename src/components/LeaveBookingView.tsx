@@ -313,7 +313,12 @@ export function LeaveBookingView({
 
   useEffect(() => {
     fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : null))
+      .then(async (res) => {
+        if (!res.ok) return null;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('application/json')) return null;
+        return res.json().catch(() => null);
+      })
       .then(
         (
           data: {
@@ -689,8 +694,9 @@ export function LeaveBookingView({
     const file = e.target.files?.[0];
     if (!file) return;
     setPhotoFeedback(null);
-    const allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
-    if (!allowedTypes.includes(file.type)) {
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const hasImageExt = /\.(jpe?g|png|webp)$/i.test(file.name);
+    if (!allowedTypes.includes(file.type.toLowerCase()) && !hasImageExt) {
       setPhotoFeedback({
         type: 'err',
         text: 'รองรับเฉพาะไฟล์รูปภาพ JPG, PNG หรือ WEBP เท่านั้น',
@@ -698,10 +704,10 @@ export function LeaveBookingView({
       e.target.value = '';
       return;
     }
-    if (file.size > 2 * 1024 * 1024) {
+    if (file.size > 20 * 1024 * 1024) {
       setPhotoFeedback({
         type: 'err',
-        text: 'ขนาดรูปโปรไฟล์ต้องไม่เกิน 2 MB',
+        text: 'ขนาดไฟล์รูปภาพต้นฉบับต้องไม่เกิน 20 MB',
       });
       e.target.value = '';
       return;
@@ -3159,7 +3165,7 @@ export function LeaveBookingView({
                   <StaffAvatar photoUrl={profile.photoUrl} name={profile.displayName} size="xl" />
                   <div className="space-y-2 text-center sm:text-left">
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      อัปโหลดรูปภาพตัวเอง (JPG, PNG หรือ WEBP ไม่เกิน 2 MB) เพื่อแสดงในพอร์ทัลส่วนตัว คิวอนุมัติ และรายชื่อกลุ่มงาน
+                      อัปโหลดรูปภาพตัวเอง (JPG, PNG หรือ WEBP ระบบย่อขนาดให้อัตโนมัติ) เพื่อแสดงในพอร์ทัลส่วนตัว คิวอนุมัติ และรายชื่อกลุ่มงาน
                     </p>
                     <label className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 transition-colors cursor-pointer">
                       <Upload className="w-4 h-4" />

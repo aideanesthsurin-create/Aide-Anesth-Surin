@@ -107,12 +107,14 @@ export function MemberRegistrationModal({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+    const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp'];
+    const hasImageExt = /\.(jpe?g|png|webp)$/i.test(file.name);
+    if (!allowedTypes.includes(file.type.toLowerCase()) && !hasImageExt) {
       setErrorMsg('รูปโปรไฟล์รองรับเฉพาะไฟล์ JPG, PNG หรือ WEBP เท่านั้น');
       return;
     }
-    if (file.size > 2 * 1024 * 1024) {
-      setErrorMsg('ขนาดรูปโปรไฟล์ต้องไม่เกิน 2 MB');
+    if (file.size > 20 * 1024 * 1024) {
+      setErrorMsg('ขนาดไฟล์รูปภาพต้นฉบับต้องไม่เกิน 20 MB');
       return;
     }
     setErrorMsg(null);
@@ -520,7 +522,7 @@ export function MemberRegistrationModal({
                         รูปโปรไฟล์ส่วนตัว (ไม่บังคับ — อัปโหลดภายหลังได้)
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        รองรับ JPG, PNG หรือ WEBP ขนาดไม่เกิน 2 MB · ใช้แสดงบนรายชื่อและคำขออนุมัติ
+                        รองรับ JPG, PNG หรือ WEBP (ระบบปรับขนาดให้อัตโนมัติ) · ใช้แสดงบนรายชื่อและคำขออนุมัติ
                       </p>
                     </div>
                     <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">

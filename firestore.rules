@@ -104,7 +104,10 @@ service cloud.firestore {
     }
 
     function isValidPhotoUrl(url) {
-      return url is string && url.size() <= 300 && (url == '' || url.matches('^(/api/profile-photo/|https://).*'));
+      return url is string && (
+        (url.size() <= 300 && (url == '' || url.matches('^(/api/profile-photo/|https://).*'))) ||
+        (url.size() <= 40000 && url.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$'))
+      );
     }
 
     function isValidLeaveDayDetailItem(item) {

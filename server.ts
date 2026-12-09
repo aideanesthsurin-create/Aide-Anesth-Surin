@@ -870,7 +870,7 @@ async function startServer() {
   });
 
   // Authenticated member profile avatar upload (max 2MB decoded, JPG/PNG/WEBP signature verified)
-  app.post('/api/profile-photo', express.json({ limit: '4mb' }), async (req, res) => {
+  app.post('/api/profile-photo', express.json({ limit: '6mb' }), async (req, res) => {
     const caller = await verifyFirebaseBearerToken(req.headers.authorization);
     if (!caller) {
       res.status(401).json({ error: 'Unauthorized: please sign in' });
@@ -1386,6 +1386,32 @@ async function startServer() {
       detail: `${lineRes.detail}${validEmails.length > 0 ? ` | ส่งอีเมลสำเร็จ ${emailSentCount}/${validEmails.length} รายการ` : ''}`,
     });
   });
+
+  // Never leak SPA HTML or Express HTML error pages on /api/* endpoints
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'ไม่พบ API endpoint ที่ร้องขอ' });
+  });
+
+  app.use(
+    '/api',
+    (
+      err: { status?: number; statusCode?: number; type?: string; message?: string },
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      if (err?.type === 'entity.too.large' || err?.status === 413 || err?.statusCode === 413) {
+        res.status(413).json({ error: 'ขนาดไฟล์ที่อัปโหลดเกินขีดจำกัดของเซิร์ฟเวอร์' });
+        return;
+      }
+      if (err?.type === 'entity.parse.failed' || err instanceof SyntaxError) {
+        res.status(400).json({ error: 'ข้อมูลที่ส่งมายังเซิร์ฟเวอร์ไม่ถูกต้อง (Invalid JSON)' });
+        return;
+      }
+      const status = typeof err?.status === 'number' && err.status >= 400 ? err.status : 500;
+      res.status(status).json({ error: err?.message || 'เกิดข้อผิดพลาดภายในเซิร์ฟเวอร์' });
+    }
+  );
 
   if (!IS_PROD) {
     const vite = await createViteServer({
