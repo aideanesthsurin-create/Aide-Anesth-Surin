@@ -22,6 +22,8 @@ import {
   type User,
 } from 'firebase/auth';
 import { auth, db, handleFirestoreError, OperationType, provisionAuthUser } from './firebase';
+import type { ParsedLeaveCsvRow } from './leaveCsv';
+import type { ParsedStaffCsvRow } from './staffCsv';
 import {
   ACTIVITY_CATEGORY_LABELS,
   ANNOUNCEMENT_CATEGORY_LABELS,
@@ -2007,6 +2009,248 @@ export async function adminUpdateStaffMemberAndContact(params: {
   }
 }
 
+export interface CsvStaffImportRowResult {
+  rowNumber: number;
+  displayName: string;
+  username: string;
+  outcome: 'created' | 'updated' | 'skipped' | 'failed';
+  detail: string;
+}
+
+export async function importStaffMembersFromCsv(params: {
+  rows: ParsedStaffCsvRow[];
+  existingUsers: UserProfile[];
+  duplicateStrategy: 'skip' | 'update';
+  onProgress?: (progress: { current: number; total: number; lastName: string }) => void;
+}): Promise<{
+  createdCount: number;
+  updatedCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: CsvStaffImportRowResult[];
+}> {
+  const workingUsers: UserProfile[] = [...params.existingUsers];
+  const results: CsvStaffImportRowResult[] = [];
+  let createdCount = 0;
+  let updatedCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+
+  const total = params.rows.length;
+
+  for (let i = 0; i < total; i += 1) {
+    const row = params.rows[i];
+    const label = row.data.displayName || `แถวที่ ${row.rowNumber}`;
+    params.onProgress?.({ current: i + 1, total, lastName: label });
+
+    if (row.status === 'error') {
+      failedCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        displayName: label,
+        username: row.data.username,
+        outcome: 'failed',
+        detail: row.messages.join(' | ') || 'ข้อมูลไม่ถูกต้อง',
+      });
+      continue;
+    }
+
+    if (row.status === 'existing_match' && row.matchedUser) {
+      if (params.duplicateStrategy === 'skip') {
+        skippedCount += 1;
+        results.push({
+          rowNumber: row.rowNumber,
+          displayName: row.data.displayName,
+          username: row.data.username || row.matchedUser.username || '',
+          outcome: 'skipped',
+          detail: 'พบสมาชิกเดิมในระบบ (เลือกข้ามรายการซ้ำ)',
+        });
+        continue;
+      }
+
+      const existing = row.matchedUser;
+      try {
+        const existingContact = await adminGetStaffContact(existing.uid).catch(() => null);
+        const keepOwnRole =
+          existing.uid === auth.currentUser?.uid
+            ? existing.role
+            : row.providedFields.role
+              ? row.data.role
+              : existing.role;
+
+        const profileUpdates = {
+          displayName: row.data.displayName || existing.displayName,
+          position: row.providedFields.position ? row.data.position : existing.position,
+          departmentGroup: row.providedFields.departmentGroup
+            ? row.data.departmentGroup
+            : existing.departmentGroup,
+          employmentType: row.providedFields.employmentType
+            ? row.data.employmentType
+            : existing.employmentType,
+          role: keepOwnRole,
+          serviceTenureYears: row.providedFields.serviceTenureYears
+            ? row.data.serviceTenureYears
+            : existing.serviceTenureYears ?? 0,
+          annualQuota: row.providedFields.annualQuota
+            ? row.data.annualQuota
+            : existing.annualQuota,
+          annualCarryOver: row.providedFields.annualCarryOver
+            ? row.data.annualCarryOver
+            : existing.annualCarryOver,
+          annualUsed: row.providedFields.annualUsed
+            ? row.data.annualUsed
+            : existing.annualUsed,
+          sickQuota: row.providedFields.sickQuota ? row.data.sickQuota : existing.sickQuota,
+          sickUsed: row.providedFields.sickUsed ? row.data.sickUsed : existing.sickUsed,
+          personalQuota: row.providedFields.personalQuota
+            ? row.data.personalQuota
+            : existing.personalQuota,
+          personalUsed: row.providedFields.personalUsed
+            ? row.data.personalUsed
+            : existing.personalUsed,
+          trainingUsed: existing.trainingUsed ?? 0,
+          maternityUsed: existing.maternityUsed ?? 0,
+          ordinationUsed: existing.ordinationUsed ?? 0,
+        };
+
+        await adminUpdateStaffMemberAndContact({
+          targetUser: existing,
+          allUsers: workingUsers,
+          profileUpdates,
+          contactUpdates: {
+            email: row.providedFields.email ? row.data.email : existingContact?.email || '',
+            phone: row.providedFields.phone ? row.data.phone : existingContact?.phone || '',
+            lineUserId: row.providedFields.lineUserId
+              ? row.data.lineUserId
+              : existingContact?.lineUserId || '',
+            emailNotifyEnabled: existingContact?.emailNotifyEnabled ?? true,
+            lineNotifyEnabled: existingContact?.lineNotifyEnabled ?? true,
+          },
+        });
+
+        const idx = workingUsers.findIndex((u) => u.uid === existing.uid);
+        if (idx >= 0) {
+          workingUsers[idx] = { ...existing, ...profileUpdates };
+        }
+
+        updatedCount += 1;
+        results.push({
+          rowNumber: row.rowNumber,
+          displayName: profileUpdates.displayName,
+          username: row.data.username || existing.username || '',
+          outcome: 'updated',
+          detail: 'อัปเดตข้อมูลและสิทธิวันลาเรียบร้อย',
+        });
+      } catch (err) {
+        failedCount += 1;
+        results.push({
+          rowNumber: row.rowNumber,
+          displayName: row.data.displayName,
+          username: row.data.username,
+          outcome: 'failed',
+          detail: err instanceof Error ? err.message : 'ไม่สามารถอัปเดตข้อมูลได้',
+        });
+      }
+      continue;
+    }
+
+    // Create new staff member
+    try {
+      const newUid = await adminCreateStaffMember({
+        allUsers: workingUsers,
+        username: row.data.username,
+        password: row.data.password,
+        displayName: row.data.displayName,
+        position: row.data.position,
+        departmentGroup: row.data.departmentGroup,
+        employmentType: row.data.employmentType,
+        role: row.data.role,
+        serviceTenureYears: row.data.serviceTenureYears,
+        annualQuota: row.data.annualQuota,
+        annualCarryOver: row.data.annualCarryOver,
+        annualUsed: row.data.annualUsed,
+        sickQuota: row.data.sickQuota,
+        sickUsed: row.data.sickUsed,
+        personalQuota: row.data.personalQuota,
+        personalUsed: row.data.personalUsed,
+        email: row.data.email,
+        phone: row.data.phone,
+        lineUserId: row.data.lineUserId,
+      });
+
+      const reviewerUids = Array.from(
+        new Set([
+          ...workingUsers
+            .filter((u) => u.role === 'supervisor' || u.role === 'hr' || u.role === 'admin')
+            .map((u) => u.uid),
+          ...(row.data.role !== 'staff' ? [newUid] : []),
+        ])
+      ).slice(0, 20);
+
+      workingUsers.push({
+        uid: newUid,
+        ...(row.data.username ? { username: row.data.username } : {}),
+        displayName: row.data.displayName,
+        position: row.data.position,
+        departmentGroup: row.data.departmentGroup,
+        employmentType: row.data.employmentType,
+        role: row.data.role,
+        serviceTenureYears: row.data.serviceTenureYears,
+        annualQuota: row.data.annualQuota,
+        annualCarryOver: row.data.annualCarryOver,
+        annualUsed: row.data.annualUsed,
+        sickQuota: row.data.sickQuota,
+        sickUsed: row.data.sickUsed,
+        personalQuota: row.data.personalQuota,
+        personalUsed: row.data.personalUsed,
+        trainingUsed: 0,
+        maternityUsed: 0,
+        ordinationUsed: 0,
+        authorizedReviewerUids: reviewerUids,
+      });
+
+      createdCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        displayName: row.data.displayName,
+        username: row.data.username,
+        outcome: 'created',
+        detail: row.data.username
+          ? `สร้างบัญชีใหม่สำเร็จ (@${row.data.username})`
+          : 'สร้างทะเบียนบุคลากรใหม่สำเร็จ',
+      });
+    } catch (err) {
+      failedCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        displayName: row.data.displayName,
+        username: row.data.username,
+        outcome: 'failed',
+        detail: err instanceof Error ? err.message : 'ไม่สามารถสร้างบัญชีบุคลากรได้',
+      });
+    }
+  }
+
+  if (createdCount > 0 || updatedCount > 0) {
+    await writeAuditLog({
+      actorUid: auth.currentUser?.uid || '',
+      actorName: auth.currentUser?.displayName || auth.currentUser?.email || 'ผู้ดูแลระบบ',
+      action: 'admin_csv_import_staff',
+      targetType: 'user_profile_batch',
+      targetId: `csv_${Date.now().toString(36)}`,
+      summary: `นำเข้าสมาชิกจาก CSV: สร้างใหม่ ${createdCount} · อัปเดต ${updatedCount} · ข้าม ${skippedCount} · ไม่สำเร็จ ${failedCount}`,
+    }).catch(() => undefined);
+  }
+
+  return {
+    createdCount,
+    updatedCount,
+    skippedCount,
+    failedCount,
+    results,
+  };
+}
+
 export async function adminDeleteStaffMember(
   targetUid: string,
   username?: string
@@ -2209,6 +2453,254 @@ export async function adminCreateLeaveRequest(params: {
     }
     handleFirestoreError(error, OperationType.CREATE, `leave_requests/${requestId}`);
   }
+}
+
+export interface CsvLeaveImportRowResult {
+  rowNumber: number;
+  applicantName: string;
+  leaveSummary: string;
+  outcome: 'created' | 'skipped' | 'failed';
+  detail: string;
+}
+
+export async function importLeaveRequestsFromCsv(params: {
+  rows: ParsedLeaveCsvRow[];
+  actorUser: UserProfile;
+  overlapStrategy: 'skip' | 'import_anyway';
+  allowExceedDailyCap: boolean;
+  deductQuotaBalances: boolean;
+  customHolidays?: HolidayItem[];
+  onProgress?: (progress: { current: number; total: number; lastLabel: string }) => void;
+}): Promise<{
+  createdCount: number;
+  skippedCount: number;
+  failedCount: number;
+  results: CsvLeaveImportRowResult[];
+}> {
+  const reviewerUids = await getActiveReviewerUids();
+  const holidays = [...DEFAULT_THAI_HOLIDAYS, ...(params.customHolidays || [])];
+  const results: CsvLeaveImportRowResult[] = [];
+  let createdCount = 0;
+  let skippedCount = 0;
+  let failedCount = 0;
+
+  const total = params.rows.length;
+
+  for (let i = 0; i < total; i += 1) {
+    const row = params.rows[i];
+    const applicantName = row.matchedUser?.displayName || row.applicantIdentifier || `แถวที่ ${row.rowNumber}`;
+    const summaryLabel = `${LEAVE_TYPE_SHORT_CODES[row.leaveType]?.shortLabel || row.leaveType} (${formatRequestDateSummary({ startDate: row.startDate, endDate: row.endDate, selectedDates: row.selectedDates })}, ${row.totalDays} วัน)`;
+    params.onProgress?.({ current: i + 1, total, lastLabel: `${applicantName} · ${summaryLabel}` });
+
+    if (row.rowStatus === 'error' || !row.matchedUser) {
+      failedCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        applicantName,
+        leaveSummary: summaryLabel,
+        outcome: 'failed',
+        detail: row.messages.join(' | ') || 'ข้อมูลวันลาไม่ถูกต้อง',
+      });
+      continue;
+    }
+
+    if (row.rowStatus === 'duplicate_overlap' && params.overlapStrategy === 'skip') {
+      skippedCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        applicantName,
+        leaveSummary: summaryLabel,
+        outcome: 'skipped',
+        detail: row.messages.join(' | ') || 'ข้ามรายการวันลาซ้ำ',
+      });
+      continue;
+    }
+
+    const applicant = row.matchedUser;
+    const dates = normalizeSelectedDates(row.selectedDates, MAX_MULTI_BOOKING_DATES);
+    if (dates.length === 0) {
+      failedCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        applicantName,
+        leaveSummary: summaryLabel,
+        outcome: 'failed',
+        detail: 'ไม่พบวันที่ที่ถูกต้อง',
+      });
+      continue;
+    }
+
+    const effectiveStartDate = dates[0];
+    const effectiveEndDate = dates[dates.length - 1];
+    const storedSelectedDates = dates.length <= MAX_MULTI_BOOKING_DATES ? { selectedDates: dates } : {};
+    const { dayDetails, dayLeaveTypes, synthesizedReason, primaryLeaveType } = sanitizeDayDetails(
+      dates,
+      row.leaveType,
+      row.reason || 'นำเข้าข้อมูลวันลาจากไฟล์ CSV'
+    );
+    const storedDayDetails = dayDetails ? { dayDetails } : {};
+    const storedDayLeaveTypes = dayLeaveTypes ? { dayLeaveTypes } : {};
+
+    const effectivePortion: DayPortion =
+      dates.length === 1 && (row.dayPortion === 'morning' || row.dayPortion === 'afternoon')
+        ? row.dayPortion
+        : 'full';
+    const effectiveDays =
+      effectivePortion === 'full'
+        ? Math.max(0.5, Math.min(180, Number(row.totalDays) || dates.length))
+        : 0.5;
+
+    const requestId = generateSafeId('lr');
+    const mergedReviewers = Array.from(
+      new Set([...(applicant.authorizedReviewerUids || []), ...reviewerUids, params.actorUser.uid])
+    ).slice(0, 20);
+    const occupiesDailyCap = row.status === 'pending' || row.status === 'approved';
+    const reqRef = doc(db, 'leave_requests', requestId);
+    const covRef = doc(db, 'leave_coverage', requestId);
+    const applicantRef = doc(db, 'users', applicant.uid);
+
+    const payload: Record<string, unknown> = {
+      requestId,
+      applicantUid: applicant.uid,
+      applicantName: clampString(applicant.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      applicantPosition: clampString(applicant.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
+      departmentGroup: applicant.departmentGroup,
+      leaveType: primaryLeaveType,
+      startDate: effectiveStartDate,
+      endDate: effectiveEndDate,
+      ...storedSelectedDates,
+      ...storedDayDetails,
+      totalDays: effectiveDays,
+      dayPortion: effectivePortion,
+      reason: synthesizedReason,
+      substituteUid: '',
+      substituteName: clampString(row.substituteName, SCHEMA_LIMITS.NAME_MAX),
+      substituteStatus: 'none' as SubstituteStatus,
+      contactDuringLeave: clampString(row.contactDuringLeave, SCHEMA_LIMITS.CONTACT_LEAVE_MAX),
+      attachmentName: '',
+      attachmentUrl: '',
+      status: row.status,
+      supervisorNote: clampString(row.supervisorNote, SCHEMA_LIMITS.NOTE_MAX),
+      reviewedByUid: row.status === 'pending' ? '' : params.actorUser.uid,
+      reviewedByName:
+        row.status === 'pending' ? '' : clampString(params.actorUser.displayName, SCHEMA_LIMITS.NAME_MAX),
+      ...(row.status !== 'pending' ? { reviewedAt: serverTimestamp() } : {}),
+      notifyEmail: false,
+      notifyLine: false,
+      notificationStatus: 'skipped' as NotificationStatus,
+      authorizedReviewerUids: mergedReviewers,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const countRefs = occupiesDailyCap ? dates.map((d) => doc(db, 'daily_leave_counts', d)) : [];
+        const countSnaps = await Promise.all(countRefs.map((r) => tx.get(r)));
+        const shouldDeductQuota = params.deductQuotaBalances && row.status === 'approved';
+        const appSnap = shouldDeductQuota ? await tx.get(applicantRef) : null;
+
+        if (occupiesDailyCap) {
+          const fullDates: string[] = [];
+          const currentCounts = countSnaps.map((snap, idx) => {
+            const count = snap.exists() ? Number((snap.data() as DailyLeaveCount).count || 0) : 0;
+            if (count >= DAILY_LEAVE_HARD_CAP) fullDates.push(dates[idx]);
+            return count;
+          });
+          if (!params.allowExceedDailyCap && fullDates.length > 0) {
+            throw new BusinessValidationError(
+              `วันที่ ${fullDates.join(', ')} มีผู้จองวันลาครบ ${DAILY_LEAVE_HARD_CAP} คนแล้ว`
+            );
+          }
+          dates.forEach((d, idx) => {
+            const nextCount = Math.min(DAILY_LEAVE_HARD_CAP, currentCounts[idx] + 1);
+            tx.set(countRefs[idx], {
+              date: d,
+              count: nextCount,
+              updatedAt: serverTimestamp(),
+            });
+          });
+        }
+
+        tx.set(reqRef, payload);
+        tx.set(covRef, {
+          requestId,
+          createdByUid: applicant.uid,
+          applicantName: clampString(applicant.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+          departmentGroup: applicant.departmentGroup,
+          leaveType: primaryLeaveType,
+          startDate: effectiveStartDate,
+          endDate: effectiveEndDate,
+          ...storedSelectedDates,
+          ...storedDayLeaveTypes,
+          dayPortion: effectivePortion,
+          status: row.status,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (shouldDeductQuota && appSnap?.exists()) {
+          const appData = appSnap.data() as UserProfile;
+          const usageByType = computeQuotaUsageByType(
+            {
+              leaveType: primaryLeaveType,
+              startDate: effectiveStartDate,
+              endDate: effectiveEndDate,
+              selectedDates: dates,
+              dayDetails,
+              dayPortion: effectivePortion,
+              totalDays: effectiveDays,
+            },
+            holidays
+          );
+          const quotaPatch = buildQuotaDeltaUpdate(appData, usageByType);
+          if (quotaPatch) {
+            tx.update(applicantRef, quotaPatch);
+          }
+        }
+      });
+
+      createdCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        applicantName,
+        leaveSummary: summaryLabel,
+        outcome: 'created',
+        detail:
+          params.deductQuotaBalances && row.status === 'approved'
+            ? 'นำเข้าใบลาและปรับยอดวันลาเรียบร้อย'
+            : 'นำเข้าข้อมูลวันลาเรียบร้อย',
+      });
+    } catch (err) {
+      failedCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        applicantName,
+        leaveSummary: summaryLabel,
+        outcome: 'failed',
+        detail: err instanceof Error ? err.message : 'ไม่สามารถบันทึกข้อมูลวันลาได้',
+      });
+    }
+  }
+
+  if (createdCount > 0) {
+    await writeAuditLog({
+      actorUid: params.actorUser.uid,
+      actorName: params.actorUser.displayName,
+      action: 'admin_csv_import_leaves',
+      targetType: 'leave_request_batch',
+      targetId: `csv_leave_${Date.now().toString(36)}`,
+      summary: `นำเข้าข้อมูลการลาจาก CSV: สำเร็จ ${createdCount} · ข้าม ${skippedCount} · ไม่สำเร็จ ${failedCount}`,
+      reviewerUids,
+    }).catch(() => undefined);
+  }
+
+  return {
+    createdCount,
+    skippedCount,
+    failedCount,
+    results,
+  };
 }
 
 export async function adminUpdateLeaveRequest(params: {

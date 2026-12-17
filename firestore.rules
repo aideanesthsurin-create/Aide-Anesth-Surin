@@ -804,13 +804,13 @@ service cloud.firestore {
       allow create: if isActiveMember() && isValidDateId(dateIso) &&
         isValidDailyLeaveCount(incoming(), dateIso) &&
         incoming().updatedAt == request.time &&
-        (incoming().count == 1 || isAdmin());
+        (incoming().count == 1 || isHrOrAdmin());
       allow update: if isActiveMember() && isValidDateId(dateIso) &&
         isValidDailyLeaveCount(incoming(), dateIso) &&
         incoming().date == existing().date &&
         incoming().updatedAt == request.time &&
         (
-          isAdmin() ||
+          isHrOrAdmin() ||
           (
             incoming().count >= 0 &&
             incoming().count <= 3 &&
@@ -847,7 +847,7 @@ service cloud.firestore {
             exists(/databases/$(database)/documents/users/$(request.auth.uid))
           ) ||
           (
-            isAdmin() &&
+            isHrOrAdmin() &&
             (!('reviewedAt' in incoming()) || incoming().reviewedAt == request.time) &&
             exists(/databases/$(database)/documents/users/$(incoming().applicantUid))
           )
@@ -912,7 +912,7 @@ service cloud.firestore {
         isValidLeaveCoverageSlot(incoming(), requestId) &&
         (
           (incoming().createdByUid == request.auth.uid && incoming().status == 'pending') ||
-          isAdmin()
+          isHrOrAdmin()
         ) &&
         (!('createdAt' in incoming()) || incoming().createdAt == request.time) &&
         incoming().updatedAt == request.time;

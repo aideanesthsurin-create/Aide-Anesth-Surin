@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   Database,
+  Download,
   Edit3,
   FileSpreadsheet,
   History,
@@ -30,11 +31,16 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AnimatedNumber } from './AnimatedNumber';
+import { LeaveCsvImportModal } from './LeaveCsvImportModal';
 import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { ResilientImage } from './ResilientImage';
 import { StaffAvatar } from './StaffAvatar';
+import { StaffCsvImportModal } from './StaffCsvImportModal';
 import { WelcomePopupStudio } from './WelcomePopupStudio';
+import { auth } from '../lib/firebase';
+import { exportLeaveCsvTemplate } from '../lib/leaveCsv';
+import { exportStaffCsvTemplate } from '../lib/staffCsv';
 import {
   calculateMixedDaysForEntries,
   DEFAULT_THAI_HOLIDAYS,
@@ -73,6 +79,7 @@ import {
 import {
   ACTIVITY_CATEGORY_LABELS,
   ANNOUNCEMENT_CATEGORY_LABELS,
+  BOOTSTRAP_ADMIN_EMAIL,
   DAILY_LEAVE_HARD_CAP,
   DAY_PORTION_LABELS,
   DEFAULT_BOOKING_DEADLINES,
@@ -224,6 +231,8 @@ export function AdminBackofficeView({
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<'all' | UserRole>('all');
   const [showCreateStaff, setShowCreateStaff] = useState(false);
+  const [showCsvImportModal, setShowCsvImportModal] = useState(false);
+  const [showLeaveCsvImportModal, setShowLeaveCsvImportModal] = useState(false);
   const [creatingStaff, setCreatingStaff] = useState(false);
   const [newStaffForm, setNewStaffForm] = useState({
     customUid: '',
@@ -1665,15 +1674,35 @@ export function AdminBackofficeView({
                 สร้าง แก้ไข หรือลบบัญชีบุคลากร พร้อมกำหนดบทบาท (เจ้าหน้าที่ / หัวหน้างาน / HR / แอดมิน) และสิทธิวันลารายบุคคล
               </p>
             </div>
-            <motion.button
-              whileTap={{ scale: 0.98 }}
-              type="button"
-              onClick={() => setShowCreateStaff(true)}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <UserPlus className="w-4 h-4" />
-              เพิ่มบุคลากรใหม่
-            </motion.button>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={exportStaffCsvTemplate}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-4 h-4 text-violet-800" />
+                ตัวอย่าง CSV บุคลากร
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={() => setShowCsvImportModal(true)}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-violet-50 border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4" />
+                นำเข้าบุคลากร CSV
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={() => setShowCreateStaff(true)}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-4 h-4" />
+                เพิ่มบุคลากรใหม่
+              </motion.button>
+            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3">
@@ -1946,15 +1975,35 @@ export function AdminBackofficeView({
                 ทุกการเพิ่ม แก้ไข หรือลบคำขอลาจะปรับยอดวันลาคงเหลือและโควต้า 3 คน/วันให้อัตโนมัติแบบ Atomic Transaction
               </p>
             </div>
-            <motion.button
-              whileTap={{ scale: 0.98 }}
-              type="button"
-              onClick={() => setShowCreateRequest(true)}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              สร้างคำขอลาแทนเจ้าหน้าที่
-            </motion.button>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={exportLeaveCsvTemplate}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                <Download className="w-4 h-4 text-violet-800" />
+                ตัวอย่าง CSV วันลา
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={() => setShowLeaveCsvImportModal(true)}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-violet-50 border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap"
+              >
+                <Upload className="w-4 h-4" />
+                นำเข้าวันลา CSV
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                onClick={() => setShowCreateRequest(true)}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                สร้างคำขอลาแทนเจ้าหน้าที่
+              </motion.button>
+            </div>
           </div>
 
           <div className="flex flex-col sm:flex-row gap-3">
@@ -5100,6 +5149,36 @@ export function AdminBackofficeView({
           />
         )}
       </AnimatePresence>
+
+      {/* MODAL: BULK CSV STAFF IMPORT & SAMPLE EXPORT */}
+      <StaffCsvImportModal
+        open={showCsvImportModal}
+        onClose={() => setShowCsvImportModal(false)}
+        existingUsers={allUsers}
+        actorCanAssignAdmin={
+          currentUser.role === 'admin' ||
+          Boolean(
+            auth.currentUser?.emailVerified &&
+              auth.currentUser?.email === BOOTSTRAP_ADMIN_EMAIL
+          )
+        }
+        onImportCompleted={(summaryText) => {
+          setFeedback({ type: 'ok', text: summaryText });
+        }}
+      />
+
+      {/* MODAL: BULK CSV LEAVE IMPORT & SAMPLE EXPORT */}
+      <LeaveCsvImportModal
+        open={showLeaveCsvImportModal}
+        onClose={() => setShowLeaveCsvImportModal(false)}
+        actorUser={currentUser}
+        existingUsers={allUsers}
+        existingRequests={allRequests}
+        customHolidays={customHolidays}
+        onImportCompleted={(summaryText) => {
+          setFeedback({ type: 'ok', text: summaryText });
+        }}
+      />
     </div>
   );
 }

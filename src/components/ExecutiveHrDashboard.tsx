@@ -33,13 +33,17 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { AnimatedNumber } from './AnimatedNumber';
 import { ExecutiveAnalyticsTab } from './ExecutiveAnalyticsTab';
+import { LeaveCsvImportModal } from './LeaveCsvImportModal';
 import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
 import { ResilientImage } from './ResilientImage';
 import { StaffAvatar } from './StaffAvatar';
+import { StaffCsvImportModal } from './StaffCsvImportModal';
 import { WelcomePopupStudio } from './WelcomePopupStudio';
 import { DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import { auth } from '../lib/firebase';
+import { exportLeaveCsvTemplate } from '../lib/leaveCsv';
+import { exportStaffCsvTemplate } from '../lib/staffCsv';
 import {
   broadcastNewsNotification,
   createShiftAssignment,
@@ -62,6 +66,7 @@ import {
 } from '../lib/leaveService';
 import {
   ANNOUNCEMENT_CATEGORY_LABELS,
+  BOOTSTRAP_ADMIN_EMAIL,
   DAY_PORTION_LABELS,
   DEFAULT_BOOKING_DEADLINES,
   DEFAULT_WELCOME_POPUP_CONFIG,
@@ -238,6 +243,8 @@ export function ExecutiveHrDashboard({
   const [reviewingId, setReviewingId] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
   const [printingRequest, setPrintingRequest] = useState<LeaveRequest | null>(null);
+  const [showCsvImportModal, setShowCsvImportModal] = useState<boolean>(false);
+  const [showLeaveCsvImportModal, setShowLeaveCsvImportModal] = useState<boolean>(false);
   const [regNoteById, setRegNoteById] = useState<Record<string, string>>({});
   const [reviewingRegId, setReviewingRegId] = useState<string | null>(null);
 
@@ -1303,12 +1310,38 @@ export function ExecutiveHrDashboard({
             className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start"
           >
             <section className="lg:col-span-7 surface-soft rounded-3xl p-6 sm:p-8">
-              <h2 className="text-lg font-bold text-slate-900 mb-1">
-                คิวพิจารณาอนุมัติวันลา (แจ้งเตือน Email & LINE อัตโนมัติ)
-              </h2>
-              <p className="text-xs text-slate-500 mb-6">
-                เมื่อกดอนุมัติ ระบบจะตัดยอดวันลาคงเหลือของบุคลากรและส่งการแจ้งเตือนทันที
-              </p>
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 mb-6">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900 mb-1">
+                    คิวพิจารณาอนุมัติวันลา (แจ้งเตือน Email & LINE อัตโนมัติ)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    เมื่อกดอนุมัติ ระบบจะตัดยอดวันลาคงเหลือของบุคลากรและส่งการแจ้งเตือนทันที
+                  </p>
+                </div>
+                {canManageRolesAndQuotas && (
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <motion.button
+                      whileTap={{ scale: 0.98 }}
+                      type="button"
+                      onClick={exportLeaveCsvTemplate}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5 text-violet-800" />
+                      ตัวอย่าง CSV วันลา
+                    </motion.button>
+                    <motion.button
+                      whileTap={{ scale: 0.98 }}
+                      type="button"
+                      onClick={() => setShowLeaveCsvImportModal(true)}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 bg-violet-50 border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      นำเข้าวันลา CSV
+                    </motion.button>
+                  </div>
+                )}
+              </div>
 
               {pendingRequests.length === 0 ? (
                 <div className="border border-dashed border-slate-200 rounded-xl p-10 text-center">
@@ -1833,6 +1866,28 @@ export function ExecutiveHrDashboard({
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
+                {canManageRolesAndQuotas && (
+                  <>
+                    <motion.button
+                      whileTap={{ scale: 0.98 }}
+                      type="button"
+                      onClick={exportStaffCsvTemplate}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                    >
+                      <Download className="w-4 h-4 text-violet-800" />
+                      ตัวอย่าง CSV บุคลากร
+                    </motion.button>
+                    <motion.button
+                      whileTap={{ scale: 0.98 }}
+                      type="button"
+                      onClick={() => setShowCsvImportModal(true)}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-violet-50 border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-100 cursor-pointer whitespace-nowrap"
+                    >
+                      <Upload className="w-4 h-4" />
+                      นำเข้าบุคลากร CSV
+                    </motion.button>
+                  </>
+                )}
                 <motion.button
                   whileTap={{ scale: 0.98 }}
                   type="button"
@@ -3813,6 +3868,40 @@ export function ExecutiveHrDashboard({
           />
         )}
       </AnimatePresence>
+
+      {/* Bulk CSV Staff Import & Sample Export Modal */}
+      {canManageRolesAndQuotas && (
+        <StaffCsvImportModal
+          open={showCsvImportModal}
+          onClose={() => setShowCsvImportModal(false)}
+          existingUsers={allUsers}
+          actorCanAssignAdmin={
+            currentUser.role === 'admin' ||
+            Boolean(
+              auth.currentUser?.emailVerified &&
+                auth.currentUser?.email === BOOTSTRAP_ADMIN_EMAIL
+            )
+          }
+          onImportCompleted={(summaryText) => {
+            setActionFeedback(summaryText);
+          }}
+        />
+      )}
+
+      {/* Bulk CSV Leave Import & Sample Export Modal */}
+      {canManageRolesAndQuotas && (
+        <LeaveCsvImportModal
+          open={showLeaveCsvImportModal}
+          onClose={() => setShowLeaveCsvImportModal(false)}
+          actorUser={currentUser}
+          existingUsers={allUsers}
+          existingRequests={allRequests}
+          customHolidays={customHolidays}
+          onImportCompleted={(summaryText) => {
+            setActionFeedback(summaryText);
+          }}
+        />
+      )}
     </div>
   );
 }
