@@ -238,6 +238,222 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidWebImageUrl(url) {
+      return url is string && url.size() <= 300 && (
+        url == '' ||
+        url.matches('^(/api/media/|/src/assets/|/assets/|https://).*')
+      );
+    }
+
+    function isValidWebsiteHeroStat(item) {
+      return item is map &&
+        item.keys().hasAll(['label', 'value', 'sub', 'accent']) &&
+        item.keys().hasOnly(['label', 'value', 'sub', 'accent']) &&
+        item.label is string && item.label.size() >= 1 && item.label.size() <= 120 &&
+        item.value is string && item.value.size() >= 1 && item.value.size() <= 60 &&
+        item.sub is string && item.sub.size() <= 120 &&
+        item.accent is bool;
+    }
+
+    function isValidWebsiteHero(hero) {
+      return hero is map &&
+        hero.keys().hasAll(['eyebrow', 'title', 'description', 'imageUrl', 'overlayTag', 'overlayCaption', 'stats']) &&
+        hero.keys().hasOnly(['eyebrow', 'title', 'description', 'imageUrl', 'overlayTag', 'overlayCaption', 'stats']) &&
+        hero.eyebrow is string && hero.eyebrow.size() <= 200 &&
+        hero.title is string && hero.title.size() >= 1 && hero.title.size() <= 160 &&
+        hero.description is string && hero.description.size() <= 800 &&
+        isValidWebImageUrl(hero.imageUrl) &&
+        hero.overlayTag is string && hero.overlayTag.size() <= 160 &&
+        hero.overlayCaption is string && hero.overlayCaption.size() <= 400 &&
+        hero.stats is list && hero.stats.size() <= 8 &&
+        (hero.stats.size() == 0 || (isValidWebsiteHeroStat(hero.stats[0]) && isValidWebsiteHeroStat(hero.stats[hero.stats.size() - 1])));
+    }
+
+    function isValidWebsiteBento(bento) {
+      return bento is map &&
+        bento.keys().hasAll([
+          'sectionEyebrow', 'sectionTitle', 'primaryTag', 'primaryTitle', 'primaryDescription',
+          'primaryCtaLabel', 'secondaryTag', 'secondaryTitle', 'secondaryDescription', 'secondaryCtaLabel'
+        ]) &&
+        bento.keys().hasOnly([
+          'sectionEyebrow', 'sectionTitle', 'primaryTag', 'primaryTitle', 'primaryDescription',
+          'primaryCtaLabel', 'secondaryTag', 'secondaryTitle', 'secondaryDescription', 'secondaryCtaLabel'
+        ]) &&
+        bento.sectionEyebrow is string && bento.sectionEyebrow.size() <= 160 &&
+        bento.sectionTitle is string && bento.sectionTitle.size() <= 160 &&
+        bento.primaryTag is string && bento.primaryTag.size() <= 160 &&
+        bento.primaryTitle is string && bento.primaryTitle.size() <= 240 &&
+        bento.primaryDescription is string && bento.primaryDescription.size() <= 600 &&
+        bento.primaryCtaLabel is string && bento.primaryCtaLabel.size() <= 80 &&
+        bento.secondaryTag is string && bento.secondaryTag.size() <= 160 &&
+        bento.secondaryTitle is string && bento.secondaryTitle.size() <= 240 &&
+        bento.secondaryDescription is string && bento.secondaryDescription.size() <= 600 &&
+        bento.secondaryCtaLabel is string && bento.secondaryCtaLabel.size() <= 80;
+    }
+
+    function isValidWebsiteStage(item) {
+      return item is map &&
+        item.keys().hasAll(['id', 'step', 'title', 'detail', 'highlight', 'iconKey']) &&
+        item.keys().hasOnly(['id', 'step', 'title', 'detail', 'highlight', 'iconKey']) &&
+        isValidId(item.id) &&
+        item.step is string && item.step.size() >= 1 && item.step.size() <= 20 &&
+        item.title is string && item.title.size() >= 1 && item.title.size() <= 160 &&
+        item.detail is string && item.detail.size() <= 800 &&
+        item.highlight is string && item.highlight.size() <= 160 &&
+        item.iconKey in ['stethoscope', 'shield', 'activity', 'heart'];
+    }
+
+    function isValidWebsiteService(item) {
+      return item is map &&
+        item.keys().hasAll(['number', 'title', 'englishTitle', 'description', 'availability']) &&
+        item.keys().hasOnly(['number', 'title', 'englishTitle', 'description', 'availability']) &&
+        item.number is string && item.number.size() >= 1 && item.number.size() <= 20 &&
+        item.title is string && item.title.size() >= 1 && item.title.size() <= 160 &&
+        item.englishTitle is string && item.englishTitle.size() <= 160 &&
+        item.description is string && item.description.size() <= 800 &&
+        item.availability is string && item.availability.size() <= 160;
+    }
+
+    function isValidWebsiteOrgUnit(item) {
+      return item is map &&
+        item.keys().hasAll(['num', 'title', 'desc']) &&
+        item.keys().hasOnly(['num', 'title', 'desc']) &&
+        item.num is string && item.num.size() >= 1 && item.num.size() <= 40 &&
+        item.title is string && item.title.size() >= 1 && item.title.size() <= 160 &&
+        item.desc is string && item.desc.size() <= 600;
+    }
+
+    function isValidWebsiteAbout(about) {
+      return about is map &&
+        about.keys().hasAll([
+          'eyebrow', 'title', 'summary', 'chiefImageUrl', 'chiefRoleLabel', 'chiefName',
+          'chiefPosition', 'chiefQuote', 'vision', 'missions', 'unitsSectionTitle',
+          'unitsSectionSubtitle', 'units'
+        ]) &&
+        about.keys().hasOnly([
+          'eyebrow', 'title', 'summary', 'chiefImageUrl', 'chiefRoleLabel', 'chiefName',
+          'chiefPosition', 'chiefQuote', 'vision', 'missions', 'unitsSectionTitle',
+          'unitsSectionSubtitle', 'units'
+        ]) &&
+        about.eyebrow is string && about.eyebrow.size() <= 160 &&
+        about.title is string && about.title.size() >= 1 && about.title.size() <= 200 &&
+        about.summary is string && about.summary.size() <= 1200 &&
+        isValidWebImageUrl(about.chiefImageUrl) &&
+        about.chiefRoleLabel is string && about.chiefRoleLabel.size() <= 120 &&
+        about.chiefName is string && about.chiefName.size() <= 120 &&
+        about.chiefPosition is string && about.chiefPosition.size() <= 160 &&
+        about.chiefQuote is string && about.chiefQuote.size() <= 800 &&
+        about.vision is string && about.vision.size() <= 600 &&
+        about.missions is list && about.missions.size() <= 12 &&
+        (about.missions.size() == 0 || (about.missions[0] is string && about.missions[0].size() <= 400 && about.missions[about.missions.size() - 1] is string && about.missions[about.missions.size() - 1].size() <= 400)) &&
+        about.unitsSectionTitle is string && about.unitsSectionTitle.size() <= 160 &&
+        about.unitsSectionSubtitle is string && about.unitsSectionSubtitle.size() <= 300 &&
+        about.units is list && about.units.size() <= 16 &&
+        (about.units.size() == 0 || (isValidWebsiteOrgUnit(about.units[0]) && isValidWebsiteOrgUnit(about.units[about.units.size() - 1])));
+    }
+
+    function isValidWebsiteStaffMember(item) {
+      return item is map &&
+        item.keys().hasAll(['id', 'name', 'position', 'unit', 'specialty', 'category']) &&
+        item.keys().hasOnly(['id', 'name', 'position', 'unit', 'specialty', 'category', 'photoUrl']) &&
+        isValidId(item.id) &&
+        item.name is string && item.name.size() >= 1 && item.name.size() <= 120 &&
+        item.position is string && item.position.size() <= 160 &&
+        item.unit is string && item.unit.size() <= 160 &&
+        item.specialty is string && item.specialty.size() <= 300 &&
+        item.category in ['physician', 'nurse', 'support'] &&
+        (!('photoUrl' in item) || isValidWebImageUrl(item.photoUrl));
+    }
+
+    function isValidWebsiteStaffShowcase(staff) {
+      return staff is map &&
+        staff.keys().hasAll([
+          'banner1ImageUrl', 'banner1Label', 'banner2ImageUrl', 'banner2Label',
+          'rosterTitle', 'rosterSubtitle', 'members'
+        ]) &&
+        staff.keys().hasOnly([
+          'banner1ImageUrl', 'banner1Label', 'banner2ImageUrl', 'banner2Label',
+          'rosterTitle', 'rosterSubtitle', 'members'
+        ]) &&
+        isValidWebImageUrl(staff.banner1ImageUrl) &&
+        staff.banner1Label is string && staff.banner1Label.size() <= 160 &&
+        isValidWebImageUrl(staff.banner2ImageUrl) &&
+        staff.banner2Label is string && staff.banner2Label.size() <= 160 &&
+        staff.rosterTitle is string && staff.rosterTitle.size() <= 160 &&
+        staff.rosterSubtitle is string && staff.rosterSubtitle.size() <= 300 &&
+        staff.members is list && staff.members.size() <= 80 &&
+        (staff.members.size() == 0 || (isValidWebsiteStaffMember(staff.members[0]) && isValidWebsiteStaffMember(staff.members[staff.members.size() - 1])));
+    }
+
+    function isValidWebsiteLeavePolicy(item) {
+      return item is map &&
+        item.keys().hasAll(['type', 'civilServant', 'govEmployee', 'note']) &&
+        item.keys().hasOnly(['type', 'civilServant', 'govEmployee', 'note']) &&
+        item.type is string && item.type.size() >= 1 && item.type.size() <= 160 &&
+        item.civilServant is string && item.civilServant.size() <= 240 &&
+        item.govEmployee is string && item.govEmployee.size() <= 240 &&
+        item.note is string && item.note.size() <= 400;
+    }
+
+    function isValidWebsiteContact(contact) {
+      return contact is map &&
+        contact.keys().hasAll([
+          'addressTitle', 'addressDetail', 'phoneTitle', 'phoneDetail',
+          'infoTitle', 'infoDetail', 'infoBadge'
+        ]) &&
+        contact.keys().hasOnly([
+          'addressTitle', 'addressDetail', 'phoneTitle', 'phoneDetail',
+          'infoTitle', 'infoDetail', 'infoBadge'
+        ]) &&
+        contact.addressTitle is string && contact.addressTitle.size() <= 120 &&
+        contact.addressDetail is string && contact.addressDetail.size() <= 400 &&
+        contact.phoneTitle is string && contact.phoneTitle.size() <= 120 &&
+        contact.phoneDetail is string && contact.phoneDetail.size() <= 300 &&
+        contact.infoTitle is string && contact.infoTitle.size() <= 120 &&
+        contact.infoDetail is string && contact.infoDetail.size() <= 300 &&
+        contact.infoBadge is string && contact.infoBadge.size() <= 120;
+    }
+
+    function isValidWebsiteContentConfig(data) {
+      return data.keys().hasAll([
+          'hero', 'bento', 'stagesSectionEyebrow', 'stagesSectionTitle', 'stages',
+          'servicesSectionEyebrow', 'servicesSectionTitle', 'services', 'about',
+          'staffShowcase', 'leavePoliciesTitle', 'leavePoliciesSubtitle', 'leavePolicies',
+          'contact', 'hiddenDefaultAnnouncementIds', 'hiddenDefaultAlbumIds',
+          'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'hero', 'bento', 'stagesSectionEyebrow', 'stagesSectionTitle', 'stages',
+          'servicesSectionEyebrow', 'servicesSectionTitle', 'services', 'about',
+          'staffShowcase', 'leavePoliciesTitle', 'leavePoliciesSubtitle', 'leavePolicies',
+          'contact', 'hiddenDefaultAnnouncementIds', 'hiddenDefaultAlbumIds',
+          'updatedByName', 'updatedAt'
+        ]) &&
+        isValidWebsiteHero(data.hero) &&
+        isValidWebsiteBento(data.bento) &&
+        data.stagesSectionEyebrow is string && data.stagesSectionEyebrow.size() <= 160 &&
+        data.stagesSectionTitle is string && data.stagesSectionTitle.size() <= 160 &&
+        data.stages is list && data.stages.size() <= 10 &&
+        (data.stages.size() == 0 || (isValidWebsiteStage(data.stages[0]) && isValidWebsiteStage(data.stages[data.stages.size() - 1]))) &&
+        data.servicesSectionEyebrow is string && data.servicesSectionEyebrow.size() <= 160 &&
+        data.servicesSectionTitle is string && data.servicesSectionTitle.size() <= 160 &&
+        data.services is list && data.services.size() <= 16 &&
+        (data.services.size() == 0 || (isValidWebsiteService(data.services[0]) && isValidWebsiteService(data.services[data.services.size() - 1]))) &&
+        isValidWebsiteAbout(data.about) &&
+        isValidWebsiteStaffShowcase(data.staffShowcase) &&
+        data.leavePoliciesTitle is string && data.leavePoliciesTitle.size() <= 200 &&
+        data.leavePoliciesSubtitle is string && data.leavePoliciesSubtitle.size() <= 300 &&
+        data.leavePolicies is list && data.leavePolicies.size() <= 20 &&
+        (data.leavePolicies.size() == 0 || (isValidWebsiteLeavePolicy(data.leavePolicies[0]) && isValidWebsiteLeavePolicy(data.leavePolicies[data.leavePolicies.size() - 1]))) &&
+        isValidWebsiteContact(data.contact) &&
+        data.hiddenDefaultAnnouncementIds is list && data.hiddenDefaultAnnouncementIds.size() <= 20 &&
+        (data.hiddenDefaultAnnouncementIds.size() == 0 || isValidId(data.hiddenDefaultAnnouncementIds[0])) &&
+        data.hiddenDefaultAlbumIds is list && data.hiddenDefaultAlbumIds.size() <= 20 &&
+        (data.hiddenDefaultAlbumIds.size() == 0 || isValidId(data.hiddenDefaultAlbumIds[0])) &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidLoginRoster(data, rosterId) {
       return data.keys().hasAll(['username', 'uid', 'displayName', 'position', 'departmentGroup', 'isActive', 'updatedAt']) &&
         data.keys().hasOnly(['username', 'uid', 'displayName', 'position', 'departmentGroup', 'hasPasswordAccount', 'isActive', 'updatedAt']) &&
@@ -691,6 +907,7 @@ service cloud.firestore {
       allow get: if isValidId(docId) && (
         docId == 'welcome_popup' ||
         docId == 'org_options' ||
+        docId == 'website_content' ||
         (docId == 'reviewers' && isSignedIn()) ||
         (docId in ['staffing_rules', 'holidays', 'booking_deadlines'] && isActiveMember())
       );
@@ -735,6 +952,11 @@ service cloud.firestore {
             docId == 'org_options' &&
             isHrOrAdmin() &&
             isValidOrgOptionsConfig(incoming())
+          ) ||
+          (
+            docId == 'website_content' &&
+            isSupervisorOrHr() &&
+            isValidWebsiteContentConfig(incoming())
           )
         );
       allow delete: if false;

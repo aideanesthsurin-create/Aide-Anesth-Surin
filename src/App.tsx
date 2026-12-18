@@ -19,6 +19,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  Globe,
   Home,
   KeyRound,
   LayoutDashboard,
@@ -39,8 +40,13 @@ import { MemberRegistrationModal } from './components/MemberRegistrationModal';
 import { PortalPages, type PublicPageTab } from './components/PortalPages';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAPromptBanner';
 import { StaffAvatar } from './components/StaffAvatar';
+import { WebsiteManagementView, type WebsiteCmsTab } from './components/WebsiteManagementView';
 import { WelcomePrPopupModal } from './components/WelcomePrPopupModal';
-import { DEFAULT_ANNOUNCEMENTS } from './data/departmentContent';
+import {
+  DEFAULT_ANNOUNCEMENTS,
+  DEFAULT_WEBSITE_CONTENT_CONFIG,
+  mergeWebsiteContentConfig,
+} from './data/departmentContent';
 import {
   auth,
   db,
@@ -86,6 +92,7 @@ import {
   type StaffingGuardrailConfig,
   type UserPrivateContact,
   type UserProfile,
+  type WebsiteContentConfig,
   type WelcomePopupConfig,
   type WelcomePopupCtaTarget,
 } from './types/anesthesiology';
@@ -114,7 +121,7 @@ function isWelcomeDismissedForToday(): boolean {
 }
 
 type AppView = PublicPageTab | 'leave';
-type WorkspaceMode = 'my_leave' | 'hr_dashboard' | 'admin_console';
+type WorkspaceMode = 'my_leave' | 'hr_dashboard' | 'website_cms' | 'admin_console';
 type LoginTab = 'credentials' | 'google';
 
 const VIEW_EASE = [0.16, 1, 0.3, 1] as const;
@@ -207,6 +214,10 @@ export default function App() {
   );
   const welcomeManuallyOpenedRef = useRef<boolean>(false);
   const [popupEditorSignal, setPopupEditorSignal] = useState<number>(0);
+  const [websiteContent, setWebsiteContent] = useState<WebsiteContentConfig>(
+    DEFAULT_WEBSITE_CONTENT_CONFIG
+  );
+  const [websiteCmsTab, setWebsiteCmsTab] = useState<WebsiteCmsTab>('home');
 
   // News Alert Bell Drawer & Seen Tracking
   const [newsPopoverOpen, setNewsPopoverOpen] = useState<boolean>(false);
@@ -419,12 +430,27 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.LIST, 'login_roster')
     );
 
+    const unsubWebsiteContent = onSnapshot(
+      doc(db, 'department_config', 'website_content'),
+      (snap) => {
+        if (snap.exists()) {
+          setWebsiteContent(
+            mergeWebsiteContentConfig(snap.data() as Partial<WebsiteContentConfig>)
+          );
+        } else {
+          setWebsiteContent(DEFAULT_WEBSITE_CONTENT_CONFIG);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'department_config/website_content')
+    );
+
     return () => {
       unsubAnnouncements();
       unsubAlbums();
       unsubWelcomePopup();
       unsubOrgOptions();
       unsubLoginRoster();
+      unsubWebsiteContent();
     };
   }, []);
 
@@ -953,7 +979,9 @@ export default function App() {
   const combinedNewsForBell = useMemo(() => {
     const map = new Map<string, Announcement>();
     for (const item of DEFAULT_ANNOUNCEMENTS) {
-      map.set(item.announcementId, item as Announcement);
+      if (!websiteContent.hiddenDefaultAnnouncementIds.includes(item.announcementId)) {
+        map.set(item.announcementId, item as Announcement);
+      }
     }
     for (const item of liveAnnouncements) {
       map.set(item.announcementId, item);
@@ -962,7 +990,7 @@ export default function App() {
       .filter((a) => a.isPublished)
       .sort((a, b) => b.publishedDate.localeCompare(a.publishedDate))
       .slice(0, 6);
-  }, [liveAnnouncements]);
+  }, [liveAnnouncements, websiteContent.hiddenDefaultAnnouncementIds]);
 
   const unreadNewsCount = useMemo(
     () =>
@@ -1215,12 +1243,17 @@ export default function App() {
     }
   }
 
+  function handleOpenWebsiteCms(tab: WebsiteCmsTab = 'home') {
+    setWebsiteCmsTab(tab);
+    setWorkspaceMode('website_cms');
+    switchView('leave');
+  }
+
   function handleOpenPopupStudio() {
     setPopupEditorSignal((prev) => prev + 1);
-    if (isAdminUser) {
-      setWorkspaceMode('admin_console');
-    } else if (isPrivilegedRole) {
-      setWorkspaceMode('hr_dashboard');
+    if (isPrivilegedRole) {
+      setWebsiteCmsTab('popup');
+      setWorkspaceMode('website_cms');
     }
     switchView('leave');
   }
@@ -1424,15 +1457,28 @@ export default function App() {
                     ออกจากระบบ
                   </motion.button>
                 ) : (
-                  <motion.button
-                    whileTap={{ scale: 0.97 }}
-                    type="button"
-                    onClick={() => switchView('leave')}
-                    className="inline-flex items-center gap-2 min-h-[40px] pl-1.5 pr-3.5 py-1 text-xs font-semibold text-white lux-btn-royal lux-gloss-sheen rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <StaffAvatar photoUrl={profile.photoUrl} name={profile.displayName} size="xs" />
-                    <span>ระบบจองวันลา</span>
-                  </motion.button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isPrivilegedRole && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenWebsiteCms('home')}
+                        title="จัดการเนื้อหาเว็บไซต์สาธารณะ (CRUD)"
+                        className="hidden sm:inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 text-xs font-semibold text-violet-950 bg-white/95 hover:bg-violet-50 border border-amber-300/70 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer shadow-xs"
+                      >
+                        <Globe className="w-3.5 h-3.5 text-amber-600" />
+                        <span>จัดการเว็บไซต์</span>
+                      </button>
+                    )}
+                    <motion.button
+                      whileTap={{ scale: 0.97 }}
+                      type="button"
+                      onClick={() => switchView('leave')}
+                      className="inline-flex items-center gap-2 min-h-[40px] pl-1.5 pr-3.5 py-1 text-xs font-semibold text-white lux-btn-royal lux-gloss-sheen rounded-xl transition-all whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <StaffAvatar photoUrl={profile.photoUrl} name={profile.displayName} size="xs" />
+                      <span>ระบบจองวันลา</span>
+                    </motion.button>
+                  </div>
                 )
               ) : (
                 <div className="flex items-center gap-2 shrink-0">
@@ -1479,6 +1525,7 @@ export default function App() {
                   onOpenLeaveSystem={() => switchView('leave')}
                   liveAnnouncements={liveAnnouncements}
                   liveAlbums={liveAlbums}
+                  websiteContent={websiteContent}
                   currentUser={profile}
                   isVerifiedSignedIn={isAuthorizedSession(firebaseUser)}
                   canManageContent={isPrivilegedRole}
@@ -1486,6 +1533,7 @@ export default function App() {
                   onSignInForFeedback={() => openSignInModal(false, 'credentials')}
                   onOpenWelcomePopup={handleOpenWelcomePopup}
                   onOpenPopupStudio={isPrivilegedRole ? handleOpenPopupStudio : undefined}
+                  onOpenWebsiteCms={isPrivilegedRole ? handleOpenWebsiteCms : undefined}
                 />
               </motion.div>
             ) : !authReady || loadingProfile ? (
@@ -1891,6 +1939,7 @@ export default function App() {
                           [
                             { id: 'my_leave', label: 'จองวันลาของฉัน', icon: CalendarCheck },
                             { id: 'hr_dashboard', label: 'แดชบอร์ดหัวหน้างานและ HR', icon: LayoutDashboard },
+                            { id: 'website_cms', label: 'จัดการเว็บไซต์ (CRUD)', icon: Globe },
                             ...(isAdminUser
                               ? [{ id: 'admin_console' as const, label: 'หลังบ้านแอดมิน (CRUD)', icon: Database }]
                               : []),
@@ -2018,6 +2067,26 @@ export default function App() {
                         memberRegistrations={allRegistrations}
                         welcomePopupConfig={welcomePopupConfig}
                         popupEditorSignal={popupEditorSignal}
+                      />
+                    </motion.div>
+                  ) : workspaceMode === 'website_cms' && isPrivilegedRole ? (
+                    <motion.div
+                      key="website_cms"
+                      initial={{ opacity: 0, y: 8 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: -6 }}
+                      transition={{ duration: 0.2, ease: VIEW_EASE }}
+                    >
+                      <WebsiteManagementView
+                        currentUser={profile}
+                        websiteContent={websiteContent}
+                        liveAnnouncements={liveAnnouncements}
+                        allAnnouncementsAdmin={resolvedAllAnnouncements}
+                        liveAlbums={liveAlbums}
+                        allAlbumsAdmin={resolvedAllAlbums}
+                        welcomePopupConfig={welcomePopupConfig}
+                        initialTab={websiteCmsTab}
+                        onPreviewPublicTab={(tab) => switchView(tab)}
                       />
                     </motion.div>
                   ) : (

@@ -255,6 +255,136 @@ export const DEFAULT_WELCOME_POPUP_CONFIG: WelcomePopupConfig = {
   updatedByName: 'กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์',
 };
 
+export type WebsiteStageIconKey = 'stethoscope' | 'shield' | 'activity' | 'heart';
+export type WebsiteStaffCategory = 'physician' | 'nurse' | 'support';
+
+export interface WebsiteHeroStat {
+  label: string;
+  value: string;
+  sub: string;
+  accent: boolean;
+}
+
+export interface WebsiteHeroConfig {
+  eyebrow: string;
+  title: string;
+  description: string;
+  imageUrl: string;
+  overlayTag: string;
+  overlayCaption: string;
+  stats: WebsiteHeroStat[];
+}
+
+export interface WebsiteBentoConfig {
+  sectionEyebrow: string;
+  sectionTitle: string;
+  primaryTag: string;
+  primaryTitle: string;
+  primaryDescription: string;
+  primaryCtaLabel: string;
+  secondaryTag: string;
+  secondaryTitle: string;
+  secondaryDescription: string;
+  secondaryCtaLabel: string;
+}
+
+export interface WebsiteStageItem {
+  id: string;
+  step: string;
+  title: string;
+  detail: string;
+  highlight: string;
+  iconKey: WebsiteStageIconKey;
+}
+
+export interface WebsiteServiceItem {
+  number: string;
+  title: string;
+  englishTitle: string;
+  description: string;
+  availability: string;
+}
+
+export interface WebsiteOrgUnitItem {
+  num: string;
+  title: string;
+  desc: string;
+}
+
+export interface WebsiteAboutConfig {
+  eyebrow: string;
+  title: string;
+  summary: string;
+  chiefImageUrl: string;
+  chiefRoleLabel: string;
+  chiefName: string;
+  chiefPosition: string;
+  chiefQuote: string;
+  vision: string;
+  missions: string[];
+  unitsSectionTitle: string;
+  unitsSectionSubtitle: string;
+  units: WebsiteOrgUnitItem[];
+}
+
+export interface WebsitePublicStaffMember {
+  id: string;
+  name: string;
+  position: string;
+  unit: string;
+  specialty: string;
+  category: WebsiteStaffCategory;
+  photoUrl?: string;
+}
+
+export interface WebsiteStaffShowcaseConfig {
+  banner1ImageUrl: string;
+  banner1Label: string;
+  banner2ImageUrl: string;
+  banner2Label: string;
+  rosterTitle: string;
+  rosterSubtitle: string;
+  members: WebsitePublicStaffMember[];
+}
+
+export interface WebsiteLeavePolicyItem {
+  type: string;
+  civilServant: string;
+  govEmployee: string;
+  note: string;
+}
+
+export interface WebsiteContactConfig {
+  addressTitle: string;
+  addressDetail: string;
+  phoneTitle: string;
+  phoneDetail: string;
+  infoTitle: string;
+  infoDetail: string;
+  infoBadge: string;
+}
+
+export interface WebsiteContentConfig {
+  hero: WebsiteHeroConfig;
+  bento: WebsiteBentoConfig;
+  stagesSectionEyebrow: string;
+  stagesSectionTitle: string;
+  stages: WebsiteStageItem[];
+  servicesSectionEyebrow: string;
+  servicesSectionTitle: string;
+  services: WebsiteServiceItem[];
+  about: WebsiteAboutConfig;
+  staffShowcase: WebsiteStaffShowcaseConfig;
+  leavePoliciesTitle: string;
+  leavePoliciesSubtitle: string;
+  leavePolicies: WebsiteLeavePolicyItem[];
+  contact: WebsiteContactConfig;
+  hiddenDefaultAnnouncementIds: string[];
+  hiddenDefaultAlbumIds: string[];
+  updatedByName?: string;
+  updatedAt?: Timestamp | null;
+}
+
 export interface LeaveDayDetail {
   date: string; // YYYY-MM-DD
   leaveType: LeaveType;

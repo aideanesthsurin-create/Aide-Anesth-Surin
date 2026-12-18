@@ -12,6 +12,7 @@ import {
   Edit3,
   FileCheck2,
   FileText,
+  Globe,
   HeartHandshake,
   ImagePlus,
   Layers,
@@ -33,12 +34,10 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  CLINICAL_SERVICES,
   DEFAULT_ACTIVITY_ALBUMS,
   DEFAULT_ANNOUNCEMENTS,
   DEPARTMENT_IMAGES,
-  GOVERNMENT_LEAVE_POLICIES,
-  PUBLIC_ROSTER_HIGHLIGHTS,
+  mergeWebsiteContentConfig,
 } from '../data/departmentContent';
 import {
   calculateWorkingDaysWithHolidays,
@@ -51,6 +50,7 @@ import {
   deleteActivityAlbum,
   publishAnnouncement,
   removeAnnouncement,
+  saveWebsiteContentConfig,
   submitItaFeedback,
   updateActivityAlbum,
   uploadPublicMediaImage,
@@ -69,8 +69,11 @@ import {
   type ItaFeedbackCategory,
   type ItaFeedbackItem,
   type UserProfile,
+  type WebsiteContentConfig,
+  type WebsiteStageIconKey,
 } from '../types/anesthesiology';
 import { ResilientImage } from './ResilientImage';
+import type { WebsiteCmsTab } from './WebsiteManagementView';
 
 export type PublicPageTab = 'home' | 'about' | 'staff' | 'news' | 'gallery';
 
@@ -80,6 +83,7 @@ interface PortalPagesProps {
   onOpenLeaveSystem: () => void;
   liveAnnouncements: Announcement[];
   liveAlbums?: ActivityAlbumItem[];
+  websiteContent?: WebsiteContentConfig;
   currentUser?: UserProfile | null;
   isVerifiedSignedIn?: boolean;
   canManageContent?: boolean;
@@ -87,48 +91,17 @@ interface PortalPagesProps {
   onSignInForFeedback?: () => void;
   onOpenWelcomePopup?: () => void;
   onOpenPopupStudio?: () => void;
+  onOpenWebsiteCms?: (tab?: WebsiteCmsTab) => void;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
 
-const PERIOPERATIVE_STAGES = [
-  {
-    id: 'pac',
-    step: '01',
-    title: 'ประเมินก่อนผ่าตัด (PAC)',
-    detail:
-      'ซักประวัติโรคประจำตัว การแพ้ยา และประเมินทางเดินหายใจโดยวิสัญญีแพทย์ เพื่อเลือกวิธีระงับความรู้สึกที่ปลอดภัยที่สุดสำหรับผู้ป่วยแต่ละราย',
-    highlight: 'อาคารผู้ป่วยนอก · จันทร์–ศุกร์ 08:30–16:00 น.',
-    icon: Stethoscope,
-  },
-  {
-    id: 'prep',
-    step: '02',
-    title: 'ตรวจสอบความปลอดภัยก่อนเริ่ม',
-    detail:
-      'ทีมวิสัญญีตรวจสอบเครื่องดมยาสลบ เครื่องเฝ้าระวังสัญญาณชีพ ยาช่วยชีวิต และปฏิบัติตาม Surgical Safety Checklist ก่อนนำผู้ป่วยเข้าห้องผ่าตัด',
-    highlight: 'มาตรฐานความปลอดภัยห้องผ่าตัด HA / WHO',
-    icon: ShieldCheck,
-  },
-  {
-    id: 'intraop',
-    step: '03',
-    title: 'ระงับความรู้สึกตลอดการผ่าตัด',
-    detail:
-      'ดูแลระดับความรู้สึกตัว การหายใจ ระบบไหลเวียนโลหิต และสมดุลสารน้ำอย่างต่อเนื่องแบบวินาทีต่อวินาทีโดยวิสัญญีแพทย์และพยาบาลวิสัญญี',
-    highlight: 'ห้องผ่าตัดหลัก 14 ห้อง · ฉุกเฉิน 24 ชั่วโมง',
-    icon: Activity,
-  },
-  {
-    id: 'pacu',
-    step: '04',
-    title: 'ฟื้นตัวและระงับปวด (PACU)',
-    detail:
-      'บริบาลผู้ป่วยหลังผ่าตัดจนฟื้นตัวดี สัญญาณชีพคงที่ ควบคุมอาการปวดด้วยทีม Acute Pain Service ก่อนส่งกลับหอผู้ป่วยอย่างปลอดภัย',
-    highlight: 'หน่วย PACU 12 เตียง · ติดตามความปวดต่อเนื่อง',
-    icon: HeartHandshake,
-  },
-] as const;
+const STAGE_ICON_MAP: Record<WebsiteStageIconKey, typeof Stethoscope> = {
+  stethoscope: Stethoscope,
+  shield: ShieldCheck,
+  activity: Activity,
+  heart: HeartHandshake,
+};
 
 function getCurrentHospitalShift(): { label: string; timeRange: string } {
   const hour = new Date().getHours();
@@ -147,6 +120,7 @@ export function PortalPages({
   onOpenLeaveSystem,
   liveAnnouncements,
   liveAlbums = [],
+  websiteContent,
   currentUser,
   isVerifiedSignedIn = false,
   canManageContent = false,
@@ -154,7 +128,9 @@ export function PortalPages({
   onSignInForFeedback,
   onOpenWelcomePopup,
   onOpenPopupStudio,
+  onOpenWebsiteCms,
 }: PortalPagesProps) {
+  const content = useMemo(() => mergeWebsiteContentConfig(websiteContent), [websiteContent]);
   const [newsCategory, setNewsCategory] = useState<'all' | AnnouncementCategory>('all');
   const [albumCategory, setAlbumCategory] = useState<'all' | ActivityCategory>('all');
   const [staffUnitFilter, setStaffUnitFilter] = useState<'all' | 'physician' | 'nurse' | 'support'>('all');
@@ -224,13 +200,15 @@ export function PortalPages({
       [
         ...liveAnnouncements,
         ...DEFAULT_ANNOUNCEMENTS.filter(
-          (def) => !liveAnnouncements.some((live) => live.announcementId === def.announcementId)
+          (def) =>
+            !liveAnnouncements.some((live) => live.announcementId === def.announcementId) &&
+            !content.hiddenDefaultAnnouncementIds.includes(def.announcementId)
         ),
       ].sort((a, b) => {
         if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
         return b.publishedDate.localeCompare(a.publishedDate);
       }),
-    [liveAnnouncements]
+    [liveAnnouncements, content.hiddenDefaultAnnouncementIds]
   );
 
   const filteredAnnouncements = useMemo(
@@ -246,13 +224,15 @@ export function PortalPages({
       [
         ...liveAlbums,
         ...DEFAULT_ACTIVITY_ALBUMS.filter(
-          (def) => !liveAlbums.some((live) => live.albumId === def.albumId)
+          (def) =>
+            !liveAlbums.some((live) => live.albumId === def.albumId) &&
+            !content.hiddenDefaultAlbumIds.includes(def.albumId)
         ),
       ].sort((a, b) => {
         if (a.isPinned !== b.isPinned) return a.isPinned ? -1 : 1;
         return b.eventDate.localeCompare(a.eventDate);
       }),
-    [liveAlbums]
+    [liveAlbums, content.hiddenDefaultAlbumIds]
   );
 
   const filteredAlbums = useMemo(
@@ -263,15 +243,19 @@ export function PortalPages({
     [combinedAlbums, albumCategory]
   );
 
-  const filteredStaff = PUBLIC_ROSTER_HIGHLIGHTS.filter((member) => {
+  const filteredStaff = content.staffShowcase.members.filter((member) => {
     if (staffUnitFilter === 'all') return true;
+    if (member.category) return member.category === staffUnitFilter;
     if (staffUnitFilter === 'physician') return member.unit.includes('วิสัญญีแพทย์');
     if (staffUnitFilter === 'nurse') return member.unit.includes('พยาบาล') || member.unit.includes('PACU');
     return member.unit.includes('บริหารทั่วไป');
   });
 
   const activeStage =
-    PERIOPERATIVE_STAGES.find((s) => s.id === activeStageId) || PERIOPERATIVE_STAGES[0];
+    content.stages.find((s) => s.id === activeStageId) || content.stages[0] || null;
+  const ActiveStageIcon = activeStage
+    ? STAGE_ICON_MAP[activeStage.iconKey] || Stethoscope
+    : Stethoscope;
 
   const breakingHeadline = combinedAnnouncements[0] || null;
 
@@ -405,15 +389,32 @@ export function PortalPages({
     setPrNotice(null);
     try {
       if (editingNews) {
-        await adminUpdateAnnouncement(editingNews, {
-          title: prTitle,
-          category: prCategory,
-          summary: prSummary,
-          imageUrl: prImageUrl,
-          publishedDate: prDate,
-          isPinned: prPinned,
-          isPublished: true,
-        });
+        const isExistingFirestore = liveAnnouncements.some(
+          (a) => a.announcementId === editingNews.announcementId
+        );
+        if (isExistingFirestore) {
+          await adminUpdateAnnouncement(editingNews, {
+            title: prTitle,
+            category: prCategory,
+            summary: prSummary,
+            imageUrl: prImageUrl,
+            publishedDate: prDate,
+            isPinned: prPinned,
+            isPublished: true,
+          });
+        } else {
+          await publishAnnouncement({
+            announcementId: editingNews.announcementId,
+            author: currentUser,
+            title: prTitle,
+            category: prCategory,
+            summary: prSummary,
+            imageUrl: prImageUrl,
+            publishedDate: prDate,
+            isPinned: prPinned,
+            isPublished: true,
+          });
+        }
       } else {
         await publishAnnouncement({
           author: currentUser,
@@ -482,11 +483,31 @@ export function PortalPages({
   }
 
   async function handleDeleteLiveNews(item: Announcement) {
-    if (!canManageContent) return;
+    if (!canManageContent || !currentUser) return;
     setPrNotice(null);
     try {
-      await removeAnnouncement(item.announcementId);
-      setPrNotice({ type: 'ok', text: `ลบข่าว "${item.title}" ออกจากระบบคลาวด์แล้ว` });
+      const isExistingFirestore = liveAnnouncements.some(
+        (a) => a.announcementId === item.announcementId
+      );
+      if (isExistingFirestore) {
+        await removeAnnouncement(item.announcementId);
+      }
+      const isStarter = DEFAULT_ANNOUNCEMENTS.some(
+        (d) => d.announcementId === item.announcementId
+      );
+      if (isStarter && !content.hiddenDefaultAnnouncementIds.includes(item.announcementId)) {
+        await saveWebsiteContentConfig({
+          actor: currentUser,
+          config: {
+            ...content,
+            hiddenDefaultAnnouncementIds: [
+              ...content.hiddenDefaultAnnouncementIds,
+              item.announcementId,
+            ],
+          },
+        });
+      }
+      setPrNotice({ type: 'ok', text: `ลบข่าว "${item.title}" ออกจากหน้าเว็บไซต์แล้ว` });
     } catch (err) {
       setPrNotice({
         type: 'err',
@@ -590,17 +611,34 @@ export function PortalPages({
     setAlbNotice(null);
     try {
       if (editingAlbum) {
-        await updateActivityAlbum(editingAlbum, {
-          title: albTitle,
-          category: albCategory,
-          eventDate: albDate,
-          description: albDesc,
-          imageUrl: primaryCover,
-          galleryImages: mergedGallery,
-          photographer: albPhotographer,
-          isPinned: albPinned,
-          isPublished: true,
-        });
+        const isExistingFirestore = liveAlbums.some((a) => a.albumId === editingAlbum.albumId);
+        if (isExistingFirestore) {
+          await updateActivityAlbum(editingAlbum, {
+            title: albTitle,
+            category: albCategory,
+            eventDate: albDate,
+            description: albDesc,
+            imageUrl: primaryCover,
+            galleryImages: mergedGallery,
+            photographer: albPhotographer,
+            isPinned: albPinned,
+            isPublished: true,
+          });
+        } else {
+          await createActivityAlbum({
+            albumId: editingAlbum.albumId,
+            author: currentUser,
+            title: albTitle,
+            category: albCategory,
+            eventDate: albDate,
+            description: albDesc,
+            imageUrl: primaryCover,
+            galleryImages: mergedGallery,
+            photographer: albPhotographer || currentUser.displayName,
+            isPinned: albPinned,
+            isPublished: true,
+          });
+        }
       } else {
         await createActivityAlbum({
           author: currentUser,
@@ -634,10 +672,23 @@ export function PortalPages({
   }
 
   async function handleDeleteLiveAlbum(albumId: string, title: string) {
-    if (!canManageContent) return;
+    if (!canManageContent || !currentUser) return;
     setAlbNotice(null);
     try {
-      await deleteActivityAlbum(albumId);
+      const isExistingFirestore = liveAlbums.some((a) => a.albumId === albumId);
+      if (isExistingFirestore) {
+        await deleteActivityAlbum(albumId);
+      }
+      const isStarter = DEFAULT_ACTIVITY_ALBUMS.some((d) => d.albumId === albumId);
+      if (isStarter && !content.hiddenDefaultAlbumIds.includes(albumId)) {
+        await saveWebsiteContentConfig({
+          actor: currentUser,
+          config: {
+            ...content,
+            hiddenDefaultAlbumIds: [...content.hiddenDefaultAlbumIds, albumId],
+          },
+        });
+      }
       setAlbNotice({ type: 'ok', text: `ลบภาพกิจกรรม "${title}" เรียบร้อยแล้ว` });
     } catch (err) {
       setAlbNotice({
@@ -680,6 +731,16 @@ export function PortalPages({
                     ดูประกาศต้อนรับ
                   </button>
                 )}
+                {canManageContent && onOpenWebsiteCms && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenWebsiteCms('home')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-300/20 border border-amber-300/45 text-amber-100 hover:bg-amber-300/30 font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    <Globe className="w-3.5 h-3.5" />
+                    จัดการเว็บไซต์ (CRUD)
+                  </button>
+                )}
                 {canManageContent && onOpenPopupStudio && (
                   <button
                     type="button"
@@ -715,14 +776,14 @@ export function PortalPages({
                 <div>
                   <p className="text-xs sm:text-sm font-semibold text-violet-950 mb-4 inline-flex items-center gap-2">
                     <Sparkles className="w-4 h-4 text-amber-600 lux-diamond-glint" />
-                    โรงพยาบาลสุรินทร์ · สำนักงานปลัดกระทรวงสาธารณสุข · จังหวัดสุรินทร์
+                    {content.hero.eyebrow}
                   </p>
                   <h1 className="text-3xl sm:text-4xl lg:text-[2.75rem] font-bold tracking-tight text-slate-950 leading-[1.15] [text-wrap:balance] mb-4">
-                    กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์
+                    {content.hero.title}
                   </h1>
                   <div className="lux-divider-gold w-28 mb-5" />
                   <p className="text-base text-slate-600 leading-relaxed max-w-xl mb-6">
-                    ยกระดับมาตรฐานความปลอดภัยระยะผ่าตัดควบคู่ระบบบริหารทรัพยากรบุคคลดิจิทัล แสดงรายชื่อผู้จองวันลารายวัน คำนวณวันหยุดราชการอัตโนมัติ แจ้งข่าวสาร LINE/อีเมล และอัลบั้มภาพกิจกรรมหน่วยงาน
+                    {content.hero.description}
                   </p>
 
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-slate-600 pt-4 border-t border-amber-300/30 mb-8">
@@ -782,60 +843,57 @@ export function PortalPages({
                 className="lg:col-span-6 relative group min-h-[300px] sm:min-h-[390px] rounded-3xl overflow-hidden lux-champagne-frame bg-[#120728] shadow-2xl"
               >
                 <ResilientImage
-                  src={DEPARTMENT_IMAGES.heroOr}
-                  alt="ห้องเตรียมการระงับความรู้สึกและห้องผ่าตัด กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์"
-                  fallbackTitle="ห้องผ่าตัดกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์"
+                  src={content.hero.imageUrl || DEPARTMENT_IMAGES.heroOr}
+                  alt={content.hero.title}
+                  fallbackTitle={content.hero.title}
                   className="w-full h-full lg:h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
                 />
                 <div className="absolute inset-0 bg-gradient-to-t from-[#100724]/92 via-[#260e54]/30 to-white/10 pointer-events-none" />
                 <div className="absolute bottom-0 left-0 right-0 p-6 sm:p-8 text-white">
                   <p className="text-xs text-amber-200 font-semibold mb-1.5 inline-flex items-center gap-1.5">
                     <Sparkles className="w-3.5 h-3.5 lux-diamond-glint text-amber-300" />
-                    ศูนย์ผ่าตัดและวิสัญญีวิทยาตติยภูมิ · อาคารศัลยกรรม
+                    {content.hero.overlayTag}
                   </p>
                   <p className="text-base sm:text-lg font-semibold leading-snug max-w-md text-white">
-                    เฝ้าระวังความปลอดภัยผู้ป่วยระยะผ่าตัดตลอด 24 ชั่วโมง พร้อมระบบจัดเวรและบริหารวันลาแบบเรียลไทม์
+                    {content.hero.overlayCaption}
                   </p>
                 </div>
               </motion.div>
             </div>
 
             {/* Full-width 4-Column Glossy Readiness Strip */}
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
-              {[
-                { label: 'ห้องผ่าตัดหลักที่รองรับ', value: '14 ห้อง', sub: 'ศัลยกรรมทั่วไปและเฉพาะทาง', accent: false },
-                { label: 'บริการวิสัญญีฉุกเฉิน', value: '24 ชม.', sub: 'เวรแพทย์และพยาบาลวิสัญญี', accent: false },
-                { label: 'หน่วยบริบาลหลังผ่าตัด PACU', value: '12 เตียง', sub: 'เฝ้าระวังสัญญาณชีพต่อเนื่อง', accent: false },
-                { label: 'ระบบบริหารวันลาคลาวด์', value: 'ครบวงจร', sub: 'ใบลาราชการ · รายชื่อรายวัน · LINE', accent: true },
-              ].map((stat, idx) => (
-                <motion.div
-                  key={stat.label}
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.3, delay: 0.05 * idx, ease: EASE_OUT }}
-                  whileHover={{ y: -3 }}
-                  className={
-                    stat.accent
-                      ? 'lux-obsidian-stage lux-gloss-sheen text-white rounded-2xl p-5 transition-all'
-                      : 'lux-glass-card lux-gloss-sheen rounded-2xl p-5 transition-all hover:border-amber-400/50'
-                  }
-                >
-                  <p className={`text-xs mb-1 ${stat.accent ? 'text-amber-200/90' : 'text-slate-500'}`}>
-                    {stat.label}
-                  </p>
-                  <p
-                    className={`text-2xl font-bold tabular-nums ${
-                      stat.accent ? 'text-amber-300' : 'text-violet-950'
-                    }`}
+            {content.hero.stats.length > 0 && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-6">
+                {content.hero.stats.map((stat, idx) => (
+                  <motion.div
+                    key={`${stat.label}_${idx}`}
+                    initial={{ opacity: 0, y: 10 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ duration: 0.3, delay: 0.05 * idx, ease: EASE_OUT }}
+                    whileHover={{ y: -3 }}
+                    className={
+                      stat.accent
+                        ? 'lux-obsidian-stage lux-gloss-sheen text-white rounded-2xl p-5 transition-all'
+                        : 'lux-glass-card lux-gloss-sheen rounded-2xl p-5 transition-all hover:border-amber-400/50'
+                    }
                   >
-                    {stat.value}
-                  </p>
-                  <p className={`text-xs mt-1 ${stat.accent ? 'text-violet-200/90' : 'text-slate-600'}`}>
-                    {stat.sub}
-                  </p>
-                </motion.div>
-              ))}
-            </div>
+                    <p className={`text-xs mb-1 ${stat.accent ? 'text-amber-200/90' : 'text-slate-500'}`}>
+                      {stat.label}
+                    </p>
+                    <p
+                      className={`text-2xl font-bold tabular-nums ${
+                        stat.accent ? 'text-amber-300' : 'text-violet-950'
+                      }`}
+                    >
+                      {stat.value}
+                    </p>
+                    <p className={`text-xs mt-1 ${stat.accent ? 'text-violet-200/90' : 'text-slate-600'}`}>
+                      {stat.sub}
+                    </p>
+                  </motion.div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
 
@@ -844,10 +902,10 @@ export function PortalPages({
           <div className="mb-8">
             <p className="text-xs font-semibold text-violet-900 mb-2 inline-flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-              บริการดิจิทัลสำหรับบุคลากรและประชาชน
+              {content.bento.sectionEyebrow}
             </p>
             <h2 className="text-2xl sm:text-3xl font-bold text-slate-950 tracking-tight">
-              ศูนย์รวมระบบงานภาครัฐสมัยใหม่
+              {content.bento.sectionTitle}
             </h2>
           </div>
 
@@ -859,13 +917,13 @@ export function PortalPages({
               <div>
                 <div className="flex items-center gap-2 text-amber-200 text-xs font-semibold mb-3">
                   <Layers className="w-4 h-4 lux-diamond-glint text-amber-300" />
-                  Smart Leave & Daily Colleague Roster
+                  {content.bento.primaryTag}
                 </div>
                 <h3 className="text-2xl font-bold leading-snug mb-3 [text-wrap:balance]">
-                  ยื่นใบลา ดูรายชื่อผู้จองวันลารายวัน แนบหลักฐาน และพิมพ์ใบลาราชการในที่เดียว
+                  {content.bento.primaryTitle}
                 </h3>
                 <p className="text-sm text-violet-100/85 leading-relaxed mb-6">
-                  รองรับการเข้าสู่ระบบด้วย Username/Password รายบุคคลและบัญชี Google คำนวณหักวันหยุดราชการอัตโนมัติ แสดงรายชื่อผู้ลาในปฏิทินรายวัน (สูงสุด 3 คน/วัน) พร้อมแจ้งเตือน Email & LINE
+                  {content.bento.primaryDescription}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
@@ -874,7 +932,7 @@ export function PortalPages({
                   onClick={onOpenLeaveSystem}
                   className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 lux-btn-champagne lux-gloss-sheen text-xs font-bold rounded-xl cursor-pointer"
                 >
-                  เปิดระบบจองวันลา
+                  {content.bento.primaryCtaLabel}
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
@@ -887,13 +945,13 @@ export function PortalPages({
               <div>
                 <div className="flex items-center gap-2 text-violet-950 text-xs font-semibold mb-3">
                   <FileCheck2 className="w-4 h-4 text-amber-600" />
-                  ข่าวประชาสัมพันธ์ ธรรมาภิบาล (ITA) และระเบียบราชการ
+                  {content.bento.secondaryTag}
                 </div>
                 <h3 className="text-xl font-bold text-slate-950 mb-2">
-                  ประกาศคำสั่ง คู่มือ SOP และข่าวสารกลุ่มงาน
+                  {content.bento.secondaryTitle}
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed mb-6">
-                  อัปเดตข่าวประชาสัมพันธ์ หนังสือเวียน มาตรฐาน Difficult Airway ตารางสรุปสิทธิการลา และกล่องรับฟังความคิดเห็น ITA พร้อมระบบแจ้งเตือนข่าวสารทันที
+                  {content.bento.secondaryDescription}
                 </p>
               </div>
               <button
@@ -901,7 +959,7 @@ export function PortalPages({
                 onClick={() => onNavigateTab('news')}
                 className="inline-flex items-center gap-1.5 text-sm font-semibold text-violet-950 hover:text-amber-700 transition-colors cursor-pointer"
               >
-                เปิดหน้าอัปเดตข่าวประชาสัมพันธ์และ ITA
+                {content.bento.secondaryCtaLabel}
                 <ArrowRight className="w-4 h-4" />
               </button>
             </motion.div>
@@ -1060,99 +1118,101 @@ export function PortalPages({
         </section>
 
         {/* Interactive Perioperative Patient Journey Timeline */}
-        <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <motion.div
-            initial={{ opacity: 0, y: 16 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, amount: 0.2 }}
-            transition={{ duration: 0.35, ease: EASE_OUT }}
-            className="surface-soft rounded-3xl p-6 sm:p-8 lg:p-10"
-          >
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-8">
-              <div>
-                <p className="text-xs font-medium text-violet-900 mb-2">
-                  มาตรฐานการบริบาลผู้ป่วยระยะผ่าตัด
+        {content.stages.length > 0 && activeStage && (
+          <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <motion.div
+              initial={{ opacity: 0, y: 16 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 0.2 }}
+              transition={{ duration: 0.35, ease: EASE_OUT }}
+              className="surface-soft rounded-3xl p-6 sm:p-8 lg:p-10"
+            >
+              <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-8">
+                <div>
+                  <p className="text-xs font-medium text-violet-900 mb-2">
+                    {content.stagesSectionEyebrow}
+                  </p>
+                  <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
+                    {content.stagesSectionTitle}
+                  </h2>
+                </div>
+                <p className="text-xs text-slate-500">
+                  เลือกคลิกแต่ละขั้นตอนเพื่อดูรายละเอียดมาตรฐานการดูแล
                 </p>
-                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-                  4 ขั้นตอนการดูแลผู้ป่วยทางวิสัญญี
-                </h2>
               </div>
-              <p className="text-xs text-slate-500">
-                เลือกคลิกแต่ละขั้นตอนเพื่อดูรายละเอียดมาตรฐานการดูแล
-              </p>
-            </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-1.5 bg-violet-100/70 rounded-xl mb-6">
-              {PERIOPERATIVE_STAGES.map((stage) => {
-                const isSelected = stage.id === activeStageId;
-                return (
-                  <button
-                    key={stage.id}
-                    type="button"
-                    onClick={() => setActiveStageId(stage.id)}
-                    className={`relative min-h-[48px] px-3 py-2.5 text-left rounded-lg transition-colors cursor-pointer ${
-                      isSelected ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    {isSelected && (
-                      <motion.span
-                        layoutId="perioperativeStageBg"
-                        transition={{ duration: 0.2, ease: EASE_OUT }}
-                        className="absolute inset-0 bg-white rounded-lg shadow-sm"
-                      />
-                    )}
-                    <div className="relative z-10">
-                      <span className="text-[11px] font-mono-nums font-semibold text-violet-900 block">
-                        ขั้นตอน {stage.step}
-                      </span>
-                      <span className="text-xs sm:text-sm font-semibold line-clamp-1">
-                        {stage.title}
-                      </span>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 p-1.5 bg-violet-100/70 rounded-xl mb-6">
+                {content.stages.map((stage) => {
+                  const isSelected = stage.id === activeStage.id;
+                  return (
+                    <button
+                      key={stage.id}
+                      type="button"
+                      onClick={() => setActiveStageId(stage.id)}
+                      className={`relative min-h-[48px] px-3 py-2.5 text-left rounded-lg transition-colors cursor-pointer ${
+                        isSelected ? 'text-slate-900' : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      {isSelected && (
+                        <motion.span
+                          layoutId="perioperativeStageBg"
+                          transition={{ duration: 0.2, ease: EASE_OUT }}
+                          className="absolute inset-0 bg-white rounded-lg shadow-sm"
+                        />
+                      )}
+                      <div className="relative z-10">
+                        <span className="text-[11px] font-mono-nums font-semibold text-violet-900 block">
+                          ขั้นตอน {stage.step}
+                        </span>
+                        <span className="text-xs sm:text-sm font-semibold line-clamp-1">
+                          {stage.title}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <AnimatePresence mode="wait">
+                <motion.div
+                  key={activeStage.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -6 }}
+                  transition={{ duration: 0.2, ease: EASE_OUT }}
+                  className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center border border-violet-200/80 rounded-xl p-6 bg-violet-50/40"
+                >
+                  <div className="lg:col-span-8 space-y-2">
+                    <div className="flex items-center gap-2.5 text-violet-900">
+                      <ActiveStageIcon className="w-5 h-5" />
+                      <span className="text-xs font-semibold">{activeStage.highlight}</span>
                     </div>
-                  </button>
-                );
-              })}
-            </div>
-
-            <AnimatePresence mode="wait">
-              <motion.div
-                key={activeStage.id}
-                initial={{ opacity: 0, y: 8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -6 }}
-                transition={{ duration: 0.2, ease: EASE_OUT }}
-                className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-center border border-violet-200/80 rounded-xl p-6 bg-violet-50/40"
-              >
-                <div className="lg:col-span-8 space-y-2">
-                  <div className="flex items-center gap-2.5 text-violet-900">
-                    <activeStage.icon className="w-5 h-5" />
-                    <span className="text-xs font-semibold">{activeStage.highlight}</span>
+                    <h3 className="text-xl font-bold text-slate-900">{activeStage.title}</h3>
+                    <p className="text-sm text-slate-600 leading-relaxed">{activeStage.detail}</p>
                   </div>
-                  <h3 className="text-xl font-bold text-slate-900">{activeStage.title}</h3>
-                  <p className="text-sm text-slate-600 leading-relaxed">{activeStage.detail}</p>
-                </div>
-                <div className="lg:col-span-4 flex lg:justify-end">
-                  <button
-                    type="button"
-                    onClick={() => onNavigateTab('staff')}
-                    className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 bg-white border border-violet-200 text-slate-800 text-xs font-semibold rounded-xl hover:border-violet-900/40 transition-colors cursor-pointer whitespace-nowrap"
-                  >
-                    ดูทีมแพทย์และพยาบาลประจำหน่วย
-                    <ArrowRight className="w-3.5 h-3.5 text-violet-900" />
-                  </button>
-                </div>
-              </motion.div>
-            </AnimatePresence>
-          </motion.div>
-        </section>
+                  <div className="lg:col-span-4 flex lg:justify-end">
+                    <button
+                      type="button"
+                      onClick={() => onNavigateTab('staff')}
+                      className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 bg-white border border-violet-200 text-slate-800 text-xs font-semibold rounded-xl hover:border-violet-900/40 transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      ดูทีมแพทย์และพยาบาลประจำหน่วย
+                      <ArrowRight className="w-3.5 h-3.5 text-violet-900" />
+                    </button>
+                  </div>
+                </motion.div>
+              </AnimatePresence>
+            </motion.div>
+          </section>
+        )}
 
         {/* Core Clinical Capabilities */}
         <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-8">
             <div>
-              <p className="text-xs font-medium text-violet-900 mb-2">ขอบเขตการให้บริการทางคลินิก</p>
+              <p className="text-xs font-medium text-violet-900 mb-2">{content.servicesSectionEyebrow}</p>
               <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-                ภารกิจบริการวิสัญญีวิทยาครบวงจร
+                {content.servicesSectionTitle}
               </h2>
             </div>
             <button
@@ -1166,9 +1226,9 @@ export function PortalPages({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {CLINICAL_SERVICES.map((service, idx) => (
+            {content.services.map((service, idx) => (
               <motion.div
-                key={service.number}
+                key={`${service.number}_${idx}`}
                 initial={{ opacity: 0, y: 14 }}
                 whileInView={{ opacity: 1, y: 0 }}
                 viewport={{ once: true, amount: 0.15 }}
@@ -1258,16 +1318,26 @@ export function PortalPages({
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
           <div className="max-w-3xl">
             <p className="text-xs font-medium text-violet-900 mb-2">
-              ข้อมูลหน่วยงานภาครัฐ · โรงพยาบาลสุรินทร์
+              {content.about.eyebrow}
             </p>
             <h1 className="text-3xl sm:text-4xl font-bold text-slate-900 tracking-tight mb-4 [text-wrap:balance]">
-              เกี่ยวกับกลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์
+              {content.about.title}
             </h1>
             <p className="text-base text-slate-600 leading-relaxed">
-              กลุ่มงานวิสัญญีวิทยาเป็นหน่วยงานหลักด้านการระงับความรู้สึก การดูแลผู้ป่วยระยะวิกฤตในห้องผ่าตัด และการจัดการความปวดของโรงพยาบาลสุรินทร์ ซึ่งเป็นโรงพยาบาลศูนย์ประจำจังหวัดในสังกัดกระทรวงสาธารณสุข ให้บริการประชาชนในจังหวัดสุรินทร์และพื้นที่ใกล้เคียงด้วยมาตรฐานความปลอดภัยทางวิสัญญีระดับตติยภูมิ
+              {content.about.summary}
             </p>
           </div>
           <div className="flex flex-wrap gap-2.5 shrink-0">
+            {canManageContent && onOpenWebsiteCms && (
+              <button
+                type="button"
+                onClick={() => onOpenWebsiteCms('about')}
+                className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 bg-white border border-amber-300/70 text-violet-950 text-xs font-semibold rounded-xl hover:bg-amber-50 cursor-pointer whitespace-nowrap"
+              >
+                <Globe className="w-4 h-4 text-amber-600" />
+                แก้ไขหน้าหน่วยงาน (CMS)
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onNavigateTab('staff')}
@@ -1295,20 +1365,20 @@ export function PortalPages({
             <div className="flex items-center gap-5 mb-6">
               <div className="w-20 h-20 rounded-2xl overflow-hidden border border-violet-200 shrink-0">
                 <ResilientImage
-                  src={DEPARTMENT_IMAGES.chiefPortrait}
-                  alt="นพ.สมชาย ประเสริฐ หัวหน้ากลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์"
-                  fallbackTitle="หัวหน้ากลุ่มงาน"
+                  src={content.about.chiefImageUrl || DEPARTMENT_IMAGES.chiefPortrait}
+                  alt={`${content.about.chiefName} ${content.about.chiefRoleLabel}`}
+                  fallbackTitle={content.about.chiefRoleLabel}
                   className="w-full h-full object-cover"
                 />
               </div>
               <div>
-                <p className="text-xs text-slate-500 mb-1">หัวหน้ากลุ่มงานวิสัญญีวิทยา</p>
-                <h2 className="text-lg font-bold text-slate-900">นพ.สมชาย ประเสริฐ</h2>
-                <p className="text-xs text-violet-900 mt-0.5">นายแพทย์เชี่ยวชาญ ด้านวิสัญญีวิทยา</p>
+                <p className="text-xs text-slate-500 mb-1">{content.about.chiefRoleLabel}</p>
+                <h2 className="text-lg font-bold text-slate-900">{content.about.chiefName}</h2>
+                <p className="text-xs text-violet-900 mt-0.5">{content.about.chiefPosition}</p>
               </div>
             </div>
             <p className="text-sm text-slate-600 leading-relaxed">
-              “ความปลอดภัยของผู้ป่วยในทุกวินาทีของการผ่าตัดเริ่มต้นจากความพร้อมของทีมวิสัญญี การบริหารจัดการกำลังคน วันลา และตารางเวรอย่างโปร่งใสและเป็นธรรม จึงเป็นรากฐานสำคัญขององค์กรสาธารณสุขสมัยใหม่”
+              {content.about.chiefQuote}
             </p>
           </motion.div>
 
@@ -1316,50 +1386,29 @@ export function PortalPages({
             <div>
               <h3 className="text-sm font-semibold text-violet-900 mb-2">วิสัยทัศน์ (Vision)</h3>
               <p className="text-base font-medium text-slate-900 leading-relaxed">
-                เป็นกลุ่มงานวิสัญญีวิทยาชั้นนำระดับเขตสุขภาพที่ให้บริการด้วยมาตรฐานความปลอดภัยสากล มีระบบบริหารทรัพยากรบุคคลดิจิทัลที่คล่องตัวและโปร่งใส
+                {content.about.vision}
               </p>
             </div>
             <div className="border-t border-slate-100 pt-5">
               <h3 className="text-sm font-semibold text-violet-900 mb-3">พันธกิจหลัก (Mission)</h3>
               <ul className="space-y-2.5 text-sm text-slate-600">
-                <li>01. ให้บริการระงับความรู้สึกและบริบาลผู้ป่วยก่อน-ระหว่าง-หลังผ่าตัดอย่างปลอดภัยไร้ภาวะแทรกซ้อนที่ป้องกันได้</li>
-                <li>02. พัฒนาศักยภาพแพทย์และพยาบาลวิสัญญีอย่างต่อเนื่อง พร้อมบริหารจัดการสวัสดิการและวันลาอย่างเป็นธรรม</li>
-                <li>03. ยกระดับการสื่อสารและระบบสารสนเทศภาครัฐตามแนวทางโรงพยาบาลคุณธรรมและความโปร่งใส (ITA)</li>
+                {content.about.missions.map((mission, idx) => (
+                  <li key={`${idx}_${mission.slice(0, 12)}`}>{mission}</li>
+                ))}
               </ul>
             </div>
           </div>
         </div>
 
         <section className="surface-soft rounded-3xl p-6 sm:p-8">
-          <h2 className="text-xl font-bold text-slate-900 mb-2">โครงสร้างการบริหารงานกลุ่มงานวิสัญญีวิทยา</h2>
+          <h2 className="text-xl font-bold text-slate-900 mb-2">{content.about.unitsSectionTitle}</h2>
           <p className="text-sm text-slate-600 mb-6">
-            แบ่งสายการบังคับบัญชาและการจัดสรรเวรปฏิบัติงานออกเป็น 4 หน่วยงานหลักภายใต้ผู้อำนวยการโรงพยาบาลสุรินทร์
+            {content.about.unitsSectionSubtitle}
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              {
-                num: 'งานที่ 01',
-                title: 'หน่วยวิสัญญีแพทย์',
-                desc: 'ตรวจประเมินผู้ป่วยก่อนผ่าตัด วางแผนระงับความรู้สึก และกำกับดูแลภาวะวิกฤตในห้องผ่าตัด',
-              },
-              {
-                num: 'งานที่ 02',
-                title: 'งานการพยาบาลวิสัญญี',
-                desc: 'ปฏิบัติการพยาบาลวิสัญญีร่วมกับวิสัญญีแพทย์ เตรียมเครื่องมือ ยา และเฝ้าระวังผู้ป่วยตลอดการผ่าตัด',
-              },
-              {
-                num: 'งานที่ 03',
-                title: 'หน่วยดูแลหลังผ่าตัดและระงับปวด',
-                desc: 'บริหารจัดการเตียงพักฟื้น PACU คลินิก PAC และติดตามการระงับปวดเฉียบพลันในหอผู้ป่วย',
-              },
-              {
-                num: 'งานที่ 04',
-                title: 'งานบริหารทั่วไปและ HR กลุ่มงาน',
-                desc: 'บริหารทะเบียนประวัติ วันลาคงเหลือ ตารางเวร หนังสือเวียนราชการ และการประเมินความโปร่งใส ITA',
-              },
-            ].map((unit) => (
+            {content.about.units.map((unit, idx) => (
               <motion.div
-                key={unit.num}
+                key={`${unit.num}_${idx}`}
                 whileHover={{ y: -2 }}
                 className="border border-violet-200/80 hover:border-violet-900/35 rounded-xl p-5 transition-colors bg-white/70"
               >
@@ -1386,39 +1435,51 @@ export function PortalPages({
             <ChevronLeft className="w-4 h-4" />
             กลับไปข้อมูลหน่วยงาน
           </button>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('gallery')}
-            className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-900 hover:underline cursor-pointer"
-          >
-            ชมภาพกิจกรรมบุคลากร
-            <ArrowRight className="w-4 h-4" />
-          </button>
+          <div className="flex flex-wrap items-center gap-3">
+            {canManageContent && onOpenWebsiteCms && (
+              <button
+                type="button"
+                onClick={() => onOpenWebsiteCms('staff')}
+                className="inline-flex items-center gap-1.5 min-h-[36px] px-3.5 py-1.5 bg-white border border-amber-300/70 text-violet-950 text-xs font-semibold rounded-xl hover:bg-amber-50 cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5 text-amber-600" />
+                แก้ไขทำเนียบบุคลากร (CMS)
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onNavigateTab('gallery')}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-violet-900 hover:underline cursor-pointer"
+            >
+              ชมภาพกิจกรรมบุคลากร
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
           <div className="lg:col-span-6 group rounded-2xl overflow-hidden border border-violet-200 min-h-[260px] relative">
             <ResilientImage
-              src={DEPARTMENT_IMAGES.clinicalTeam}
-              alt="ทีมวิสัญญีแพทย์และพยาบาลวิสัญญี โรงพยาบาลสุรินทร์"
-              fallbackTitle="ทีมบุคลากรกลุ่มงานวิสัญญีวิทยา"
+              src={content.staffShowcase.banner1ImageUrl || DEPARTMENT_IMAGES.clinicalTeam}
+              alt={content.staffShowcase.banner1Label}
+              fallbackTitle={content.staffShowcase.banner1Label}
               className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/80 via-transparent to-transparent pointer-events-none" />
             <p className="absolute bottom-4 left-5 text-white text-sm font-semibold">
-              ทีมสหสาขาวิชาชีพวิสัญญีวิทยา
+              {content.staffShowcase.banner1Label}
             </p>
           </div>
           <div className="lg:col-span-6 group rounded-2xl overflow-hidden border border-violet-200 min-h-[260px] relative">
             <ResilientImage
-              src={DEPARTMENT_IMAGES.pacuCare}
-              alt="หน่วยบริบาลผู้ป่วยหลังผ่าตัด PACU โรงพยาบาลสุรินทร์"
-              fallbackTitle="หน่วยบริบาลหลังผ่าตัด PACU"
+              src={content.staffShowcase.banner2ImageUrl || DEPARTMENT_IMAGES.pacuCare}
+              alt={content.staffShowcase.banner2Label}
+              fallbackTitle={content.staffShowcase.banner2Label}
               className="w-full h-full object-cover transition-transform duration-500 ease-out group-hover:scale-[1.03]"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-[#170d2e]/80 via-transparent to-transparent pointer-events-none" />
             <p className="absolute bottom-4 left-5 text-white text-sm font-semibold">
-              หน่วยบริบาลหลังผ่าตัดและระงับปวด (PACU)
+              {content.staffShowcase.banner2Label}
             </p>
           </div>
         </div>
@@ -1426,9 +1487,9 @@ export function PortalPages({
         <section className="surface-soft rounded-3xl p-6 sm:p-8">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
             <div>
-              <h1 className="text-2xl font-bold text-slate-900">ทำเนียบบุคลากรและหัวหน้าสายงาน</h1>
+              <h1 className="text-2xl font-bold text-slate-900">{content.staffShowcase.rosterTitle}</h1>
               <p className="text-sm text-slate-600 mt-1">
-                รายชื่อผู้รับผิดชอบหลักในแต่ละหน่วยบริการของกลุ่มงานวิสัญญีวิทยา
+                {content.staffShowcase.rosterSubtitle}
               </p>
             </div>
 
@@ -1476,11 +1537,25 @@ export function PortalPages({
                   exit={{ opacity: 0, scale: 0.97 }}
                   transition={{ duration: 0.2, ease: EASE_OUT }}
                   whileHover={{ y: -2 }}
-                  className="border border-violet-200/80 hover:border-violet-900/35 rounded-xl p-5 transition-colors bg-white/80"
+                  className="border border-violet-200/80 hover:border-violet-900/35 rounded-xl p-5 transition-colors bg-white/80 flex flex-col justify-between"
                 >
-                  <p className="text-xs font-medium text-violet-900 mb-1">{person.unit}</p>
-                  <h3 className="text-base font-bold text-slate-900">{person.name}</h3>
-                  <p className="text-xs text-slate-600 mt-1 mb-3">{person.position}</p>
+                  <div className="flex items-start gap-3.5 mb-3">
+                    {person.photoUrl && (
+                      <div className="w-12 h-12 rounded-xl overflow-hidden border border-violet-200 shrink-0">
+                        <ResilientImage
+                          src={person.photoUrl}
+                          alt={person.name}
+                          fallbackTitle={person.name}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-violet-900 mb-1">{person.unit}</p>
+                      <h3 className="text-base font-bold text-slate-900">{person.name}</h3>
+                      <p className="text-xs text-slate-600 mt-1">{person.position}</p>
+                    </div>
+                  </div>
                   <p className="text-xs text-slate-500 pt-3 border-t border-slate-100">
                     {person.specialty}
                   </p>
@@ -1536,21 +1611,33 @@ export function PortalPages({
             </p>
           </div>
           {canManageContent ? (
-            <button
-              type="button"
-              onClick={() => {
-                if (showAlbumStudio && !editingAlbum) {
-                  setShowAlbumStudio(false);
-                } else {
-                  resetAlbumForm();
-                  setShowAlbumStudio(true);
-                }
-              }}
-              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 lux-btn-champagne lux-gloss-sheen text-xs font-bold rounded-xl cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <ImagePlus className="w-4 h-4" />
-              {showAlbumStudio && !editingAlbum ? 'ซ่อนฟอร์มอัพโหลดภาพ' : 'เพิ่มภาพกิจกรรมใหม่'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              {onOpenWebsiteCms && (
+                <button
+                  type="button"
+                  onClick={() => onOpenWebsiteCms('gallery')}
+                  className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 bg-white/10 border border-amber-300/45 text-amber-100 text-xs font-semibold rounded-xl hover:bg-white/20 cursor-pointer whitespace-nowrap"
+                >
+                  <Globe className="w-4 h-4" />
+                  จัดการอัลบั้มใน CMS
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (showAlbumStudio && !editingAlbum) {
+                    setShowAlbumStudio(false);
+                  } else {
+                    resetAlbumForm();
+                    setShowAlbumStudio(true);
+                  }
+                }}
+                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 lux-btn-champagne lux-gloss-sheen text-xs font-bold rounded-xl cursor-pointer whitespace-nowrap"
+              >
+                <ImagePlus className="w-4 h-4" />
+                {showAlbumStudio && !editingAlbum ? 'ซ่อนฟอร์มอัพโหลดภาพ' : 'เพิ่มภาพกิจกรรมใหม่'}
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -1851,7 +1938,6 @@ export function PortalPages({
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {filteredAlbums.map((album, index) => {
-              const isLiveFirestoreAlbum = liveAlbums.some((a) => a.albumId === album.albumId);
               const photoCount = getAlbumPhotos(album).length;
               return (
                 <motion.article
@@ -1911,7 +1997,7 @@ export function PortalPages({
                     >
                       ขยายชมอัลบั้ม ({photoCount} ภาพ)
                     </button>
-                    {canManageContent && isLiveFirestoreAlbum && (
+                    {canManageContent && (
                       <div className="flex items-center gap-1.5">
                         <button
                           type="button"
@@ -2087,6 +2173,16 @@ export function PortalPages({
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 เปิด Popup ประชาสัมพันธ์
+              </button>
+            )}
+            {canManageContent && onOpenWebsiteCms && (
+              <button
+                type="button"
+                onClick={() => onOpenWebsiteCms('news')}
+                className="inline-flex items-center gap-1.5 min-h-[42px] px-4 py-2 bg-white border border-amber-300/60 text-violet-950 text-xs font-semibold rounded-xl hover:bg-amber-50 cursor-pointer whitespace-nowrap"
+              >
+                <Globe className="w-3.5 h-3.5 text-amber-600" />
+                จัดการเว็บไซต์ (CRUD)
               </button>
             )}
             {canManageContent && onOpenPopupStudio && (
@@ -2336,7 +2432,6 @@ export function PortalPages({
         <div className="divide-y divide-violet-100">
           <AnimatePresence mode="popLayout">
             {filteredAnnouncements.map((item) => {
-              const isLiveItem = liveAnnouncements.some((live) => live.announcementId === item.announcementId);
               return (
                 <motion.article
                   layout
@@ -2392,26 +2487,22 @@ export function PortalPages({
                             ? 'กำลังส่ง...'
                             : 'ส่งแจ้งเตือนข่าวสาร LINE'}
                         </button>
-                        {isLiveItem && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => startEditPr(item)}
-                              className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 bg-white border border-slate-200 text-slate-700 text-xs font-medium rounded-lg hover:bg-slate-50 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                              แก้ไข
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteLiveNews(item)}
-                              className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 bg-white border border-red-200 text-red-700 text-xs font-medium rounded-lg hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              ลบ
-                            </button>
-                          </>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => startEditPr(item)}
+                          className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 bg-white border border-slate-200 text-slate-700 text-xs font-medium rounded-lg hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                          แก้ไข
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLiveNews(item)}
+                          className="inline-flex items-center gap-1 min-h-[34px] px-3 py-1 bg-white border border-red-200 text-red-700 text-xs font-medium rounded-lg hover:bg-red-50 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          ลบ
+                        </button>
                       </div>
                     )}
                   </div>
@@ -2423,12 +2514,23 @@ export function PortalPages({
       </section>
 
       <section className="surface-soft rounded-3xl p-6 sm:p-8">
-        <div className="flex items-center gap-2 text-violet-900 text-xs font-medium mb-2">
-          <FileText className="w-4 h-4" />
-          ระเบียบสำนักนายกรัฐมนตรีว่าด้วยการลาของข้าราชการและบุคลากรสาธารณสุข
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+          <div className="flex items-center gap-2 text-violet-900 text-xs font-medium">
+            <FileText className="w-4 h-4" />
+            {content.leavePoliciesSubtitle}
+          </div>
+          {canManageContent && onOpenWebsiteCms && (
+            <button
+              type="button"
+              onClick={() => onOpenWebsiteCms('policies_contact')}
+              className="text-xs font-semibold text-violet-900 hover:underline cursor-pointer"
+            >
+              แก้ไขตารางสิทธิลาและข้อมูลติดต่อ (CMS)
+            </button>
+          )}
         </div>
         <h2 className="text-xl font-bold text-slate-900 mb-5">
-          สรุปสิทธิวันลาประจำปีตามประเภทบุคลากร
+          {content.leavePoliciesTitle}
         </h2>
 
         <div className="overflow-x-auto">
@@ -2442,8 +2544,8 @@ export function PortalPages({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
-              {GOVERNMENT_LEAVE_POLICIES.map((policy) => (
-                <tr key={policy.type} className="hover:bg-violet-50/40">
+              {content.leavePolicies.map((policy, idx) => (
+                <tr key={`${policy.type}_${idx}`} className="hover:bg-violet-50/40">
                   <td className="py-3.5 pr-4 font-semibold text-slate-900">{policy.type}</td>
                   <td className="py-3.5 px-4 text-slate-700 tabular-nums">{policy.civilServant}</td>
                   <td className="py-3.5 px-4 text-slate-700 tabular-nums">{policy.govEmployee}</td>
@@ -2624,31 +2726,31 @@ export function PortalPages({
         <div className="flex items-start gap-3">
           <MapPin className="w-5 h-5 text-violet-900 shrink-0 mt-0.5" />
           <div>
-            <h3 className="text-sm font-bold text-slate-900 mb-1">ที่ตั้งหน่วยงาน</h3>
+            <h3 className="text-sm font-bold text-slate-900 mb-1">{content.contact.addressTitle}</h3>
             <p className="text-sm text-slate-600 leading-relaxed">
-              กลุ่มงานวิสัญญีวิทยา อาคารศัลยกรรมและห้องผ่าตัด โรงพยาบาลสุรินทร์ เลขที่ 68 ถ.หลักเมือง ต.ในเมือง อ.เมือง จ.สุรินทร์ 32000
+              {content.contact.addressDetail}
             </p>
           </div>
         </div>
         <div className="flex items-start gap-3">
           <Phone className="w-5 h-5 text-violet-900 shrink-0 mt-0.5" />
           <div>
-            <h3 className="text-sm font-bold text-slate-900 mb-1">โทรศัพท์ประสานงาน</h3>
+            <h3 className="text-sm font-bold text-slate-900 mb-1">{content.contact.phoneTitle}</h3>
             <p className="text-sm text-slate-600 tabular-nums">
-              044-511-757 ต่อห้องผ่าตัด / วิสัญญี (ในเวลาราชการ 08:30–16:30 น.)
+              {content.contact.phoneDetail}
             </p>
           </div>
         </div>
         <div className="flex items-start gap-3">
           <Mail className="w-5 h-5 text-violet-900 shrink-0 mt-0.5" />
           <div>
-            <h3 className="text-sm font-bold text-slate-900 mb-1">ช่องทางสารสนเทศและคุ้มครองข้อมูล</h3>
+            <h3 className="text-sm font-bold text-slate-900 mb-1">{content.contact.infoTitle}</h3>
             <p className="text-sm text-slate-600 mb-2">
-              ระบบจัดเก็บข้อมูลบน Google Cloud Firestore เข้ารหัสปลอดภัยตามมาตรฐาน
+              {content.contact.infoDetail}
             </p>
             <div className="flex items-center gap-1.5 text-xs text-violet-900 font-medium">
               <ShieldCheck className="w-4 h-4" />
-              <span>Cloud Security Verified</span>
+              <span>{content.contact.infoBadge}</span>
             </div>
           </div>
         </div>

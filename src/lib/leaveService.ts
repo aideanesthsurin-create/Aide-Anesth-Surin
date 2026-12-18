@@ -87,6 +87,7 @@ import {
   type UserProfile,
   type UserRole,
   type UsernameLookupRecord,
+  type WebsiteContentConfig,
   type WelcomePopupConfig,
 } from '../types/anesthesiology';
 import {
@@ -3695,8 +3696,12 @@ export async function publishAnnouncement(params: {
   publishedDate: string;
   isPinned: boolean;
   isPublished?: boolean;
+  announcementId?: string;
 }): Promise<void> {
-  const announcementId = generateSafeId('ann');
+  const announcementId =
+    params.announcementId && SCHEMA_LIMITS.ID_PATTERN.test(params.announcementId)
+      ? params.announcementId
+      : generateSafeId('ann');
   const safeImageUrl = clampString(params.imageUrl || '', SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
   try {
     await setDoc(doc(db, 'announcements', announcementId), {
@@ -3818,8 +3823,12 @@ export async function createActivityAlbum(params: {
   photographer: string;
   isPinned: boolean;
   isPublished?: boolean;
+  albumId?: string;
 }): Promise<string> {
-  const albumId = generateSafeId('alb');
+  const albumId =
+    params.albumId && SCHEMA_LIMITS.ID_PATTERN.test(params.albumId)
+      ? params.albumId
+      : generateSafeId('alb');
   const safeImageUrl = clampString(params.imageUrl, SCHEMA_LIMITS.ATTACHMENT_URL_MAX);
   const safeGallery = sanitizeGalleryImages(safeImageUrl, params.galleryImages);
   const primaryImage = safeImageUrl || safeGallery[0] || '';
@@ -4801,5 +4810,196 @@ export async function reviewMemberRegistration(params: {
       OperationType.UPDATE,
       `member_registrations/${params.application.registrationId}`
     );
+  }
+}
+
+function sanitizeWebImageUrl(url?: string): string {
+  const clean = clampString(url || '', 300);
+  if (
+    clean.startsWith('/api/media/') ||
+    clean.startsWith('/src/assets/') ||
+    clean.startsWith('/assets/') ||
+    clean.startsWith('https://')
+  ) {
+    return clean;
+  }
+  return '';
+}
+
+export async function saveWebsiteContentConfig(params: {
+  actor: UserProfile;
+  config: Omit<WebsiteContentConfig, 'updatedAt' | 'updatedByName'>;
+  auditSummary?: string;
+}): Promise<void> {
+  const raw = params.config;
+  const payload = {
+    hero: {
+      eyebrow: clampString(raw.hero.eyebrow || '', 200),
+      title: clampString(raw.hero.title || '', 160) || 'กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์',
+      description: clampString(raw.hero.description || '', 800),
+      imageUrl: sanitizeWebImageUrl(raw.hero.imageUrl),
+      overlayTag: clampString(raw.hero.overlayTag || '', 160),
+      overlayCaption: clampString(raw.hero.overlayCaption || '', 400),
+      stats: (raw.hero.stats || [])
+        .slice(0, 8)
+        .filter((s) => (s.label || '').trim() && (s.value || '').trim())
+        .map((s) => ({
+          label: clampString(s.label, 120),
+          value: clampString(s.value, 60),
+          sub: clampString(s.sub || '', 120),
+          accent: Boolean(s.accent),
+        })),
+    },
+    bento: {
+      sectionEyebrow: clampString(raw.bento.sectionEyebrow || '', 160),
+      sectionTitle: clampString(raw.bento.sectionTitle || '', 160),
+      primaryTag: clampString(raw.bento.primaryTag || '', 160),
+      primaryTitle: clampString(raw.bento.primaryTitle || '', 240),
+      primaryDescription: clampString(raw.bento.primaryDescription || '', 600),
+      primaryCtaLabel: clampString(raw.bento.primaryCtaLabel || '', 80),
+      secondaryTag: clampString(raw.bento.secondaryTag || '', 160),
+      secondaryTitle: clampString(raw.bento.secondaryTitle || '', 240),
+      secondaryDescription: clampString(raw.bento.secondaryDescription || '', 600),
+      secondaryCtaLabel: clampString(raw.bento.secondaryCtaLabel || '', 80),
+    },
+    stagesSectionEyebrow: clampString(raw.stagesSectionEyebrow || '', 160),
+    stagesSectionTitle: clampString(raw.stagesSectionTitle || '', 160),
+    stages: (raw.stages || [])
+      .slice(0, 10)
+      .filter((s) => (s.title || '').trim())
+      .map((s, idx) => ({
+        id:
+          s.id && SCHEMA_LIMITS.ID_PATTERN.test(s.id)
+            ? s.id
+            : `stage_${idx + 1}`,
+        step: clampString(s.step || String(idx + 1).padStart(2, '0'), 20),
+        title: clampString(s.title, 160),
+        detail: clampString(s.detail || '', 800),
+        highlight: clampString(s.highlight || '', 160),
+        iconKey: (
+          s.iconKey === 'stethoscope' ||
+          s.iconKey === 'shield' ||
+          s.iconKey === 'activity' ||
+          s.iconKey === 'heart'
+            ? s.iconKey
+            : 'stethoscope'
+        ) as WebsiteContentConfig['stages'][number]['iconKey'],
+      })),
+    servicesSectionEyebrow: clampString(raw.servicesSectionEyebrow || '', 160),
+    servicesSectionTitle: clampString(raw.servicesSectionTitle || '', 160),
+    services: (raw.services || [])
+      .slice(0, 16)
+      .filter((s) => (s.title || '').trim())
+      .map((s, idx) => ({
+        number: clampString(s.number || `${String(idx + 1).padStart(2, '0')}.`, 20),
+        title: clampString(s.title, 160),
+        englishTitle: clampString(s.englishTitle || '', 160),
+        description: clampString(s.description || '', 800),
+        availability: clampString(s.availability || '', 160),
+      })),
+    about: {
+      eyebrow: clampString(raw.about.eyebrow || '', 160),
+      title: clampString(raw.about.title || '', 200) || 'เกี่ยวกับกลุ่มงานวิสัญญีวิทยา',
+      summary: clampString(raw.about.summary || '', 1200),
+      chiefImageUrl: sanitizeWebImageUrl(raw.about.chiefImageUrl),
+      chiefRoleLabel: clampString(raw.about.chiefRoleLabel || '', 120),
+      chiefName: clampString(raw.about.chiefName || '', 120),
+      chiefPosition: clampString(raw.about.chiefPosition || '', 160),
+      chiefQuote: clampString(raw.about.chiefQuote || '', 800),
+      vision: clampString(raw.about.vision || '', 600),
+      missions: (raw.about.missions || [])
+        .slice(0, 12)
+        .map((m) => clampString(m || '', 400))
+        .filter(Boolean),
+      unitsSectionTitle: clampString(raw.about.unitsSectionTitle || '', 160),
+      unitsSectionSubtitle: clampString(raw.about.unitsSectionSubtitle || '', 300),
+      units: (raw.about.units || [])
+        .slice(0, 16)
+        .filter((u) => (u.title || '').trim())
+        .map((u, idx) => ({
+          num: clampString(u.num || `งานที่ ${String(idx + 1).padStart(2, '0')}`, 40),
+          title: clampString(u.title, 160),
+          desc: clampString(u.desc || '', 600),
+        })),
+    },
+    staffShowcase: {
+      banner1ImageUrl: sanitizeWebImageUrl(raw.staffShowcase.banner1ImageUrl),
+      banner1Label: clampString(raw.staffShowcase.banner1Label || '', 160),
+      banner2ImageUrl: sanitizeWebImageUrl(raw.staffShowcase.banner2ImageUrl),
+      banner2Label: clampString(raw.staffShowcase.banner2Label || '', 160),
+      rosterTitle: clampString(raw.staffShowcase.rosterTitle || '', 160),
+      rosterSubtitle: clampString(raw.staffShowcase.rosterSubtitle || '', 300),
+      members: (raw.staffShowcase.members || [])
+        .slice(0, 80)
+        .filter((m) => (m.name || '').trim())
+        .map((m, idx) => {
+          const cleanPhoto = sanitizeWebImageUrl(m.photoUrl);
+          return {
+            id:
+              m.id && SCHEMA_LIMITS.ID_PATTERN.test(m.id)
+                ? m.id
+                : `st_${idx + 1}_${Date.now().toString(36)}`,
+            name: clampString(m.name, 120),
+            position: clampString(m.position || '', 160),
+            unit: clampString(m.unit || '', 160),
+            specialty: clampString(m.specialty || '', 300),
+            category:
+              m.category === 'physician' || m.category === 'nurse' || m.category === 'support'
+                ? m.category
+                : 'support',
+            ...(cleanPhoto ? { photoUrl: cleanPhoto } : {}),
+          };
+        }),
+    },
+    leavePoliciesTitle: clampString(raw.leavePoliciesTitle || '', 200),
+    leavePoliciesSubtitle: clampString(raw.leavePoliciesSubtitle || '', 300),
+    leavePolicies: (raw.leavePolicies || [])
+      .slice(0, 20)
+      .filter((p) => (p.type || '').trim())
+      .map((p) => ({
+        type: clampString(p.type, 160),
+        civilServant: clampString(p.civilServant || '', 240),
+        govEmployee: clampString(p.govEmployee || '', 240),
+        note: clampString(p.note || '', 400),
+      })),
+    contact: {
+      addressTitle: clampString(raw.contact.addressTitle || '', 120),
+      addressDetail: clampString(raw.contact.addressDetail || '', 400),
+      phoneTitle: clampString(raw.contact.phoneTitle || '', 120),
+      phoneDetail: clampString(raw.contact.phoneDetail || '', 300),
+      infoTitle: clampString(raw.contact.infoTitle || '', 120),
+      infoDetail: clampString(raw.contact.infoDetail || '', 300),
+      infoBadge: clampString(raw.contact.infoBadge || '', 120),
+    },
+    hiddenDefaultAnnouncementIds: Array.from(
+      new Set(
+        (raw.hiddenDefaultAnnouncementIds || []).filter(
+          (id) => typeof id === 'string' && SCHEMA_LIMITS.ID_PATTERN.test(id)
+        )
+      )
+    ).slice(0, 20),
+    hiddenDefaultAlbumIds: Array.from(
+      new Set(
+        (raw.hiddenDefaultAlbumIds || []).filter(
+          (id) => typeof id === 'string' && SCHEMA_LIMITS.ID_PATTERN.test(id)
+        )
+      )
+    ).slice(0, 20),
+    updatedByName: clampString(params.actor.displayName, SCHEMA_LIMITS.NAME_MAX) || 'ผู้ดูแลระบบ',
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'department_config', 'website_content'), payload);
+    await writeAuditLog({
+      actorUid: params.actor.uid,
+      actorName: params.actor.displayName,
+      action: 'website_content_update',
+      targetType: 'department_config',
+      targetId: 'website_content',
+      summary: params.auditSummary || 'อัปเดตเนื้อหาหน้าเว็บไซต์สาธารณะ (Website CMS)',
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'department_config/website_content');
   }
 }
