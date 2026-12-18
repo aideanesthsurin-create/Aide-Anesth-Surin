@@ -34,6 +34,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { AnimatedNumber } from './AnimatedNumber';
 import { LeavePlannerTools } from './LeavePlannerTools';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
+import { PositionSelectField } from './PositionSelectField';
 import { PWAInstallButton } from './PWAPromptBanner';
 import { StaffAvatar } from './StaffAvatar';
 import {
@@ -63,8 +64,7 @@ import {
   DAILY_LEAVE_HARD_CAP,
   DAY_PORTION_LABELS,
   DEFAULT_BOOKING_DEADLINES,
-  DEPARTMENT_GROUP_LABELS,
-  EMPLOYMENT_TYPE_LABELS,
+  DEFAULT_ORG_OPTIONS_CONFIG,
   evaluateBookingDeadline,
   formatRequestDateSummary,
   formatRequestLeaveTypeSummary,
@@ -87,6 +87,8 @@ import {
   resolveDayEntries,
   resolveDayLeaveType,
   resolveDayStatus,
+  resolveDepartmentGroupLabel,
+  resolveEmploymentTypeLabel,
   resolveRequestDates,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
@@ -97,6 +99,7 @@ import {
   type DailyLeaveCount,
   type DayPortion,
   type DepartmentGroup,
+  type DepartmentOrgOptionsConfig,
   type EmploymentType,
   type HolidayItem,
   type LeaveCoverageSlot,
@@ -121,6 +124,7 @@ interface LeaveBookingViewProps {
   myShifts: ShiftAssignment[];
   myShiftSwaps: ShiftSwapRequest[];
   bookingDeadlines?: BookingDeadlinesConfig;
+  orgOptions?: DepartmentOrgOptionsConfig;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -227,6 +231,7 @@ export function LeaveBookingView({
   myShifts,
   myShiftSwaps,
   bookingDeadlines = DEFAULT_BOOKING_DEADLINES,
+  orgOptions = DEFAULT_ORG_OPTIONS_CONFIG,
 }: LeaveBookingViewProps) {
   const today = getTodayIso();
   const nowObj = new Date();
@@ -1008,6 +1013,7 @@ export function LeaveBookingView({
         departmentGroup: editGroup,
         employmentType: editEmpType,
         serviceTenureYears: editTenureYears,
+        username: profile.username,
       });
       await updateOwnContactSettings(profile.uid, {
         email: editEmail,
@@ -1168,8 +1174,8 @@ export function LeaveBookingView({
               สวัสดีคุณ {profile.displayName}
             </h1>
             <p className="text-sm text-purple-100/85">
-              {profile.position} · {DEPARTMENT_GROUP_LABELS[profile.departmentGroup]} ·{' '}
-              {EMPLOYMENT_TYPE_LABELS[profile.employmentType]}
+              {profile.position} · {resolveDepartmentGroupLabel(profile.departmentGroup, orgOptions)} ·{' '}
+              {resolveEmploymentTypeLabel(profile.employmentType, orgOptions)}
               {profile.username ? ` · @${profile.username}` : ''}
             </p>
             <div className="pt-0.5 flex flex-wrap items-center gap-2 text-[11px] text-purple-200/80">
@@ -2360,7 +2366,7 @@ export function LeaveBookingView({
                               )}
                               <span className="font-semibold text-slate-900">{col.applicantName}</span>
                               <span className="text-[11px] text-slate-500">
-                                · {DEPARTMENT_GROUP_LABELS[col.departmentGroup]}
+                                · {resolveDepartmentGroupLabel(col.departmentGroup, orgOptions)}
                                 {col.dayPortion && col.dayPortion !== 'full'
                                   ? ` · ${DAY_PORTION_LABELS[col.dayPortion]}`
                                   : ''}
@@ -3264,13 +3270,11 @@ export function LeaveBookingView({
                   <label className="block text-xs font-medium text-slate-700 mb-1.5">
                     ตำแหน่ง
                   </label>
-                  <input
-                    type="text"
-                    required
-                    maxLength={SCHEMA_LIMITS.POSITION_MAX}
+                  <PositionSelectField
                     value={editPosition}
-                    onChange={(e) => setEditPosition(e.target.value)}
-                    className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
+                    onChange={setEditPosition}
+                    positions={orgOptions.positions}
+                    inputClassName="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
                   />
                 </div>
 
@@ -3283,9 +3287,16 @@ export function LeaveBookingView({
                     onChange={(e) => setEditGroup(e.target.value as DepartmentGroup)}
                     className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
                   >
-                    <option value="anesthesiologist">วิสัญญีแพทย์</option>
-                    <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
-                    <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
+                    {!orgOptions.departmentGroups.some((g) => g.id === editGroup) && (
+                      <option value={editGroup}>
+                        {resolveDepartmentGroupLabel(editGroup, orgOptions)}
+                      </option>
+                    )}
+                    {orgOptions.departmentGroups.map((g) => (
+                      <option key={g.id} value={g.id}>
+                        {g.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -3298,9 +3309,16 @@ export function LeaveBookingView({
                     onChange={(e) => setEditEmpType(e.target.value as EmploymentType)}
                     className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
                   >
-                    <option value="civil_servant">ข้าราชการ</option>
-                    <option value="government_employee">พนักงานราชการ</option>
-                    <option value="ministry_staff">พนักงานกระทรวงสาธารณสุข (พกส.)</option>
+                    {!orgOptions.employmentTypes.some((emp) => emp.id === editEmpType) && (
+                      <option value={editEmpType}>
+                        {resolveEmploymentTypeLabel(editEmpType, orgOptions)}
+                      </option>
+                    )}
+                    {orgOptions.employmentTypes.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.label}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -3533,6 +3551,7 @@ export function LeaveBookingView({
             request={printingRequest}
             applicantProfile={profile}
             customHolidays={customHolidays}
+            orgOptions={orgOptions}
             onClose={() => setPrintingRequest(null)}
           />
         )}

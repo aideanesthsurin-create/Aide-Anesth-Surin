@@ -36,13 +36,17 @@
         },
         "departmentGroup": {
           "type": "string",
-          "description": "Clinical sub-unit within the Anesthesiology Department.",
-          "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"]
+          "description": "Clinical sub-unit / taxonomy code within the Anesthesiology Department.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "employmentType": {
           "type": "string",
-          "description": "Government hospital employment classification.",
-          "enum": ["civil_servant", "government_employee", "ministry_staff"]
+          "description": "Government hospital employment classification taxonomy code.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "role": {
           "type": "string",
@@ -107,7 +111,7 @@
         "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "applicantPosition": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "departmentGroup": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "leaveType": { "type": "string", "enum": ["off_day", "annual", "personal", "single_morning", "night_shift", "sick", "maternity", "training", "ordination"] },
         "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
@@ -152,7 +156,7 @@
         "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "applicantName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "departmentGroup": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "leaveType": { "type": "string", "enum": ["off_day", "annual", "personal", "single_morning", "night_shift", "sick", "maternity", "training", "ordination"] },
         "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "endDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
@@ -173,7 +177,7 @@
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "position": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "departmentGroup": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "photoUrl": { "type": "string", "maxLength": 40000 },
         "isActive": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -254,6 +258,9 @@
         "ctaTarget": { "type": "string", "enum": ["close", "news", "gallery", "leave", "external"] },
         "ctaExternalUrl": { "type": "string", "maxLength": 300 },
         "allowDismissToday": { "type": "boolean" },
+        "departmentGroups": { "type": "array" },
+        "positions": { "type": "array" },
+        "employmentTypes": { "type": "array" },
         "updatedByName": { "type": "string", "maxLength": 120 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -267,7 +274,7 @@
         "shiftId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "staffUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "staffName": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
+        "departmentGroup": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "date": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
         "shiftType": { "type": "string", "enum": ["morning", "afternoon", "night", "oncall"] },
         "location": { "type": "string", "minLength": 1, "maxLength": 80 },
@@ -384,8 +391,8 @@
         "photoUrl": { "type": "string", "maxLength": 40000 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "position": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "departmentGroup": { "type": "string", "enum": ["anesthesiologist", "nurse_anesthetist", "support_staff"] },
-        "employmentType": { "type": "string", "enum": ["civil_servant", "government_employee", "ministry_staff"] },
+        "departmentGroup": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employmentType": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "serviceTenureYears": { "type": "number" },
         "authMethod": { "type": "string", "enum": ["password", "google"] },
         "note": { "type": "string", "maxLength": 500 },
@@ -403,6 +410,21 @@
         "note", "reviewStatus", "reviewerNote", "reviewedByUid", "reviewedByName",
         "authorizedReviewerUids", "createdAt", "updatedAt"
       ]
+    },
+    "LoginRosterItem": {
+      "title": "LoginRosterItem",
+      "description": "Zero-PII public staff selector directory used on the sign-in screen to pick a name before entering password.",
+      "type": "object",
+      "properties": {
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "position": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "departmentGroup": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["username", "uid", "displayName", "position", "departmentGroup", "isActive", "updatedAt"]
     }
   },
   "firestore": {
@@ -422,9 +444,13 @@
       "schema": { "$ref": "#/entities/UsernameLookup" },
       "description": "Username resolution registry mapping staff usernames to synthetic Firebase Auth emails."
     },
+    "/login_roster/{username}": {
+      "schema": { "$ref": "#/entities/LoginRosterItem" },
+      "description": "Zero-PII staff name picker directory for password login dropdown."
+    },
     "/department_config/{docId}": {
       "schema": { "$ref": "#/entities/DepartmentConfig" },
-      "description": "Reviewers list, OR staffing thresholds, and custom hospital holidays."
+      "description": "Reviewers list, OR staffing thresholds, holidays, booking deadlines, welcome popup, and dynamic org options."
     },
     "/staff_directory/{userId}": {
       "schema": { "$ref": "#/entities/StaffDirectoryPublic" },

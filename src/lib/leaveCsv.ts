@@ -39,13 +39,14 @@ export interface LeaveCsvRawInput {
   supervisorNote: string;
 }
 
-export type LeaveCsvRowStatus = 'ready' | 'duplicate_overlap' | 'error';
+export type LeaveCsvRowStatus = 'ready' | 'duplicate_overlap' | 'blank_type' | 'error';
 
 export interface ParsedLeaveCsvRow {
   rowNumber: number; // 1-based line number in CSV (header is row 1, data starts at row 2)
   applicantIdentifier: string;
   matchedUser: UserProfile | null;
   leaveType: LeaveType;
+  rawLeaveTypeCode: string;
   startDate: string;
   endDate: string;
   selectedDates: string[];
@@ -61,14 +62,23 @@ export interface ParsedLeaveCsvRow {
   messages: string[];
 }
 
+export interface ParsedLeaveCsvStaffSummary {
+  name: string;
+  matchedUser: UserProfile | null;
+  rowCount: number;
+}
+
 export interface ParsedLeaveCsvResult {
   headersDetected: string[];
   hasRequiredColumns: boolean;
   rows: ParsedLeaveCsvRow[];
+  staffSummaries: ParsedLeaveCsvStaffSummary[];
+  unmatchedStaffNames: string[];
   summary: {
     total: number;
     ready: number;
     overlap: number;
+    blankSkipped: number;
     errors: number;
   };
 }
@@ -177,6 +187,33 @@ function normalizeHeaderToken(raw: string): string {
 
 function normalizeLookup(raw: string): string {
   return raw.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+function stripThaiTitlePrefix(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^(น\.ส\.|นางสาว|นาง|นาย|พว\.|นพ\.|พญ\.|ทพ\.|ทพญ\.|ภก\.|ภญ\.|ดร\.|ผศ\.|รศ\.|ศ\.|คุณ)\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+export function detectAppSheetLeaveCsv(csvText: string): boolean {
+  const matrix = parseCsvMatrix(csvText);
+  if (matrix.length === 0) return false;
+  const headerTokens = new Set(matrix[0].map((h) => normalizeHeaderToken(h)));
+  const hasAppSheetHeaders =
+    headerTokens.has('date') && headerTokens.has('name') && headerTokens.has('type');
+  if (!hasAppSheetHeaders) return false;
+  const typeIdx = matrix[0].findIndex((h) => normalizeHeaderToken(h) === 'type');
+  if (typeIdx === -1) return false;
+  const codes = new Set(
+    matrix
+      .slice(1)
+      .map((r) => (r[typeIdx] || '').trim().toUpperCase())
+      .filter(Boolean)
+  );
+  return codes.has('D') || (codes.has('F') && codes.has('V'));
 }
 
 function csvCell(val: string | number): string {
@@ -340,7 +377,7 @@ export function parseFlexibleDateIso(raw: string): string | null {
   return null;
 }
 
-function resolveLeaveTypeValue(raw: string): LeaveType | null {
+function resolveLeaveTypeValue(raw: string, treatFAsAnnual = false): LeaveType | null {
   const v = normalizeLookup(raw);
   if (!v) return null;
 
@@ -348,19 +385,42 @@ function resolveLeaveTypeValue(raw: string): LeaveType | null {
   const eqPrefix = v.split('=')[0]?.trim();
   const token = eqPrefix || v;
 
-  if (token === 'off_day' || token === 'f' || token === 'off' || v.includes('ขอหยุด') || v === 'หยุด' || v.includes('หยุดประจำเดือน')) {
+  if (token === 'f') {
+    return treatFAsAnnual ? 'annual' : 'off_day';
+  }
+  if (token === 'off_day' || token === 'off' || v.includes('ขอหยุด') || v === 'หยุด' || v.includes('หยุดประจำเดือน')) {
     return 'off_day';
   }
-  if (token === 'annual' || token === 'v' || v.includes('ลาพักผ่อน') || v.includes('พักผ่อน')) {
+  if (
+    token === 'annual' ||
+    token === 'v' ||
+    v.includes('ลาพักผ่อน') ||
+    v.includes('ลาพักร้อน') ||
+    v.includes('พักผ่อน') ||
+    v.includes('พักร้อน')
+  ) {
     return 'annual';
   }
   if (token === 'personal' || token === 'b' || v.includes('ลากิจ') || v.includes('กิจส่วนตัว')) {
     return 'personal';
   }
-  if (token === 'single_morning' || token === 'n' || v.includes('เวรเช้าเดียว') || v.includes('เช้าเดียว')) {
+  if (
+    token === 'single_morning' ||
+    token === 'n' ||
+    v.includes('เวรเช้าเดียว') ||
+    v.includes('เวรเช้า') ||
+    v.includes('เช้าเดียว')
+  ) {
     return 'single_morning';
   }
-  if (token === 'night_shift' || token === 'ด' || v.includes('เวรเวลา') || v.includes('00.00') || v.includes('เวรดึก')) {
+  if (
+    token === 'night_shift' ||
+    token === 'd' ||
+    token === 'ด' ||
+    v.includes('เวรเวลา') ||
+    v.includes('00.00') ||
+    v.includes('เวรดึก')
+  ) {
     return 'night_shift';
   }
   if (token === 'sick' || token === 'ป' || v.includes('ลาป่วย') || v === 'ป่วย') {
@@ -418,6 +478,7 @@ export function parseAndValidateLeaveCsv(params: {
   existingUsers: UserProfile[];
   existingRequests: LeaveRequest[];
   customHolidays?: HolidayItem[];
+  treatFAsAnnual?: boolean;
 }): ParsedLeaveCsvResult {
   const matrix = parseCsvMatrix(params.csvText);
   if (matrix.length === 0) {
@@ -425,7 +486,9 @@ export function parseAndValidateLeaveCsv(params: {
       headersDetected: [],
       hasRequiredColumns: false,
       rows: [],
-      summary: { total: 0, ready: 0, overlap: 0, errors: 0 },
+      staffSummaries: [],
+      unmatchedStaffNames: [],
+      summary: { total: 0, ready: 0, overlap: 0, blankSkipped: 0, errors: 0 },
     };
   }
 
@@ -451,6 +514,7 @@ export function parseAndValidateLeaveCsv(params: {
 
   const userByUsername = new Map<string, UserProfile>();
   const userByName = new Map<string, UserProfile>();
+  const usersByStrippedName = new Map<string, UserProfile[]>();
   const userByUid = new Map<string, UserProfile>();
 
   params.existingUsers.forEach((u) => {
@@ -460,6 +524,12 @@ export function parseAndValidateLeaveCsv(params: {
     }
     if (u.displayName) {
       userByName.set(normalizeLookup(u.displayName), u);
+      const stripped = stripThaiTitlePrefix(u.displayName);
+      if (stripped) {
+        const list = usersByStrippedName.get(stripped) || [];
+        list.push(u);
+        usersByStrippedName.set(stripped, list);
+      }
     }
   });
 
@@ -478,6 +548,7 @@ export function parseAndValidateLeaveCsv(params: {
 
   const dataRows = matrix.slice(1).slice(0, 300);
   const parsedRows: ParsedLeaveCsvRow[] = [];
+  const staffSummaryMap = new Map<string, ParsedLeaveCsvStaffSummary>();
 
   dataRows.forEach((cells, offset) => {
     const rowNumber = offset + 2;
@@ -490,25 +561,46 @@ export function parseAndValidateLeaveCsv(params: {
     const messages: string[] = [];
     const applicantIdentifier = getCell('applicantIdentifier').slice(0, SCHEMA_LIMITS.NAME_MAX);
     const cleanedIdent = applicantIdentifier.replace(/^@/, '');
+    const strippedIdent = stripThaiTitlePrefix(applicantIdentifier);
+    const strippedCandidates = strippedIdent ? usersByStrippedName.get(strippedIdent) || [] : [];
     const matchedUser =
       (cleanedIdent && userByUsername.get(cleanedIdent.toLowerCase())) ||
       (cleanedIdent && userByUid.get(cleanedIdent)) ||
       (applicantIdentifier && userByName.get(normalizeLookup(applicantIdentifier))) ||
+      (strippedCandidates.length === 1 ? strippedCandidates[0] : null) ||
       null;
+
+    if (applicantIdentifier) {
+      const key = normalizeLookup(applicantIdentifier);
+      const existingSummary = staffSummaryMap.get(key);
+      if (existingSummary) {
+        existingSummary.rowCount += 1;
+        if (!existingSummary.matchedUser && matchedUser) {
+          existingSummary.matchedUser = matchedUser;
+        }
+      } else {
+        staffSummaryMap.set(key, {
+          name: applicantIdentifier,
+          matchedUser,
+          rowCount: 1,
+        });
+      }
+    }
 
     if (!applicantIdentifier) {
       messages.push('กรุณาระบุชื่อ-นามสกุล หรือ Username ผู้ขอลา');
     } else if (!matchedUser) {
-      messages.push(`ไม่พบบุคลากร "${applicantIdentifier}" ในระบบ (กรุณานำเข้าบุคลากรก่อน)`);
+      messages.push(`ไม่พบบุคลากร "${applicantIdentifier}" ในระบบ (กรุณากดเพิ่มบุคลากรอัตโนมัติ หรือนำเข้าบุคลากรก่อน)`);
     }
 
     const rawLeaveType = getCell('leaveType');
-    const parsedLeaveType = resolveLeaveTypeValue(rawLeaveType);
-    if (!rawLeaveType) {
-      messages.push('กรุณาระบุประเภทการลา');
+    const isBlankLeaveType = !rawLeaveType;
+    const parsedLeaveType = resolveLeaveTypeValue(rawLeaveType, Boolean(params.treatFAsAnnual));
+    if (isBlankLeaveType) {
+      messages.push('ไม่ได้ระบุรหัสประเภทการลา (ว่าง) — ระบบข้ามรายการนี้');
     } else if (!parsedLeaveType) {
       messages.push(
-        `ไม่รู้จักประเภทการลา "${rawLeaveType}" (ใช้ ลาพักผ่อน/V, ลากิจ/B, ลาป่วย/ป, หยุด/F, เวรเช้าเดียว/N, ด, อ, ค, บ)`
+        `ไม่รู้จักประเภทการลา "${rawLeaveType}" (ใช้ V/F=ลาพักร้อน, B=ลากิจ, N=เวรเช้า, D/ด=เวรดึก, ป=ลาป่วย, อ, ค, บ)`
       );
     }
     const finalLeaveType: LeaveType = parsedLeaveType || 'annual';
@@ -614,8 +706,12 @@ export function parseAndValidateLeaveCsv(params: {
             : 0.5;
     }
 
+    const rawReason = getCell('reason').slice(0, SCHEMA_LIMITS.REASON_MAX);
     const reason =
-      getCell('reason').slice(0, SCHEMA_LIMITS.REASON_MAX) || 'นำเข้าข้อมูลวันลาจากไฟล์ CSV';
+      rawReason ||
+      (rawLeaveType
+        ? `นำเข้าข้อมูลจาก CSV (รหัสเดิม: ${rawLeaveType})`
+        : 'นำเข้าข้อมูลวันลาจากไฟล์ CSV');
     const substituteName = getCell('substituteName').slice(0, SCHEMA_LIMITS.NAME_MAX);
     const contactDuringLeave = getCell('contactDuringLeave').slice(
       0,
@@ -625,6 +721,7 @@ export function parseAndValidateLeaveCsv(params: {
 
     let overlapSource: 'existing' | 'in_csv' | undefined;
     if (
+      !isBlankLeaveType &&
       matchedUser &&
       resolvedDates.length > 0 &&
       (finalStatus === 'pending' || finalStatus === 'approved')
@@ -645,7 +742,7 @@ export function parseAndValidateLeaveCsv(params: {
       } else if (overlappedCsv.length > 0) {
         overlapSource = 'in_csv';
         messages.push(
-          `วันที่ซ้ำกับแถวก่อนหน้าในไฟล์ CSV (${overlappedCsv.slice(0, 3).join(', ')})`
+          `วันที่ตรงกับแถวก่อนหน้าในไฟล์ CSV (${overlappedCsv.slice(0, 3).join(', ')})`
         );
       }
 
@@ -654,7 +751,9 @@ export function parseAndValidateLeaveCsv(params: {
     }
 
     let rowStatus: LeaveCsvRowStatus = 'ready';
-    if (!hasRequiredColumns || messages.some((m) => !overlapSource || m !== messages[messages.length - 1])) {
+    if (isBlankLeaveType && hasRequiredColumns && matchedUser && resolvedDates.length > 0) {
+      rowStatus = 'blank_type';
+    } else if (!hasRequiredColumns || messages.some((m) => !overlapSource || m !== messages[messages.length - 1])) {
       // Any hard validation error overrides overlap notice
       if (!hasRequiredColumns || (messages.length > 0 && !overlapSource) || messages.length > 1) {
         rowStatus = 'error';
@@ -672,6 +771,7 @@ export function parseAndValidateLeaveCsv(params: {
       applicantIdentifier,
       matchedUser,
       leaveType: finalLeaveType,
+      rawLeaveTypeCode: rawLeaveType,
       startDate: effectiveStart,
       endDate: effectiveEnd,
       selectedDates: resolvedDates,
@@ -688,14 +788,24 @@ export function parseAndValidateLeaveCsv(params: {
     });
   });
 
+  const staffSummaries = Array.from(staffSummaryMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, 'th')
+  );
+  const unmatchedStaffNames = staffSummaries
+    .filter((s) => !s.matchedUser)
+    .map((s) => s.name);
+
   return {
     headersDetected: rawHeaders,
     hasRequiredColumns,
     rows: parsedRows,
+    staffSummaries,
+    unmatchedStaffNames,
     summary: {
       total: parsedRows.length,
       ready: parsedRows.filter((r) => r.rowStatus === 'ready').length,
       overlap: parsedRows.filter((r) => r.rowStatus === 'duplicate_overlap').length,
+      blankSkipped: parsedRows.filter((r) => r.rowStatus === 'blank_type').length,
       errors: parsedRows.filter((r) => r.rowStatus === 'error').length,
     },
   };

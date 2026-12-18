@@ -1,7 +1,9 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type DepartmentGroup = 'anesthesiologist' | 'nurse_anesthetist' | 'support_staff';
-export type EmploymentType = 'civil_servant' | 'government_employee' | 'ministry_staff';
+export type DefaultDepartmentGroup = 'anesthesiologist' | 'nurse_anesthetist' | 'support_staff';
+export type DepartmentGroup = DefaultDepartmentGroup | (string & {});
+export type DefaultEmploymentType = 'civil_servant' | 'government_employee' | 'ministry_staff';
+export type EmploymentType = DefaultEmploymentType | (string & {});
 export type UserRole = 'staff' | 'supervisor' | 'hr' | 'admin';
 export type LeaveType =
   | 'off_day'
@@ -168,6 +170,54 @@ export const DEFAULT_BOOKING_DEADLINES: BookingDeadlinesConfig = {
   exemptLeaveTypes: ['sick', 'maternity'],
   monthlyOverrides: [],
 };
+
+export interface OrgOptionItem {
+  id: string;
+  label: string;
+}
+
+export interface DepartmentOrgOptionsConfig {
+  departmentGroups: OrgOptionItem[];
+  positions: string[];
+  employmentTypes: OrgOptionItem[];
+  updatedByName?: string;
+  updatedAt?: Timestamp | null;
+}
+
+export const DEFAULT_ORG_OPTIONS_CONFIG: DepartmentOrgOptionsConfig = {
+  departmentGroups: [
+    { id: 'anesthesiologist', label: 'วิสัญญีแพทย์' },
+    { id: 'nurse_anesthetist', label: 'พยาบาลวิสัญญี' },
+    { id: 'support_staff', label: 'เจ้าหน้าที่สนับสนุนบริการ' },
+  ],
+  positions: [
+    'นายแพทย์ชำนาญการพิเศษ (วิสัญญีแพทย์)',
+    'นายแพทย์ชำนาญการ (วิสัญญีแพทย์)',
+    'นายแพทย์ปฏิบัติการ (วิสัญญีแพทย์)',
+    'พยาบาลวิชาชีพชำนาญการพิเศษ (วิสัญญี)',
+    'พยาบาลวิชาชีพชำนาญการ (วิสัญญี)',
+    'พยาบาลวิชาชีพปฏิบัติการ (วิสัญญี)',
+    'พยาบาลวิสัญญีปฏิบัติการ',
+    'ผู้ช่วยพยาบาล / พนักงานช่วยเหลือคนไข้',
+    'เจ้าหน้าที่ธุรการ / สนับสนุนบริการ',
+  ],
+  employmentTypes: [
+    { id: 'civil_servant', label: 'ข้าราชการ' },
+    { id: 'government_employee', label: 'พนักงานราชการ' },
+    { id: 'ministry_staff', label: 'พนักงานกระทรวงสาธารณสุข (พกส.)' },
+  ],
+  updatedByName: 'กลุ่มงานวิสัญญีวิทยา โรงพยาบาลสุรินทร์',
+};
+
+export interface LoginRosterEntry {
+  username: string;
+  uid: string;
+  displayName: string;
+  position: string;
+  departmentGroup: DepartmentGroup;
+  isActive: boolean;
+  updatedAt?: Timestamp | null;
+}
 
 export type WelcomePopupMediaMode = 'none' | 'image' | 'video' | 'both';
 export type WelcomePopupCtaTarget = 'close' | 'news' | 'gallery' | 'leave' | 'external';
@@ -391,17 +441,39 @@ export interface MemberRegistrationApplication {
   updatedAt?: Timestamp | null;
 }
 
-export const DEPARTMENT_GROUP_LABELS: Record<DepartmentGroup, string> = {
+export const DEPARTMENT_GROUP_LABELS: Record<string, string> = {
   anesthesiologist: 'วิสัญญีแพทย์',
   nurse_anesthetist: 'พยาบาลวิสัญญี',
   support_staff: 'เจ้าหน้าที่สนับสนุนบริการ',
 };
 
-export const EMPLOYMENT_TYPE_LABELS: Record<EmploymentType, string> = {
+export const EMPLOYMENT_TYPE_LABELS: Record<string, string> = {
   civil_servant: 'ข้าราชการ',
   government_employee: 'พนักงานราชการ',
   ministry_staff: 'พนักงานกระทรวงสาธารณสุข (พกส.)',
 };
+
+export function resolveDepartmentGroupLabel(
+  code: string,
+  orgOptions?: DepartmentOrgOptionsConfig
+): string {
+  const clean = (code || '').trim();
+  if (!clean) return '-';
+  const match = orgOptions?.departmentGroups?.find((g) => g.id === clean);
+  if (match?.label) return match.label;
+  return DEPARTMENT_GROUP_LABELS[clean] || clean;
+}
+
+export function resolveEmploymentTypeLabel(
+  code: string,
+  orgOptions?: DepartmentOrgOptionsConfig
+): string {
+  const clean = (code || '').trim();
+  if (!clean) return '-';
+  const match = orgOptions?.employmentTypes?.find((e) => e.id === clean);
+  if (match?.label) return match.label;
+  return EMPLOYMENT_TYPE_LABELS[clean] || clean;
+}
 
 export const ROLE_LABELS: Record<UserRole, string> = {
   staff: 'เจ้าหน้าที่',
@@ -414,8 +486,8 @@ export const LEAVE_TYPE_LABELS: Record<LeaveType, string> = {
   off_day: 'F = หยุด (ขอหยุดประจำเดือน)',
   annual: 'V = ลาพักผ่อน',
   personal: 'B = ลากิจ',
-  single_morning: 'N = เวรเช้าเดียว (08.00–16.00 น.)',
-  night_shift: 'ด = เวรเวลา (00.00–08.00 น.)',
+  single_morning: 'N = เวรเช้า (08.00–16.00 น.)',
+  night_shift: 'ด / D = เวรดึก (00.00–08.00 น.)',
   sick: 'ป = ลาป่วย',
   training: 'อ = ลาไปศึกษา ฝึกอบรม ดูงาน',
   maternity: 'ค = ลาคลอดบุตร',
@@ -455,14 +527,14 @@ export const LEAVE_TYPE_SHORT_CODES: Record<
   },
   single_morning: {
     code: 'N',
-    shortLabel: 'เวรเช้าเดียว 08.00-16.00',
+    shortLabel: 'เวรเช้า 08.00-16.00',
     cellClass: 'bg-sky-100 text-sky-950 font-bold',
     badgeClass: 'bg-sky-100 text-sky-900 border-sky-200',
     isScheduleRequest: true,
   },
   night_shift: {
-    code: 'ด',
-    shortLabel: 'เวร 00.00-08.00',
+    code: 'D',
+    shortLabel: 'เวรดึก 00.00-08.00',
     cellClass: 'bg-indigo-100 text-indigo-950 font-bold',
     badgeClass: 'bg-indigo-100 text-indigo-900 border-indigo-200',
     isScheduleRequest: true,

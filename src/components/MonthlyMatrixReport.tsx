@@ -5,14 +5,16 @@ import { DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import { StaffAvatar } from './StaffAvatar';
 import {
   DAY_PORTION_LABELS,
-  DEPARTMENT_GROUP_LABELS,
+  DEFAULT_ORG_OPTIONS_CONFIG,
   LEAVE_STATUS_LABELS,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
   resolveActiveRequestDates,
   resolveDayLeaveType,
   resolveDayReason,
+  resolveDepartmentGroupLabel,
   type DepartmentGroup,
+  type DepartmentOrgOptionsConfig,
   type HolidayItem,
   type LeaveRequest,
   type LeaveType,
@@ -23,6 +25,7 @@ interface MonthlyMatrixReportProps {
   allUsers: UserProfile[];
   allRequests: LeaveRequest[];
   customHolidays: HolidayItem[];
+  orgOptions?: DepartmentOrgOptionsConfig;
 }
 
 const THAI_MONTHS = [
@@ -58,6 +61,7 @@ export function MonthlyMatrixReport({
   allUsers,
   allRequests,
   customHolidays,
+  orgOptions = DEFAULT_ORG_OPTIONS_CONFIG,
 }: MonthlyMatrixReportProps) {
   const now = new Date();
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
@@ -215,7 +219,7 @@ export function MonthlyMatrixReport({
       idx + 1,
       row.staff.displayName,
       row.staff.position,
-      DEPARTMENT_GROUP_LABELS[row.staff.departmentGroup],
+      resolveDepartmentGroupLabel(row.staff.departmentGroup, orgOptions),
       ...row.dayCells.map((cell) => {
         if (!cell) return '';
         const { lv, dayType } = cell;
@@ -345,9 +349,11 @@ export function MonthlyMatrixReport({
             aria-label="กรองตามสายงาน"
           >
             <option value="all">ทุกสายงาน ({allUsers.length} คน)</option>
-            <option value="anesthesiologist">วิสัญญีแพทย์</option>
-            <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
-            <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
+            {orgOptions.departmentGroups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.label}
+              </option>
+            ))}
           </select>
         </div>
         <div className="lg:col-span-3 relative">
@@ -380,7 +386,7 @@ export function MonthlyMatrixReport({
           {selectedYear + 543}
         </p>
         <p className="text-[10px] text-slate-600">
-          สายงาน: {groupFilter === 'all' ? 'ทั้งหมด' : DEPARTMENT_GROUP_LABELS[groupFilter]} ·
+          สายงาน: {groupFilter === 'all' ? 'ทั้งหมด' : resolveDepartmentGroupLabel(groupFilter, orgOptions)} ·
           เกณฑ์จำกัดวันลาสูงสุด 3 คน/วัน · พิมพ์จากระบบสารสนเทศทรัพยากรบุคคลคลาวด์
         </p>
       </div>

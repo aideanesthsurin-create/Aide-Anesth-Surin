@@ -11,11 +11,13 @@ import { AnimatedNumber } from './AnimatedNumber';
 import { computeQuotaUsageByType, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import {
   DAILY_LEAVE_HARD_CAP,
-  DEPARTMENT_GROUP_LABELS,
+  DEFAULT_ORG_OPTIONS_CONFIG,
   LEAVE_TYPE_LABELS,
   resolveActiveRequestDates,
+  resolveDepartmentGroupLabel,
   type DailyLeaveCount,
   type DepartmentGroup,
+  type DepartmentOrgOptionsConfig,
   type HolidayItem,
   type LeaveRequest,
   type LeaveType,
@@ -29,6 +31,7 @@ interface ExecutiveAnalyticsTabProps {
   dailyLeaveCounts: DailyLeaveCount[];
   customHolidays: HolidayItem[];
   staffingRules: StaffingGuardrailConfig;
+  orgOptions?: DepartmentOrgOptionsConfig;
   onInspectDate?: (dateIso: string) => void;
 }
 
@@ -53,6 +56,7 @@ export function ExecutiveAnalyticsTab({
   allRequests,
   dailyLeaveCounts,
   customHolidays,
+  orgOptions = DEFAULT_ORG_OPTIONS_CONFIG,
   onInspectDate,
 }: ExecutiveAnalyticsTabProps) {
   const currentYear = new Date().getFullYear();
@@ -146,25 +150,31 @@ export function ExecutiveAnalyticsTab({
     });
     const maxTypeDays = Math.max(1, ...Object.values(byType));
 
-    const byUnit = (['anesthesiologist', 'nurse_anesthetist', 'support_staff'] as DepartmentGroup[]).map(
-      (grp) => {
-        const staffInUnit = allUsers.filter((u) => u.departmentGroup === grp);
-        const totalAllowance = staffInUnit.reduce(
-          (s, u) => s + (u.annualQuota || 0) + (u.annualCarryOver || 0),
-          0
-        );
-        const totalUsed = staffInUnit.reduce((s, u) => s + (u.annualUsed || 0), 0);
-        const pct = totalAllowance > 0 ? Math.min(100, Math.round((totalUsed / totalAllowance) * 100)) : 0;
-        return {
-          group: grp,
-          label: DEPARTMENT_GROUP_LABELS[grp],
-          headcount: staffInUnit.length,
-          totalUsed,
-          totalAllowance,
-          pct,
-        };
-      }
+    const configuredGroupIds = (orgOptions?.departmentGroups || DEFAULT_ORG_OPTIONS_CONFIG.departmentGroups).map(
+      (g) => g.id as DepartmentGroup
     );
+    const extraGroupIds = Array.from(
+      new Set(allUsers.map((u) => u.departmentGroup).filter((g) => g && !configuredGroupIds.includes(g)))
+    );
+    const allGroupIds = [...configuredGroupIds, ...extraGroupIds];
+
+    const byUnit = allGroupIds.map((grp) => {
+      const staffInUnit = allUsers.filter((u) => u.departmentGroup === grp);
+      const totalAllowance = staffInUnit.reduce(
+        (s, u) => s + (u.annualQuota || 0) + (u.annualCarryOver || 0),
+        0
+      );
+      const totalUsed = staffInUnit.reduce((s, u) => s + (u.annualUsed || 0), 0);
+      const pct = totalAllowance > 0 ? Math.min(100, Math.round((totalUsed / totalAllowance) * 100)) : 0;
+      return {
+        group: grp,
+        label: resolveDepartmentGroupLabel(grp, orgOptions),
+        headcount: staffInUnit.length,
+        totalUsed,
+        totalAllowance,
+        pct,
+      };
+    });
 
     return {
       totalApprovedDays,
@@ -180,7 +190,7 @@ export function ExecutiveAnalyticsTab({
       maxTypeDays,
       byUnit,
     };
-  }, [allRequests, allUsers, customHolidays, dailyLeaveCounts, selectedYear]);
+  }, [allRequests, allUsers, customHolidays, dailyLeaveCounts, orgOptions, selectedYear]);
 
   // Next 30 days capacity heatmap
   const next30Days = useMemo(() => {

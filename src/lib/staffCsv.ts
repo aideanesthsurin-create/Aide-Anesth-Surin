@@ -1,9 +1,12 @@
 import {
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  resolveDepartmentGroupLabel,
+  resolveEmploymentTypeLabel,
   ROLE_LABELS,
   SCHEMA_LIMITS,
   type DepartmentGroup,
+  type DepartmentOrgOptionsConfig,
   type EmploymentType,
   type UserPrivateContact,
   type UserProfile,
@@ -275,7 +278,8 @@ export function exportStaffCsvTemplate(): void {
 
 export function exportCurrentStaffCsv(
   users: UserProfile[],
-  contactsByUid?: Record<string, UserPrivateContact | undefined>
+  contactsByUid?: Record<string, UserPrivateContact | undefined>,
+  orgOptions?: DepartmentOrgOptionsConfig
 ): void {
   const headers = STAFF_CSV_COLUMNS.map((c) => csvCell(c.thHeader)).join(',');
   const lines = [
@@ -285,8 +289,8 @@ export function exportCurrentStaffCsv(
       return [
         u.displayName,
         u.position,
-        DEPARTMENT_GROUP_LABELS[u.departmentGroup] || u.departmentGroup,
-        EMPLOYMENT_TYPE_LABELS[u.employmentType] || u.employmentType,
+        resolveDepartmentGroupLabel(u.departmentGroup, orgOptions),
+        resolveEmploymentTypeLabel(u.employmentType, orgOptions),
         ROLE_LABELS[u.role] || u.role,
         u.username || '',
         '',
@@ -405,9 +409,18 @@ export function parseCsvMatrix(rawText: string): string[][] {
   return rows;
 }
 
-function resolveDepartmentGroup(raw: string): DepartmentGroup | null {
+function resolveDepartmentGroup(
+  raw: string,
+  orgOptions?: DepartmentOrgOptionsConfig
+): DepartmentGroup | null {
   const v = normalizeTextLookup(raw);
   if (!v) return null;
+  if (orgOptions?.departmentGroups?.length) {
+    const exactMatch = orgOptions.departmentGroups.find(
+      (g) => normalizeTextLookup(g.id) === v || normalizeTextLookup(g.label) === v
+    );
+    if (exactMatch) return exactMatch.id;
+  }
   if (
     v === 'anesthesiologist' ||
     v.includes('วิสัญญีแพทย์') ||
@@ -435,9 +448,18 @@ function resolveDepartmentGroup(raw: string): DepartmentGroup | null {
   return null;
 }
 
-function resolveEmploymentType(raw: string): EmploymentType | null {
+function resolveEmploymentType(
+  raw: string,
+  orgOptions?: DepartmentOrgOptionsConfig
+): EmploymentType | null {
   const v = normalizeTextLookup(raw);
   if (!v) return null;
+  if (orgOptions?.employmentTypes?.length) {
+    const exactMatch = orgOptions.employmentTypes.find(
+      (e) => normalizeTextLookup(e.id) === v || normalizeTextLookup(e.label) === v
+    );
+    if (exactMatch) return exactMatch.id;
+  }
   if (v === 'civil_servant' || v.includes('ข้าราชการ')) {
     return 'civil_servant';
   }
@@ -490,6 +512,7 @@ export function parseAndValidateStaffCsv(params: {
   csvText: string;
   existingUsers: UserProfile[];
   actorCanAssignAdmin: boolean;
+  orgOptions?: DepartmentOrgOptionsConfig;
 }): ParsedStaffCsvResult {
   const matrix = parseCsvMatrix(params.csvText);
   if (matrix.length === 0) {
@@ -549,14 +572,22 @@ export function parseAndValidateStaffCsv(params: {
     const rawUsername = getCell('username').toLowerCase().replace(/^@/, '');
     const password = getCell('password');
 
-    const deptParsed = rawDept ? resolveDepartmentGroup(rawDept) : null;
+    const deptParsed = rawDept ? resolveDepartmentGroup(rawDept, params.orgOptions) : null;
     if (rawDept && !deptParsed) {
-      messages.push(`ไม่รู้จักสายงาน "${rawDept}" (ใช้ วิสัญญีแพทย์ / พยาบาลวิสัญญี / เจ้าหน้าที่สนับสนุนบริการ)`);
+      const deptChoices = (
+        params.orgOptions?.departmentGroups?.map((g) => g.label) ||
+        Object.values(DEPARTMENT_GROUP_LABELS)
+      ).join(' / ');
+      messages.push(`ไม่รู้จักสายงาน "${rawDept}" (ใช้ ${deptChoices})`);
     }
 
-    const empParsed = rawEmp ? resolveEmploymentType(rawEmp) : null;
+    const empParsed = rawEmp ? resolveEmploymentType(rawEmp, params.orgOptions) : null;
     if (rawEmp && !empParsed) {
-      messages.push(`ไม่รู้จักประเภทบุคลากร "${rawEmp}" (ใช้ ข้าราชการ / พนักงานราชการ / พกส.)`);
+      const empChoices = (
+        params.orgOptions?.employmentTypes?.map((e) => e.label) ||
+        Object.values(EMPLOYMENT_TYPE_LABELS)
+      ).join(' / ');
+      messages.push(`ไม่รู้จักประเภทบุคลากร "${rawEmp}" (ใช้ ${empChoices})`);
     }
 
     const roleParsed = rawRole ? resolveRole(rawRole) : null;

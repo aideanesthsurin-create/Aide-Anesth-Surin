@@ -34,6 +34,8 @@ import { AnimatedNumber } from './AnimatedNumber';
 import { LeaveCsvImportModal } from './LeaveCsvImportModal';
 import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
+import { OrgOptionsManagerPanel } from './OrgOptionsManagerPanel';
+import { PositionSelectField } from './PositionSelectField';
 import { ResilientImage } from './ResilientImage';
 import { StaffAvatar } from './StaffAvatar';
 import { StaffCsvImportModal } from './StaffCsvImportModal';
@@ -73,6 +75,7 @@ import {
   saveBookingDeadlines,
   saveCustomHolidays,
   saveStaffingRules,
+  syncLoginRosterFromUsers,
   updateActivityAlbum,
   uploadPublicMediaImage,
 } from '../lib/leaveService';
@@ -83,9 +86,8 @@ import {
   DAILY_LEAVE_HARD_CAP,
   DAY_PORTION_LABELS,
   DEFAULT_BOOKING_DEADLINES,
+  DEFAULT_ORG_OPTIONS_CONFIG,
   DEFAULT_WELCOME_POPUP_CONFIG,
-  DEPARTMENT_GROUP_LABELS,
-  EMPLOYMENT_TYPE_LABELS,
   formatRequestDateSummary,
   formatRequestLeaveTypeSummary,
   formatThaiMonthYear,
@@ -110,6 +112,8 @@ import {
   resolveDayEntries,
   resolveDayLeaveType,
   resolveDayStatus,
+  resolveDepartmentGroupLabel,
+  resolveEmploymentTypeLabel,
   resolveRequestDates,
   ROLE_LABELS,
   SCHEMA_LIMITS,
@@ -128,6 +132,7 @@ import {
   type DailyLeaveCount,
   type DayPortion,
   type DepartmentGroup,
+  type DepartmentOrgOptionsConfig,
   type EmploymentType,
   type HolidayItem,
   type ItaFeedbackItem,
@@ -165,6 +170,7 @@ interface AdminBackofficeViewProps {
   memberRegistrations?: MemberRegistrationApplication[];
   welcomePopupConfig?: WelcomePopupConfig;
   popupEditorSignal?: number;
+  orgOptions?: DepartmentOrgOptionsConfig;
 }
 
 type AdminTab =
@@ -211,6 +217,7 @@ export function AdminBackofficeView({
   memberRegistrations = [],
   welcomePopupConfig = DEFAULT_WELCOME_POPUP_CONFIG,
   popupEditorSignal = 0,
+  orgOptions = DEFAULT_ORG_OPTIONS_CONFIG,
 }: AdminBackofficeViewProps) {
   const todayIso = getTodayIso();
   const tomorrowIso = getTomorrowIso();
@@ -231,6 +238,8 @@ export function AdminBackofficeView({
   const [userSearch, setUserSearch] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState<'all' | UserRole>('all');
   const [showCreateStaff, setShowCreateStaff] = useState(false);
+  const [showOrgOptionsModal, setShowOrgOptionsModal] = useState(false);
+  const [syncingLoginRoster, setSyncingLoginRoster] = useState(false);
   const [showCsvImportModal, setShowCsvImportModal] = useState(false);
   const [showLeaveCsvImportModal, setShowLeaveCsvImportModal] = useState(false);
   const [creatingStaff, setCreatingStaff] = useState(false);
@@ -1678,6 +1687,42 @@ export function AdminBackofficeView({
               <motion.button
                 whileTap={{ scale: 0.98 }}
                 type="button"
+                onClick={() => setShowOrgOptionsModal(true)}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-amber-50 border border-amber-300/70 text-amber-950 text-xs font-semibold rounded-xl hover:bg-amber-100/80 cursor-pointer whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-4 h-4 text-amber-800" />
+                เพิ่มสายงาน / ตำแหน่ง / ประเภทจ้าง
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
+                disabled={syncingLoginRoster}
+                onClick={async () => {
+                  setSyncingLoginRoster(true);
+                  setFeedback(null);
+                  try {
+                    const count = await syncLoginRosterFromUsers(allUsers);
+                    setFeedback({
+                      type: 'ok',
+                      text: `อัปเดตรายชื่อบุคลากรเข้าสู่เมนูดรอปดาวน์หน้าเข้าสู่ระบบเรียบร้อยแล้ว (${count} บัญชี)`,
+                    });
+                  } catch (err) {
+                    setFeedback({
+                      type: 'err',
+                      text: err instanceof Error ? err.message : 'ไม่สามารถอัปเดตรายชื่อเข้าสู่ระบบได้',
+                    });
+                  } finally {
+                    setSyncingLoginRoster(false);
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw className={`w-4 h-4 text-violet-800 ${syncingLoginRoster ? 'animate-spin' : ''}`} />
+                อัปเดตรายชื่อเข้าสู่ระบบ
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.98 }}
+                type="button"
                 onClick={exportStaffCsvTemplate}
                 className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer whitespace-nowrap"
               >
@@ -1783,8 +1828,8 @@ export function AdminBackofficeView({
                               </span>
                             </div>
                           <p className="text-xs text-slate-600">
-                            {app.position} · {DEPARTMENT_GROUP_LABELS[app.departmentGroup]} ·{' '}
-                            {EMPLOYMENT_TYPE_LABELS[app.employmentType]} · อายุราชการ{' '}
+                            {app.position} · {resolveDepartmentGroupLabel(app.departmentGroup, orgOptions)} ·{' '}
+                            {resolveEmploymentTypeLabel(app.employmentType, orgOptions)} · อายุราชการ{' '}
                             <span className="font-mono-nums font-semibold">
                               {app.serviceTenureYears}
                             </span>{' '}
@@ -1907,8 +1952,8 @@ export function AdminBackofficeView({
                         </div>
                       </td>
                       <td className="py-3.5 px-3 text-xs">
-                        <p className="text-slate-800">{DEPARTMENT_GROUP_LABELS[u.departmentGroup]}</p>
-                        <p className="text-slate-500">{EMPLOYMENT_TYPE_LABELS[u.employmentType]}</p>
+                        <p className="text-slate-800">{resolveDepartmentGroupLabel(u.departmentGroup, orgOptions)}</p>
+                        <p className="text-slate-500">{resolveEmploymentTypeLabel(u.employmentType, orgOptions)}</p>
                       </td>
                       <td className="py-3.5 px-3 text-xs font-semibold">
                         <span
@@ -2208,7 +2253,7 @@ export function AdminBackofficeView({
                 >
                   {allUsers.map((u) => (
                     <option key={u.uid} value={u.uid}>
-                      {u.displayName} ({DEPARTMENT_GROUP_LABELS[u.departmentGroup]})
+                      {u.displayName} ({resolveDepartmentGroupLabel(u.departmentGroup, orgOptions)})
                     </option>
                   ))}
                 </select>
@@ -2351,7 +2396,7 @@ export function AdminBackofficeView({
                                 .filter((u) => u.uid !== sw.requesterUid)
                                 .map((u) => (
                                   <option key={u.uid} value={u.uid}>
-                                    {u.displayName} ({DEPARTMENT_GROUP_LABELS[u.departmentGroup]})
+                                    {u.displayName} ({resolveDepartmentGroupLabel(u.departmentGroup, orgOptions)})
                                   </option>
                                 ))}
                             </select>
@@ -2391,6 +2436,7 @@ export function AdminBackofficeView({
           allUsers={allUsers}
           allRequests={allRequests}
           customHolidays={customHolidays}
+          orgOptions={orgOptions}
         />
       )}
 
@@ -3107,6 +3153,13 @@ export function AdminBackofficeView({
               </div>
             </div>
           </section>
+
+          <section className="lg:col-span-12 surface-soft rounded-3xl p-6 sm:p-8 border border-amber-300/40">
+            <OrgOptionsManagerPanel
+              orgOptions={orgOptions}
+              actorName={currentUser.displayName}
+            />
+          </section>
         </div>
       )}
 
@@ -3384,13 +3437,11 @@ export function AdminBackofficeView({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">ตำแหน่ง *</label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={SCHEMA_LIMITS.POSITION_MAX}
+                    <PositionSelectField
                       value={newStaffForm.position}
-                      onChange={(e) => setNewStaffForm((p) => ({ ...p, position: e.target.value }))}
-                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm"
+                      onChange={(val) => setNewStaffForm((p) => ({ ...p, position: val }))}
+                      positions={orgOptions.positions}
+                      inputClassName="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     />
                   </div>
                   <div>
@@ -3402,9 +3453,16 @@ export function AdminBackofficeView({
                       }
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
-                      <option value="anesthesiologist">วิสัญญีแพทย์</option>
-                      <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
-                      <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
+                      {!orgOptions.departmentGroups.some((g) => g.id === newStaffForm.departmentGroup) && (
+                        <option value={newStaffForm.departmentGroup}>
+                          {resolveDepartmentGroupLabel(newStaffForm.departmentGroup, orgOptions)}
+                        </option>
+                      )}
+                      {orgOptions.departmentGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -3416,9 +3474,16 @@ export function AdminBackofficeView({
                       }
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
-                      <option value="civil_servant">ข้าราชการ</option>
-                      <option value="government_employee">พนักงานราชการ</option>
-                      <option value="ministry_staff">พนักงานกระทรวงสาธารณสุข (พกส.)</option>
+                      {!orgOptions.employmentTypes.some((emp) => emp.id === newStaffForm.employmentType) && (
+                        <option value={newStaffForm.employmentType}>
+                          {resolveEmploymentTypeLabel(newStaffForm.employmentType, orgOptions)}
+                        </option>
+                      )}
+                      {orgOptions.employmentTypes.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -3602,13 +3667,11 @@ export function AdminBackofficeView({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">ตำแหน่ง</label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={SCHEMA_LIMITS.POSITION_MAX}
+                    <PositionSelectField
                       value={editStaffForm.position}
-                      onChange={(e) => setEditStaffForm((p) => ({ ...p, position: e.target.value }))}
-                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm"
+                      onChange={(val) => setEditStaffForm((p) => ({ ...p, position: val }))}
+                      positions={orgOptions.positions}
+                      inputClassName="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     />
                   </div>
                   <div>
@@ -3633,9 +3696,16 @@ export function AdminBackofficeView({
                       }
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
-                      <option value="anesthesiologist">วิสัญญีแพทย์</option>
-                      <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
-                      <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
+                      {!orgOptions.departmentGroups.some((g) => g.id === editStaffForm.departmentGroup) && (
+                        <option value={editStaffForm.departmentGroup}>
+                          {resolveDepartmentGroupLabel(editStaffForm.departmentGroup, orgOptions)}
+                        </option>
+                      )}
+                      {orgOptions.departmentGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -3647,9 +3717,16 @@ export function AdminBackofficeView({
                       }
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
-                      <option value="civil_servant">ข้าราชการ</option>
-                      <option value="government_employee">พนักงานราชการ</option>
-                      <option value="ministry_staff">พนักงานกระทรวงสาธารณสุข (พกส.)</option>
+                      {!orgOptions.employmentTypes.some((emp) => emp.id === editStaffForm.employmentType) && (
+                        <option value={editStaffForm.employmentType}>
+                          {resolveEmploymentTypeLabel(editStaffForm.employmentType, orgOptions)}
+                        </option>
+                      )}
+                      {orgOptions.employmentTypes.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div>
@@ -3912,7 +3989,7 @@ export function AdminBackofficeView({
                   >
                     {allUsers.map((u) => (
                       <option key={u.uid} value={u.uid}>
-                        {u.displayName} ({DEPARTMENT_GROUP_LABELS[u.departmentGroup]})
+                        {u.displayName} ({resolveDepartmentGroupLabel(u.departmentGroup, orgOptions)})
                       </option>
                     ))}
                   </select>
@@ -5145,8 +5222,52 @@ export function AdminBackofficeView({
               allUsers.find((u) => u.uid === printingRequest.applicantUid) || null
             }
             customHolidays={customHolidays}
+            orgOptions={orgOptions}
             onClose={() => setPrintingRequest(null)}
           />
+        )}
+      </AnimatePresence>
+
+      {/* MODAL: ORG OPTIONS MANAGER (สายงาน / ตำแหน่ง / ประเภทการจ้าง) */}
+      <AnimatePresence>
+        {showOrgOptionsModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              className="bg-white border border-slate-200 rounded-2xl max-w-5xl w-full p-6 sm:p-8 max-h-[90vh] overflow-y-auto space-y-5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                  ตั้งค่า สายงาน · ตำแหน่ง · ประเภทการจ้าง ของกลุ่มงาน
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowOrgOptionsModal(false)}
+                  className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  aria-label="ปิดหน้าต่าง"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <OrgOptionsManagerPanel
+                orgOptions={orgOptions}
+                actorName={currentUser.displayName}
+                onSaved={() => {
+                  setFeedback({
+                    type: 'ok',
+                    text: 'บันทึกตัวเลือกสายงาน ตำแหน่ง และประเภทการจ้างเรียบร้อยแล้ว',
+                  });
+                }}
+              />
+            </motion.div>
+          </motion.div>
         )}
       </AnimatePresence>
 
@@ -5155,6 +5276,7 @@ export function AdminBackofficeView({
         open={showCsvImportModal}
         onClose={() => setShowCsvImportModal(false)}
         existingUsers={allUsers}
+        orgOptions={orgOptions}
         actorCanAssignAdmin={
           currentUser.role === 'admin' ||
           Boolean(

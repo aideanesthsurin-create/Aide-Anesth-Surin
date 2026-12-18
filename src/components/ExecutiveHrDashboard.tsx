@@ -69,9 +69,8 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   DAY_PORTION_LABELS,
   DEFAULT_BOOKING_DEADLINES,
+  DEFAULT_ORG_OPTIONS_CONFIG,
   DEFAULT_WELCOME_POPUP_CONFIG,
-  DEPARTMENT_GROUP_LABELS,
-  EMPLOYMENT_TYPE_LABELS,
   formatRequestDateSummary,
   formatRequestLeaveTypeSummary,
   formatThaiMonthYear,
@@ -93,6 +92,8 @@ import {
   resolveDayEntries,
   resolveDayLeaveType,
   resolveDayReason,
+  resolveDepartmentGroupLabel,
+  resolveEmploymentTypeLabel,
   resolveRequestDates,
   ROLE_LABELS,
   SCHEMA_LIMITS,
@@ -109,6 +110,7 @@ import {
   type BookingDeadlinesConfig,
   type DailyLeaveCount,
   type DepartmentGroup,
+  type DepartmentOrgOptionsConfig,
   type EmploymentType,
   type HolidayItem,
   type ItaFeedbackItem,
@@ -143,6 +145,7 @@ interface ExecutiveHrDashboardProps {
   memberRegistrations?: MemberRegistrationApplication[];
   welcomePopupConfig?: WelcomePopupConfig;
   popupEditorSignal?: number;
+  orgOptions?: DepartmentOrgOptionsConfig;
 }
 
 const EASE_OUT = [0.16, 1, 0.3, 1] as const;
@@ -218,6 +221,7 @@ export function ExecutiveHrDashboard({
   memberRegistrations = [],
   welcomePopupConfig = DEFAULT_WELCOME_POPUP_CONFIG,
   popupEditorSignal = 0,
+  orgOptions = DEFAULT_ORG_OPTIONS_CONFIG,
 }: ExecutiveHrDashboardProps) {
   const [subTab, setSubTab] = useState<
     | 'overview'
@@ -1404,7 +1408,7 @@ export function ExecutiveHrDashboard({
                                   {req.applicantName}
                                 </h3>
                                 <p className="text-xs text-slate-500 truncate">
-                                  {req.applicantPosition} · {DEPARTMENT_GROUP_LABELS[req.departmentGroup]}
+                                  {req.applicantPosition} · {resolveDepartmentGroupLabel(req.departmentGroup, orgOptions)}
                                 </p>
                               </div>
                             </div>
@@ -1690,39 +1694,42 @@ export function ExecutiveHrDashboard({
                 </div>
 
                 <div className="space-y-3">
-                  {(['anesthesiologist', 'nurse_anesthetist', 'support_staff'] as const).map(
-                    (grp) => {
-                      const totalInGroup = allUsers.filter((u) => u.departmentGroup === grp).length;
-                      const absentInGroup = onLeaveToday.filter(
-                        (r) => r.departmentGroup === grp
-                      ).length;
-                      const present = Math.max(0, totalInGroup - absentInGroup);
-                      const maxAbsent =
-                        grp === 'anesthesiologist'
-                          ? staffingRules.maxAnesthesiologist
-                          : grp === 'nurse_anesthetist'
-                          ? staffingRules.maxNurseAnesthetist
-                          : staffingRules.maxSupportStaff;
+                  {Array.from(
+                    new Set([
+                      ...orgOptions.departmentGroups.map((g) => g.id),
+                      ...allUsers.map((u) => u.departmentGroup).filter(Boolean),
+                    ])
+                  ).map((grp) => {
+                    const totalInGroup = allUsers.filter((u) => u.departmentGroup === grp).length;
+                    const absentInGroup = onLeaveToday.filter(
+                      (r) => r.departmentGroup === grp
+                    ).length;
+                    const present = Math.max(0, totalInGroup - absentInGroup);
+                    const maxAbsent =
+                      grp === 'anesthesiologist'
+                        ? staffingRules.maxAnesthesiologist
+                        : grp === 'nurse_anesthetist'
+                        ? staffingRules.maxNurseAnesthetist
+                        : staffingRules.maxSupportStaff;
 
-                      return (
-                        <div
-                          key={grp}
-                          className="flex items-center justify-between text-sm py-2 border-b border-slate-100 last:border-b-0"
-                        >
-                          <span className="text-slate-700 font-medium">
-                            {DEPARTMENT_GROUP_LABELS[grp]}
+                    return (
+                      <div
+                        key={grp}
+                        className="flex items-center justify-between text-sm py-2 border-b border-slate-100 last:border-b-0"
+                      >
+                        <span className="text-slate-700 font-medium">
+                          {resolveDepartmentGroupLabel(grp, orgOptions)}
+                        </span>
+                        <span className="font-mono-nums text-xs text-slate-600">
+                          ปฏิบัติงาน <strong className="text-slate-900">{present}</strong> /{' '}
+                          {totalInGroup} คน ·{' '}
+                          <span className={absentInGroup > maxAbsent ? 'text-red-700 font-semibold' : ''}>
+                            ลา {absentInGroup} (เกณฑ์ ≤ {maxAbsent})
                           </span>
-                          <span className="font-mono-nums text-xs text-slate-600">
-                            ปฏิบัติงาน <strong className="text-slate-900">{present}</strong> /{' '}
-                            {totalInGroup} คน ·{' '}
-                            <span className={absentInGroup > maxAbsent ? 'text-red-700 font-semibold' : ''}>
-                              ลา {absentInGroup} (เกณฑ์ ≤ {maxAbsent})
-                            </span>
-                          </span>
-                        </div>
-                      );
-                    }
-                  )}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
 
                 <div className="pt-2 border-t border-slate-100 space-y-3">
@@ -1834,6 +1841,7 @@ export function ExecutiveHrDashboard({
             dailyLeaveCounts={dailyLeaveCounts}
             customHolidays={customHolidays}
             staffingRules={staffingRules}
+            orgOptions={orgOptions}
             onInspectDate={(iso) => {
               setSelectedCalIso(iso);
               const d = new Date(`${iso}T00:00:00`);
@@ -1960,8 +1968,8 @@ export function ExecutiveHrDashboard({
                                 )}
                               </div>
                             <p className="text-xs text-slate-600">
-                              {app.position} · {DEPARTMENT_GROUP_LABELS[app.departmentGroup]} ·{' '}
-                              {EMPLOYMENT_TYPE_LABELS[app.employmentType]} · อายุราชการ{' '}
+                              {app.position} · {resolveDepartmentGroupLabel(app.departmentGroup, orgOptions)} ·{' '}
+                              {resolveEmploymentTypeLabel(app.employmentType, orgOptions)} · อายุราชการ{' '}
                               <span className="font-mono-nums font-semibold">
                                 {app.serviceTenureYears}
                               </span>{' '}
@@ -2056,9 +2064,11 @@ export function ExecutiveHrDashboard({
                 className="min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm bg-white focus:outline-none focus:ring-2 focus:ring-violet-900/20 focus:border-violet-900"
               >
                 <option value="all">ทุกสายงาน</option>
-                <option value="anesthesiologist">วิสัญญีแพทย์</option>
-                <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
-                <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
+                {orgOptions.departmentGroups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -2106,10 +2116,10 @@ export function ExecutiveHrDashboard({
                         </td>
                         <td className="py-3.5 px-3">
                           <p className="text-xs text-slate-800">
-                            {DEPARTMENT_GROUP_LABELS[staff.departmentGroup]}
+                            {resolveDepartmentGroupLabel(staff.departmentGroup, orgOptions)}
                           </p>
                           <p className="text-xs text-slate-500">
-                            {EMPLOYMENT_TYPE_LABELS[staff.employmentType]}
+                            {resolveEmploymentTypeLabel(staff.employmentType, orgOptions)}
                           </p>
                         </td>
                         <td className="py-3.5 px-3 text-right font-mono-nums text-slate-700">
@@ -2249,7 +2259,7 @@ export function ExecutiveHrDashboard({
                   >
                     {allUsers.map((u) => (
                       <option key={u.uid} value={u.uid}>
-                        {u.displayName} ({DEPARTMENT_GROUP_LABELS[u.departmentGroup]})
+                        {u.displayName} ({resolveDepartmentGroupLabel(u.departmentGroup, orgOptions)})
                       </option>
                     ))}
                   </select>
@@ -2411,7 +2421,7 @@ export function ExecutiveHrDashboard({
                                     .filter((u) => u.uid !== sw.requesterUid)
                                     .map((u) => (
                                       <option key={u.uid} value={u.uid}>
-                                        {u.displayName} ({DEPARTMENT_GROUP_LABELS[u.departmentGroup]})
+                                        {u.displayName} ({resolveDepartmentGroupLabel(u.departmentGroup, orgOptions)})
                                       </option>
                                     ))}
                                 </select>
@@ -2459,6 +2469,7 @@ export function ExecutiveHrDashboard({
               allUsers={allUsers}
               allRequests={allRequests}
               customHolidays={customHolidays}
+              orgOptions={orgOptions}
             />
           </motion.div>
         )}
@@ -2664,7 +2675,7 @@ export function ExecutiveHrDashboard({
                             </span>
                           </div>
                           <p className="text-slate-600">
-                            {LEAVE_TYPE_LABELS[dayType]} · {DEPARTMENT_GROUP_LABELS[lv.departmentGroup]}
+                            {LEAVE_TYPE_LABELS[dayType]} · {resolveDepartmentGroupLabel(lv.departmentGroup, orgOptions)}
                             {timeStr ? ` · ขอ ${timeStr} น.` : ''}
                           </p>
                           {dayReason && (
@@ -3719,9 +3730,16 @@ export function ExecutiveHrDashboard({
                       onChange={(e) => setEditGroup(e.target.value as DepartmentGroup)}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
-                      <option value="anesthesiologist">วิสัญญีแพทย์</option>
-                      <option value="nurse_anesthetist">พยาบาลวิสัญญี</option>
-                      <option value="support_staff">เจ้าหน้าที่สนับสนุนบริการ</option>
+                      {!orgOptions.departmentGroups.some((g) => g.id === editGroup) && (
+                        <option value={editGroup}>
+                          {resolveDepartmentGroupLabel(editGroup, orgOptions)}
+                        </option>
+                      )}
+                      {orgOptions.departmentGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -3734,9 +3752,16 @@ export function ExecutiveHrDashboard({
                       onChange={(e) => setEditEmpType(e.target.value as EmploymentType)}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
-                      <option value="civil_servant">ข้าราชการ</option>
-                      <option value="government_employee">พนักงานราชการ</option>
-                      <option value="ministry_staff">พนักงานกระทรวงสาธารณสุข (พกส.)</option>
+                      {!orgOptions.employmentTypes.some((emp) => emp.id === editEmpType) && (
+                        <option value={editEmpType}>
+                          {resolveEmploymentTypeLabel(editEmpType, orgOptions)}
+                        </option>
+                      )}
+                      {orgOptions.employmentTypes.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
 
@@ -3864,6 +3889,7 @@ export function ExecutiveHrDashboard({
               allUsers.find((u) => u.uid === printingRequest.applicantUid) || null
             }
             customHolidays={customHolidays}
+            orgOptions={orgOptions}
             onClose={() => setPrintingRequest(null)}
           />
         )}
@@ -3875,6 +3901,7 @@ export function ExecutiveHrDashboard({
           open={showCsvImportModal}
           onClose={() => setShowCsvImportModal(false)}
           existingUsers={allUsers}
+          orgOptions={orgOptions}
           actorCanAssignAdmin={
             currentUser.role === 'admin' ||
             Boolean(

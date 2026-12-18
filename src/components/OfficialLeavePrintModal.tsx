@@ -6,8 +6,6 @@ import { downloadSingleLeaveIcs } from '../lib/calendarExport';
 import { computeQuotaUsageByType, DEFAULT_THAI_HOLIDAYS } from '../data/thaiHolidays';
 import {
   DAY_PORTION_LABELS,
-  DEPARTMENT_GROUP_LABELS,
-  EMPLOYMENT_TYPE_LABELS,
   formatRequestLeaveTypeSummary,
   getRequestDayDecisionSummary,
   getRequestUniqueLeaveTypes,
@@ -20,7 +18,10 @@ import {
   resolveActiveRequestDates,
   resolveDayEntries,
   resolveDayStatus,
+  resolveDepartmentGroupLabel,
+  resolveEmploymentTypeLabel,
   resolveRequestDates,
+  type DepartmentOrgOptionsConfig,
   type HolidayItem,
   type LeaveRequest,
   type LeaveType,
@@ -31,6 +32,7 @@ interface OfficialLeavePrintModalProps {
   request: LeaveRequest;
   applicantProfile?: UserProfile | null;
   customHolidays?: HolidayItem[];
+  orgOptions?: DepartmentOrgOptionsConfig;
   onClose: () => void;
 }
 
@@ -77,6 +79,7 @@ export function OfficialLeavePrintModal({
   request,
   applicantProfile,
   customHolidays = [],
+  orgOptions,
   onClose,
 }: OfficialLeavePrintModalProps) {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -237,9 +240,9 @@ export function OfficialLeavePrintModal({
           <p className="indent-8">
             ข้าพเจ้า <strong>{request.applicantName}</strong> ตำแหน่ง{' '}
             <strong>{request.applicantPosition}</strong> สังกัด{' '}
-            {DEPARTMENT_GROUP_LABELS[request.departmentGroup]} (
+            {resolveDepartmentGroupLabel(request.departmentGroup, orgOptions)} (
             {applicantProfile
-              ? EMPLOYMENT_TYPE_LABELS[applicantProfile.employmentType]
+              ? resolveEmploymentTypeLabel(applicantProfile.employmentType, orgOptions)
               : 'บุคลากรโรงพยาบาลสุรินทร์'}
             ) มีความประสงค์ขออนุญาต <strong>{typeSummaryLabel}</strong>{' '}
             {showPerDayTable ? (

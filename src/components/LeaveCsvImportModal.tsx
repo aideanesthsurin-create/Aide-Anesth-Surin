@@ -6,18 +6,22 @@ import {
   Download,
   FileSpreadsheet,
   RefreshCw,
+  Sparkles,
   Upload,
+  UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  detectAppSheetLeaveCsv,
   exportCurrentLeavesCsv,
   exportLeaveCsvImportReport,
   exportLeaveCsvTemplate,
   parseAndValidateLeaveCsv,
-  type ParsedLeaveCsvResult,
 } from '../lib/leaveCsv';
 import {
+  adminCreateStaffMember,
   importLeaveRequestsFromCsv,
   type CsvLeaveImportRowResult,
 } from '../lib/leaveService';
@@ -31,6 +35,8 @@ import {
   type LeaveRequest,
   type UserProfile,
 } from '../types/anesthesiology';
+
+const ATTACHED_LEAVES_CSV_URL = '/assets/aistudio/__________________-_Leaves_fc8ab192.csv';
 
 interface LeaveCsvImportModalProps {
   open: boolean;
@@ -54,13 +60,17 @@ export function LeaveCsvImportModal({
   onImportCompleted,
 }: LeaveCsvImportModalProps) {
   const [selectedFileName, setSelectedFileName] = useState('');
-  const [parsedResult, setParsedResult] = useState<ParsedLeaveCsvResult | null>(null);
+  const [rawCsvText, setRawCsvText] = useState<string>('');
   const [parseError, setParseError] = useState<string | null>(null);
+  const [treatFAsAnnual, setTreatFAsAnnual] = useState<boolean>(false);
   const [overlapStrategy, setOverlapStrategy] = useState<'skip' | 'import_anyway'>('skip');
   const [deductQuotaBalances, setDeductQuotaBalances] = useState<boolean>(true);
   const [allowExceedDailyCap, setAllowExceedDailyCap] = useState<boolean>(false);
   const [rowFilter, setRowFilter] = useState<'all' | 'actionable' | 'errors'>('all');
 
+  const [loadingPreset, setLoadingPreset] = useState(false);
+  const [creatingMissingStaff, setCreatingMissingStaff] = useState(false);
+  const [staffProvisionNotice, setStaffProvisionNotice] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<{
     current: number;
@@ -73,6 +83,17 @@ export function LeaveCsvImportModal({
     failedCount: number;
     results: CsvLeaveImportRowResult[];
   } | null>(null);
+
+  const parsedResult = useMemo(() => {
+    if (!rawCsvText) return null;
+    return parseAndValidateLeaveCsv({
+      csvText: rawCsvText,
+      existingUsers,
+      existingRequests,
+      customHolidays,
+      treatFAsAnnual,
+    });
+  }, [rawCsvText, existingUsers, existingRequests, customHolidays, treatFAsAnnual]);
 
   const actionableCount = useMemo(() => {
     if (!parsedResult) return 0;
@@ -100,17 +121,59 @@ export function LeaveCsvImportModal({
 
   function resetState() {
     setSelectedFileName('');
-    setParsedResult(null);
+    setRawCsvText('');
     setParseError(null);
+    setTreatFAsAnnual(false);
+    setOverlapStrategy('skip');
+    setAllowExceedDailyCap(false);
     setRowFilter('all');
+    setStaffProvisionNotice(null);
     setProgress(null);
     setImportReport(null);
   }
 
   function handleCloseModal() {
-    if (importing) return;
+    if (importing || creatingMissingStaff) return;
     resetState();
     onClose();
+  }
+
+  function loadCsvContent(fileName: string, text: string, forceHospitalPreset = false) {
+    setParseError(null);
+    setImportReport(null);
+    setStaffProvisionNotice(null);
+
+    const isHospitalFormat = forceHospitalPreset || detectAppSheetLeaveCsv(text);
+    const parsed = parseAndValidateLeaveCsv({
+      csvText: text,
+      existingUsers,
+      existingRequests,
+      customHolidays,
+      treatFAsAnnual: isHospitalFormat,
+    });
+
+    if (parsed.rows.length === 0) {
+      setParseError(
+        'ไม่พบข้อมูลวันลาในไฟล์ CSV กรุณาดาวน์โหลดไฟล์ตัวอย่าง CSV ข้อมูลการลา แล้วกรอกข้อมูลตั้งแต่แถวที่ 2 เป็นต้นไป'
+      );
+      setRawCsvText('');
+      return;
+    }
+
+    if (!parsed.hasRequiredColumns) {
+      setParseError(
+        'ไม่พบคอลัมน์บังคับ (ชื่อ-นามสกุล หรือ Username / ประเภทการลา / วันที่เริ่มลา) กรุณาใช้หัวตารางตามไฟล์ตัวอย่าง CSV'
+      );
+    }
+
+    setSelectedFileName(fileName);
+    setRawCsvText(text);
+    setTreatFAsAnnual(isHospitalFormat);
+    if (isHospitalFormat) {
+      setOverlapStrategy('import_anyway');
+      setAllowExceedDailyCap(true);
+    }
+    setRowFilter('all');
   }
 
   async function processFile(file: File) {
@@ -132,33 +195,102 @@ export function LeaveCsvImportModal({
 
     try {
       const text = await decodeCsvFileBuffer(file);
-      const parsed = parseAndValidateLeaveCsv({
-        csvText: text,
-        existingUsers,
-        existingRequests,
-        customHolidays,
-      });
-
-      if (parsed.rows.length === 0) {
-        setParseError(
-          'ไม่พบข้อมูลวันลาในไฟล์ CSV กรุณาดาวน์โหลดไฟล์ตัวอย่าง CSV ข้อมูลการลา แล้วกรอกข้อมูลตั้งแต่แถวที่ 2 เป็นต้นไป'
-        );
-        setParsedResult(null);
-        return;
-      }
-
-      if (!parsed.hasRequiredColumns) {
-        setParseError(
-          'ไม่พบคอลัมน์บังคับ (ชื่อ-นามสกุล หรือ Username / ประเภทการลา / วันที่เริ่มลา) กรุณาใช้หัวตารางตามไฟล์ตัวอย่าง CSV'
-        );
-      }
-
-      setSelectedFileName(file.name);
-      setParsedResult(parsed);
-      setRowFilter('all');
+      loadCsvContent(file.name, text, false);
     } catch {
       setParseError('ไม่สามารถอ่านไฟล์ CSV ได้ กรุณาตรวจสอบรูปแบบไฟล์อีกครั้ง');
-      setParsedResult(null);
+      setRawCsvText('');
+    }
+  }
+
+  async function handleLoadAttachedCsv() {
+    setLoadingPreset(true);
+    setParseError(null);
+    try {
+      const res = await fetch(ATTACHED_LEAVES_CSV_URL);
+      if (!res.ok) {
+        throw new Error('ไม่สามารถโหลดไฟล์ CSV ที่แนบได้');
+      }
+      const buffer = await res.arrayBuffer();
+      const text = new TextDecoder('utf-8').decode(buffer);
+      loadCsvContent('__________________-_Leaves_fc8ab192.csv (ไฟล์ที่แนบ)', text, true);
+    } catch (err) {
+      setParseError(
+        err instanceof Error ? err.message : 'ไม่สามารถเปิดไฟล์ CSV ที่แนบได้ กรุณาอัปโหลดไฟล์ด้วยตนเอง'
+      );
+    } finally {
+      setLoadingPreset(false);
+    }
+  }
+
+  async function handleProvisionMissingStaff() {
+    if (!parsedResult || parsedResult.unmatchedStaffNames.length === 0 || creatingMissingStaff) {
+      return;
+    }
+    setCreatingMissingStaff(true);
+    setParseError(null);
+    setStaffProvisionNotice(null);
+
+    let created = 0;
+    const accumulatedUsers = [...existingUsers];
+    const failures: string[] = [];
+
+    try {
+      for (const fullName of parsedResult.unmatchedStaffNames) {
+        try {
+          const newUid = await adminCreateStaffMember({
+            allUsers: accumulatedUsers,
+            displayName: fullName,
+            position: 'พยาบาลวิสัญญี',
+            departmentGroup: 'nurse_anesthetist',
+            employmentType: 'civil_servant',
+            role: 'staff',
+            annualQuota: 10,
+            annualCarryOver: 0,
+            annualUsed: 0,
+            sickQuota: 60,
+            sickUsed: 0,
+            personalQuota: 45,
+            personalUsed: 0,
+            email: '',
+            phone: '',
+            lineUserId: '',
+          });
+          accumulatedUsers.push({
+            uid: newUid,
+            displayName: fullName,
+            position: 'พยาบาลวิสัญญี',
+            departmentGroup: 'nurse_anesthetist',
+            employmentType: 'civil_servant',
+            role: 'staff',
+            annualQuota: 10,
+            annualCarryOver: 0,
+            annualUsed: 0,
+            sickQuota: 60,
+            sickUsed: 0,
+            personalQuota: 45,
+            personalUsed: 0,
+            authorizedReviewerUids: [actorUser.uid],
+          });
+          created += 1;
+        } catch (err) {
+          failures.push(`${fullName}: ${err instanceof Error ? err.message : 'ไม่สามารถสร้างบัญชีได้'}`);
+        }
+      }
+
+      if (created > 0) {
+        setStaffProvisionNotice(
+          `เพิ่มรายชื่อบุคลากรใหม่เข้าสู่ระบบเรียบร้อยแล้ว ${created} ราย${
+            failures.length > 0 ? ` (ไม่สำเร็จ ${failures.length} ราย)` : ' — สามารถกดยืนยันนำเข้าวันลาได้ทันที'
+          }`
+        );
+      }
+      if (failures.length > 0 && created === 0) {
+        setParseError(
+          `ไม่สามารถเพิ่มบุคลากรอัตโนมัติได้: ${failures[0]} (กรุณาตรวจสอบว่าบัญชีของท่านมีสิทธิ์ HR หรือ Admin)`
+        );
+      }
+    } finally {
+      setCreatingMissingStaff(false);
     }
   }
 
@@ -197,7 +329,7 @@ export function LeaveCsvImportModal({
 
       const summaryParts: string[] = [];
       if (report.createdCount > 0) summaryParts.push(`นำเข้าสำเร็จ ${report.createdCount} รายการ`);
-      if (report.skippedCount > 0) summaryParts.push(`ข้ามรายการซ้ำ ${report.skippedCount} รายการ`);
+      if (report.skippedCount > 0) summaryParts.push(`ข้ามรายการ ${report.skippedCount} รายการ`);
       if (report.failedCount > 0) summaryParts.push(`ไม่สำเร็จ ${report.failedCount} รายการ`);
 
       onImportCompleted(
@@ -237,13 +369,13 @@ export function LeaveCsvImportModal({
                     นำเข้าและส่งออกข้อมูลวันลาด้วยไฟล์ CSV
                   </h3>
                   <p className="text-xs text-slate-500 truncate">
-                    รองรับไฟล์จาก Excel (UTF-8 / TIS-620), วันที่ ค.ศ. หรือ พ.ศ. และทั้งแบบช่วงวันหรือหลายวันไม่ติดกัน
+                    รองรับรหัส F/V (ลาพักร้อน), B (ลากิจ), N (เวรเช้า 08.00-16.00), D/ด (เวรดึก 00.00-08.00) และไฟล์จาก Excel/AppSheet
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                disabled={importing}
+                disabled={importing || creatingMissingStaff}
                 onClick={handleCloseModal}
                 className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg disabled:opacity-40 cursor-pointer shrink-0"
                 aria-label="ปิดหน้าต่างนำเข้าวันลา CSV"
@@ -254,6 +386,29 @@ export function LeaveCsvImportModal({
 
             {/* Body */}
             <div className="overflow-y-auto p-5 sm:p-6 space-y-5">
+              {/* Quick Loader for Attached Hospital Leave CSV */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-4 border border-violet-200 rounded-xl bg-gradient-to-r from-violet-50/90 to-amber-50/50">
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-violet-950">
+                    <Sparkles className="w-4 h-4 text-amber-600 shrink-0" />
+                    <span>นำเข้าไฟล์ข้อมูลการลาที่แนบ (13 รายชื่อ · 104 แถว)</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    ตั้งค่ารหัสให้อัตโนมัติ: <strong>F / V = ลาพักร้อน</strong> · <strong>B = ลากิจ</strong> ·{' '}
+                    <strong>N = เวรเช้า 08.00-16.00</strong> · <strong>D = เวรดึก 00.00-08.00</strong> (ข้ามแถวที่ไม่ได้ระบุรหัสให้อัตโนมัติ)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={loadingPreset || importing}
+                  onClick={handleLoadAttachedCsv}
+                  className="inline-flex items-center justify-center gap-2 min-h-[42px] px-4 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Upload className="w-4 h-4 text-amber-200" />
+                  {loadingPreset ? 'กำลังโหลดข้อมูล...' : 'โหลดไฟล์รายละเอียดการลาที่แนบ'}
+                </button>
+              </div>
+
               {/* Step 1: Download Sample & Current Leaves */}
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-4 border border-slate-200 rounded-xl bg-slate-50/60">
                 <div className="space-y-0.5">
@@ -268,7 +423,7 @@ export function LeaveCsvImportModal({
                   <button
                     type="button"
                     onClick={exportLeaveCsvTemplate}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 cursor-pointer whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-white border border-violet-200 text-violet-900 text-xs font-semibold rounded-xl hover:bg-violet-50 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <Download className="w-4 h-4" />
                     ดาวน์โหลดตัวอย่าง CSV ข้อมูลการลา
@@ -288,7 +443,7 @@ export function LeaveCsvImportModal({
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <p className="text-xs font-bold text-slate-900">
-                    2. อัปโหลดไฟล์ CSV ข้อมูลการลา (สูงสุด 300 รายการต่อครั้ง)
+                    2. หรืออัปโหลดไฟล์ CSV ข้อมูลการลาจากเครื่อง (สูงสุด 300 รายการต่อครั้ง)
                   </p>
                   {selectedFileName && !importing && (
                     <button
@@ -318,7 +473,7 @@ export function LeaveCsvImportModal({
                           : 'คลิกเลือกไฟล์ .csv หรือลากไฟล์ข้อมูลการลามาวางที่นี่'}
                       </p>
                       <p className="text-[11px] text-slate-500 mt-0.5">
-                        รองรับรหัสการลา V (พักผ่อน), B (ลากิจ), ป (ลาป่วย), F (หยุด), N (เวรเช้าเดียว), ด (เวรดึก), อ, ค, บ และวันที่รูปแบบ 2026-06-08 หรือ 08/06/2569
+                        รองรับรหัส V/F (พักร้อน), B (ลากิจ), N (เวรเช้า 08.00-16.00), D/ด (เวรดึก 00.00-08.00), ป (ลาป่วย), อ, ค, บ
                       </p>
                     </div>
                   </div>
@@ -340,7 +495,63 @@ export function LeaveCsvImportModal({
                     <span>{parseError}</span>
                   </div>
                 )}
+
+                {staffProvisionNotice && (
+                  <div className="flex items-start gap-2 p-3 border border-emerald-200 bg-emerald-50 rounded-xl text-xs text-emerald-900">
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-700" />
+                    <span>{staffProvisionNotice}</span>
+                  </div>
+                )}
               </div>
+
+              {/* Staff Match Status Panel */}
+              {parsedResult && parsedResult.staffSummaries.length > 0 && (
+                <div className="p-4 border border-slate-200 rounded-xl bg-white space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
+                      <Users className="w-4 h-4 text-violet-800 shrink-0" />
+                      <span>
+                        รายชื่อบุคลากรในไฟล์ ({parsedResult.staffSummaries.length} คน · จับคู่แล้ว{' '}
+                        {parsedResult.staffSummaries.length - parsedResult.unmatchedStaffNames.length} คน)
+                      </span>
+                    </div>
+                    {parsedResult.unmatchedStaffNames.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={creatingMissingStaff || importing}
+                        onClick={handleProvisionMissingStaff}
+                        className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-xl hover:bg-amber-700 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        <UserPlus className="w-4 h-4" />
+                        {creatingMissingStaff
+                          ? 'กำลังเพิ่มรายชื่อเข้าสู่ระบบ...'
+                          : `เพิ่มบุคลากรที่ยังไม่มีในระบบให้อัตโนมัติ (${parsedResult.unmatchedStaffNames.length} คน)`}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2">
+                    {parsedResult.staffSummaries.map((s) => (
+                      <div
+                        key={s.name}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium ${
+                          s.matchedUser
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-amber-50 border-amber-300 text-amber-900'
+                        }`}
+                      >
+                        {s.matchedUser ? (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        ) : (
+                          <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                        )}
+                        <span>{s.name}</span>
+                        <span className="font-mono-nums opacity-75">({s.rowCount})</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Step 3: Options & Preview */}
               {parsedResult && parsedResult.rows.length > 0 && (
@@ -356,8 +567,16 @@ export function LeaveCsvImportModal({
                       </span>
                       <span aria-hidden="true">·</span>
                       <span className="text-amber-700">
-                        วันลาซ้ำ/ทับซ้อน <strong>{parsedResult.summary.overlap}</strong>
+                        วันที่ตรงกัน/หลายรหัสในวันเดียว <strong>{parsedResult.summary.overlap}</strong>
                       </span>
+                      {parsedResult.summary.blankSkipped > 0 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="text-slate-500">
+                            ข้าม (ไม่ระบุรหัส) <strong>{parsedResult.summary.blankSkipped}</strong>
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true">·</span>
                       <span className={parsedResult.summary.errors > 0 ? 'text-red-700' : 'text-slate-500'}>
                         พบข้อผิดพลาด <strong>{parsedResult.summary.errors}</strong>
@@ -395,6 +614,18 @@ export function LeaveCsvImportModal({
                         <input
                           type="checkbox"
                           disabled={importing}
+                          checked={treatFAsAnnual}
+                          onChange={(e) => setTreatFAsAnnual(e.target.checked)}
+                          className="w-4 h-4 accent-violet-900"
+                        />
+                        <span>
+                          ตีความรหัส <strong>F = ลาพักร้อน (V)</strong> (หากไม่เลือกจะถือเป็น F = ขอหยุดประจำเดือน)
+                        </span>
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={importing}
                           checked={deductQuotaBalances}
                           onChange={(e) => setDeductQuotaBalances(e.target.checked)}
                           className="w-4 h-4 accent-violet-900"
@@ -412,7 +643,7 @@ export function LeaveCsvImportModal({
                           className="w-4 h-4 accent-violet-900"
                         />
                         <span>
-                          อนุญาตนำเข้าแม้วันนั้นครบโควต้า 3 คน/วัน (เหมาะสำหรับบันทึกวันลาย้อนหลัง)
+                          อนุญาตนำเข้าแม้วันนั้นครบโควต้า 3 คน/วัน (เหมาะสำหรับข้อมูลลา/เวรที่จัดตารางไว้แล้ว)
                         </span>
                       </label>
                     </div>
@@ -466,6 +697,7 @@ export function LeaveCsvImportModal({
                           {filteredRows.map((row) => {
                             const isError = row.rowStatus === 'error';
                             const isOverlap = row.rowStatus === 'duplicate_overlap';
+                            const isBlank = row.rowStatus === 'blank_type';
                             const ltInfo = LEAVE_TYPE_SHORT_CODES[row.leaveType];
                             const dateDisplay =
                               row.selectedDates.length > 0
@@ -494,34 +726,44 @@ export function LeaveCsvImportModal({
                                   </div>
                                 </td>
                                 <td className="py-2.5 px-3">
-                                  <div className="flex items-center gap-1.5">
-                                    <span
-                                      className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${ltInfo.badgeClass}`}
-                                    >
-                                      {ltInfo.code}
-                                    </span>
-                                    <span className="font-medium text-slate-800">
-                                      {ltInfo.shortLabel}
-                                    </span>
-                                  </div>
-                                  <div className="text-[11px] text-slate-500">
-                                    {DAY_PORTION_LABELS[row.dayPortion]}
-                                  </div>
+                                  {isBlank ? (
+                                    <span className="text-slate-400 italic">ไม่ระบุประเภท</span>
+                                  ) : (
+                                    <>
+                                      <div className="flex items-center gap-1.5">
+                                        <span
+                                          className={`inline-flex items-center justify-center px-1.5 py-0.5 rounded border text-[10px] font-bold ${ltInfo.badgeClass}`}
+                                        >
+                                          {row.rawLeaveTypeCode.toUpperCase() || ltInfo.code}
+                                        </span>
+                                        <span className="font-medium text-slate-800">
+                                          {ltInfo.shortLabel}
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] text-slate-500">
+                                        {DAY_PORTION_LABELS[row.dayPortion]}
+                                      </div>
+                                    </>
+                                  )}
                                 </td>
                                 <td className="py-2.5 px-3 font-mono-nums text-slate-700">
                                   {dateDisplay}
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono-nums font-semibold text-slate-900">
-                                  {row.totalDays} วัน
+                                  {isBlank ? '-' : `${row.totalDays} วัน`}
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-700">
-                                  {LEAVE_STATUS_LABELS[row.status]}
+                                  {isBlank ? '-' : LEAVE_STATUS_LABELS[row.status]}
                                 </td>
                                 <td className="py-2.5 px-3">
                                   {isError ? (
                                     <span className="inline-flex items-start gap-1 text-red-700 font-medium">
                                       <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                                       <span>{row.messages.join(' · ')}</span>
+                                    </span>
+                                  ) : isBlank ? (
+                                    <span className="text-slate-500">
+                                      {row.messages[0] || 'ข้ามแถวว่าง'}
                                     </span>
                                   ) : isOverlap ? (
                                     <span className="inline-flex items-start gap-1 text-amber-800 font-medium">
@@ -603,7 +845,7 @@ export function LeaveCsvImportModal({
               <div className="flex items-center justify-end gap-2.5 shrink-0">
                 <button
                   type="button"
-                  disabled={importing}
+                  disabled={importing || creatingMissingStaff}
                   onClick={handleCloseModal}
                   className="min-h-[40px] px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl hover:bg-slate-50 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >
@@ -611,7 +853,7 @@ export function LeaveCsvImportModal({
                 </button>
                 <button
                   type="button"
-                  disabled={importing || !parsedResult || actionableCount === 0}
+                  disabled={importing || creatingMissingStaff || !parsedResult || actionableCount === 0}
                   onClick={handleExecuteImport}
                   className="inline-flex items-center gap-2 min-h-[40px] px-5 py-2 bg-violet-900 text-white text-xs font-semibold rounded-xl hover:bg-violet-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                 >

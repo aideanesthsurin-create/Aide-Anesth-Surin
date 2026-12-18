@@ -22,9 +22,11 @@ import {
   type ParsedStaffCsvResult,
 } from '../lib/staffCsv';
 import {
-  DEPARTMENT_GROUP_LABELS,
-  EMPLOYMENT_TYPE_LABELS,
+  DEFAULT_ORG_OPTIONS_CONFIG,
+  resolveDepartmentGroupLabel,
+  resolveEmploymentTypeLabel,
   ROLE_LABELS,
+  type DepartmentOrgOptionsConfig,
   type UserProfile,
 } from '../types/anesthesiology';
 
@@ -33,6 +35,7 @@ interface StaffCsvImportModalProps {
   onClose: () => void;
   existingUsers: UserProfile[];
   actorCanAssignAdmin: boolean;
+  orgOptions?: DepartmentOrgOptionsConfig;
   onImportCompleted: (summaryText: string) => void;
 }
 
@@ -43,6 +46,7 @@ export function StaffCsvImportModal({
   onClose,
   existingUsers,
   actorCanAssignAdmin,
+  orgOptions = DEFAULT_ORG_OPTIONS_CONFIG,
   onImportCompleted,
 }: StaffCsvImportModalProps) {
   const [selectedFileName, setSelectedFileName] = useState('');
@@ -120,6 +124,7 @@ export function StaffCsvImportModal({
         csvText: text,
         existingUsers,
         actorCanAssignAdmin,
+        orgOptions,
       });
 
       if (parsed.rows.length === 0) {
@@ -256,7 +261,7 @@ export function StaffCsvImportModal({
                   </button>
                   <button
                     type="button"
-                    onClick={() => exportCurrentStaffCsv(existingUsers)}
+                    onClick={() => exportCurrentStaffCsv(existingUsers, undefined, orgOptions)}
                     className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
                   >
                     <FileSpreadsheet className="w-4 h-4 text-violet-700" />
@@ -440,10 +445,10 @@ export function StaffCsvImportModal({
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <div className="text-slate-800">
-                                    {DEPARTMENT_GROUP_LABELS[row.data.departmentGroup]}
+                                    {resolveDepartmentGroupLabel(row.data.departmentGroup, orgOptions)}
                                   </div>
                                   <div className="text-[11px] text-slate-500">
-                                    {EMPLOYMENT_TYPE_LABELS[row.data.employmentType]}
+                                    {resolveEmploymentTypeLabel(row.data.employmentType, orgOptions)}
                                   </div>
                                 </td>
                                 <td className="py-2.5 px-3">

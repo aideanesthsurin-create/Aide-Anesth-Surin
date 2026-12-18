@@ -3,6 +3,7 @@ import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebas
 import {
   collection,
   doc,
+  limit,
   onSnapshot,
   query,
   where,
@@ -15,6 +16,8 @@ import {
   Camera,
   CheckCheck,
   Database,
+  Eye,
+  EyeOff,
   FileText,
   Home,
   KeyRound,
@@ -52,6 +55,7 @@ import {
   ensureUserProfileAndContact,
   requestPasswordReset,
   signInWithUsernamePassword,
+  syncLoginRosterFromUsers,
   verifyResetActionCode,
   waitForPendingRegistration,
 } from './lib/leaveService';
@@ -59,6 +63,7 @@ import {
   ANNOUNCEMENT_CATEGORY_LABELS,
   BOOTSTRAP_ADMIN_EMAIL,
   DEFAULT_BOOKING_DEADLINES,
+  DEFAULT_ORG_OPTIONS_CONFIG,
   DEFAULT_WELCOME_POPUP_CONFIG,
   REGISTRATION_STATUS_LABELS,
   ROLE_LABELS,
@@ -67,10 +72,12 @@ import {
   type AuditLogEntry,
   type BookingDeadlinesConfig,
   type DailyLeaveCount,
+  type DepartmentOrgOptionsConfig,
   type HolidayItem,
   type ItaFeedbackItem,
   type LeaveCoverageSlot,
   type LeaveRequest,
+  type LoginRosterEntry,
   type MemberRegistrationApplication,
   type MemberRegistrationAuthMethod,
   type NotificationLog,
@@ -164,7 +171,9 @@ export default function App() {
   const [redirectToLeaveOnSignIn, setRedirectToLeaveOnSignIn] = useState<boolean>(true);
   const [loginTab, setLoginTab] = useState<LoginTab>('credentials');
   const [loginUsername, setLoginUsername] = useState<string>('');
+  const [selectedLoginMode, setSelectedLoginMode] = useState<string>('');
   const [loginPassword, setLoginPassword] = useState<string>('');
+  const [showLoginPassword, setShowLoginPassword] = useState<boolean>(false);
   const [showResetForm, setShowResetForm] = useState<boolean>(false);
   const [resetIdentifier, setResetIdentifier] = useState<string>('');
   const [sendingReset, setSendingReset] = useState<boolean>(false);
@@ -218,6 +227,11 @@ export default function App() {
   const [customHolidays, setCustomHolidays] = useState<HolidayItem[]>([]);
   const [bookingDeadlines, setBookingDeadlines] =
     useState<BookingDeadlinesConfig>(DEFAULT_BOOKING_DEADLINES);
+  const [orgOptions, setOrgOptions] = useState<DepartmentOrgOptionsConfig>(
+    DEFAULT_ORG_OPTIONS_CONFIG
+  );
+  const [loginRoster, setLoginRoster] = useState<LoginRosterEntry[]>([]);
+  const syncedRosterRef = useRef<boolean>(false);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [allRequests, setAllRequests] = useState<LeaveRequest[]>([]);
   const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
@@ -360,10 +374,49 @@ export default function App() {
       (err) => handleFirestoreError(err, OperationType.GET, 'department_config/welcome_popup')
     );
 
+    const unsubOrgOptions = onSnapshot(
+      doc(db, 'department_config', 'org_options'),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<DepartmentOrgOptionsConfig>;
+          setOrgOptions({
+            departmentGroups:
+              Array.isArray(data.departmentGroups) && data.departmentGroups.length > 0
+                ? data.departmentGroups
+                : DEFAULT_ORG_OPTIONS_CONFIG.departmentGroups,
+            positions:
+              Array.isArray(data.positions) && data.positions.length > 0
+                ? data.positions
+                : DEFAULT_ORG_OPTIONS_CONFIG.positions,
+            employmentTypes:
+              Array.isArray(data.employmentTypes) && data.employmentTypes.length > 0
+                ? data.employmentTypes
+                : DEFAULT_ORG_OPTIONS_CONFIG.employmentTypes,
+            updatedAt: data.updatedAt ?? null,
+          });
+        } else {
+          setOrgOptions(DEFAULT_ORG_OPTIONS_CONFIG);
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, 'department_config/org_options')
+    );
+
+    const unsubLoginRoster = onSnapshot(
+      query(collection(db, 'login_roster'), where('isActive', '==', true), limit(300)),
+      (snap) => {
+        const list = snap.docs.map((d) => d.data() as LoginRosterEntry);
+        list.sort((a, b) => a.displayName.localeCompare(b.displayName, 'th'));
+        setLoginRoster(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'login_roster')
+    );
+
     return () => {
       unsubAnnouncements();
       unsubAlbums();
       unsubWelcomePopup();
+      unsubOrgOptions();
+      unsubLoginRoster();
     };
   }, []);
 
@@ -856,6 +909,22 @@ export default function App() {
     };
   }, [authReady, firebaseUser, profile?.uid, profile?.role]);
 
+  // One-time silent sync of existing active staff usernames to public login_roster
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !isAuthorizedSession(firebaseUser) || !profile) {
+      return;
+    }
+    const isHrOrAdmin =
+      profile.role === 'hr' ||
+      profile.role === 'admin' ||
+      (firebaseUser.emailVerified && firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL);
+    if (!isHrOrAdmin || allUsers.length === 0 || syncedRosterRef.current) {
+      return;
+    }
+    syncedRosterRef.current = true;
+    syncLoginRosterFromUsers(allUsers).catch(() => undefined);
+  }, [authReady, firebaseUser, profile, allUsers]);
+
   // Combined live + fallback announcements for the News Alert Bell Drawer
   const combinedNewsForBell = useMemo(() => {
     const map = new Map<string, Announcement>();
@@ -996,6 +1065,10 @@ export default function App() {
     redirectOverride?: boolean
   ) {
     e.preventDefault();
+    if (!loginUsername.trim()) {
+      setAuthError('กรุณาเลือกชื่อของท่านจากรายการ หรือกรอก Username / อีเมลก่อนเข้าสู่ระบบ');
+      return;
+    }
     setSigningIn(true);
     setAuthError(null);
     const shouldRedirect =
@@ -1059,6 +1132,7 @@ export default function App() {
       setActionConfirmPassword('');
       if (completedEmail) {
         setLoginUsername(completedEmail);
+        setSelectedLoginMode('__manual__');
       }
       setResetSuccessBanner('บันทึกรหัสผ่านใหม่เรียบร้อยแล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่านใหม่');
       setLoginTab('credentials');
@@ -1569,23 +1643,64 @@ export default function App() {
                         onSubmit={(e) => handleCredentialsSignIn(e, true)}
                         className="space-y-4"
                       >
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                            ชื่อผู้ใช้งาน (Username) หรืออีเมล
-                          </label>
-                          <div className="relative">
-                            <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                            <input
-                              type="text"
-                              required
-                              autoComplete="username"
-                              value={loginUsername}
-                              onChange={(e) => setLoginUsername(e.target.value)}
-                              placeholder="เช่น somchai.w หรือ email@hospital.go.th"
-                              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-                            />
+                        {loginRoster.length > 0 && (
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                              เลือกชื่อผู้ใช้งาน (บุคลากรกลุ่มงานวิสัญญี)
+                            </label>
+                            <div className="relative">
+                              <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <select
+                                value={selectedLoginMode}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSelectedLoginMode(val);
+                                  setAuthError(null);
+                                  if (val === '__manual__') {
+                                    if (loginRoster.some((r) => r.username === loginUsername)) {
+                                      setLoginUsername('');
+                                    }
+                                  } else {
+                                    setLoginUsername(val);
+                                  }
+                                }}
+                                required={selectedLoginMode !== '__manual__'}
+                                className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                              >
+                                <option value="">-- เลือกชื่อของท่านเพื่อเข้าสู่ระบบ --</option>
+                                {loginRoster.map((entry) => (
+                                  <option key={entry.username} value={entry.username}>
+                                    {entry.displayName}
+                                    {entry.position ? ` — ${entry.position}` : ''} (@{entry.username})
+                                  </option>
+                                ))}
+                                <option value="__manual__">
+                                  -- กรอก Username / อีเมลด้วยตนเอง (สำหรับ Admin หรืออีเมล) --
+                                </option>
+                              </select>
+                            </div>
                           </div>
-                        </div>
+                        )}
+
+                        {(selectedLoginMode === '__manual__' || loginRoster.length === 0) && (
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                              ชื่อผู้ใช้งาน (Username) หรืออีเมล
+                            </label>
+                            <div className="relative">
+                              <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                required
+                                autoComplete="username"
+                                value={loginUsername}
+                                onChange={(e) => setLoginUsername(e.target.value)}
+                                placeholder="เช่น somchai.w หรือ email@hospital.go.th"
+                                className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                              />
+                            </div>
+                          </div>
+                        )}
 
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
@@ -1607,14 +1722,26 @@ export default function App() {
                           <div className="relative">
                             <Lock className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                             <input
-                              type="password"
+                              type={showLoginPassword ? 'text' : 'password'}
                               required
                               autoComplete="current-password"
                               value={loginPassword}
                               onChange={(e) => setLoginPassword(e.target.value)}
                               placeholder="กรอกรหัสผ่านประจำตัว"
-                              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                              className="w-full min-h-[46px] pl-10 pr-10 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
                             />
+                            <button
+                              type="button"
+                              onClick={() => setShowLoginPassword((prev) => !prev)}
+                              aria-label={showLoginPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-violet-800 cursor-pointer"
+                            >
+                              {showLoginPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
                           </div>
                         </div>
 
@@ -1790,6 +1917,7 @@ export default function App() {
                         staffingRules={staffingRules}
                         customHolidays={customHolidays}
                         bookingDeadlines={bookingDeadlines}
+                        orgOptions={orgOptions}
                         dailyLeaveCounts={dailyLeaveCounts}
                         allShifts={allShifts}
                         allShiftSwaps={allShiftSwaps}
@@ -1817,6 +1945,7 @@ export default function App() {
                         staffingRules={staffingRules}
                         customHolidays={customHolidays}
                         bookingDeadlines={bookingDeadlines}
+                        orgOptions={orgOptions}
                         dailyLeaveCounts={dailyLeaveCounts}
                         allShifts={allShifts}
                         allShiftSwaps={allShiftSwaps}
@@ -1842,6 +1971,7 @@ export default function App() {
                         substituteRequests={substituteRequests}
                         customHolidays={customHolidays}
                         bookingDeadlines={bookingDeadlines}
+                        orgOptions={orgOptions}
                         dailyLeaveCounts={dailyLeaveCounts}
                         teamLeaveSlots={teamLeaveSlots}
                         myShifts={myShifts}
@@ -2097,23 +2227,64 @@ export default function App() {
                         onSubmit={(e) => handleCredentialsSignIn(e)}
                         className="space-y-4"
                       >
-                        <div>
-                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                            ชื่อผู้ใช้งาน (Username) หรืออีเมล
-                          </label>
-                          <div className="relative">
-                            <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                            <input
-                              type="text"
-                              required
-                              autoComplete="username"
-                              value={loginUsername}
-                              onChange={(e) => setLoginUsername(e.target.value)}
-                              placeholder="กรอก Username ที่ได้รับจากฝ่ายบุคคล"
-                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-                            />
+                        {loginRoster.length > 0 && (
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                              เลือกชื่อผู้ใช้งาน (บุคลากรกลุ่มงานวิสัญญี)
+                            </label>
+                            <div className="relative">
+                              <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <select
+                                value={selectedLoginMode}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setSelectedLoginMode(val);
+                                  setAuthError(null);
+                                  if (val === '__manual__') {
+                                    if (loginRoster.some((r) => r.username === loginUsername)) {
+                                      setLoginUsername('');
+                                    }
+                                  } else {
+                                    setLoginUsername(val);
+                                  }
+                                }}
+                                required={selectedLoginMode !== '__manual__'}
+                                className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                              >
+                                <option value="">-- เลือกชื่อของท่านเพื่อเข้าสู่ระบบ --</option>
+                                {loginRoster.map((entry) => (
+                                  <option key={entry.username} value={entry.username}>
+                                    {entry.displayName}
+                                    {entry.position ? ` — ${entry.position}` : ''} (@{entry.username})
+                                  </option>
+                                ))}
+                                <option value="__manual__">
+                                  -- กรอก Username / อีเมลด้วยตนเอง (สำหรับ Admin หรืออีเมล) --
+                                </option>
+                              </select>
+                            </div>
                           </div>
-                        </div>
+                        )}
+
+                        {(selectedLoginMode === '__manual__' || loginRoster.length === 0) && (
+                          <div>
+                            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                              ชื่อผู้ใช้งาน (Username) หรืออีเมล
+                            </label>
+                            <div className="relative">
+                              <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                required
+                                autoComplete="username"
+                                value={loginUsername}
+                                onChange={(e) => setLoginUsername(e.target.value)}
+                                placeholder="กรอก Username ที่ได้รับจากฝ่ายบุคคล"
+                                className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                              />
+                            </div>
+                          </div>
+                        )}
 
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
@@ -2135,14 +2306,26 @@ export default function App() {
                           <div className="relative">
                             <Lock className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                             <input
-                              type="password"
+                              type={showLoginPassword ? 'text' : 'password'}
                               required
                               autoComplete="current-password"
                               value={loginPassword}
                               onChange={(e) => setLoginPassword(e.target.value)}
                               placeholder="กรอกรหัสผ่าน"
-                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                              className="w-full min-h-[44px] pl-10 pr-10 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
                             />
+                            <button
+                              type="button"
+                              onClick={() => setShowLoginPassword((prev) => !prev)}
+                              aria-label={showLoginPassword ? 'ซ่อนรหัสผ่าน' : 'แสดงรหัสผ่าน'}
+                              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-violet-800 cursor-pointer"
+                            >
+                              {showLoginPassword ? (
+                                <EyeOff className="w-4 h-4" />
+                              ) : (
+                                <Eye className="w-4 h-4" />
+                              )}
+                            </button>
                           </div>
                         </div>
 
@@ -2194,6 +2377,7 @@ export default function App() {
           open={registrationModalOpen}
           onClose={() => setRegistrationModalOpen(false)}
           pendingGoogleUser={pendingGoogleRegistrationUser}
+          orgOptions={orgOptions}
           onConnectGoogleForRegistration={handleConnectGoogleForRegistration}
           onCancelGoogleOnboarding={handleCancelGoogleOnboarding}
           onRegistrationSuccess={handleRegistrationSuccess}

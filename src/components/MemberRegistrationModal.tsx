@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { PositionSelectField } from './PositionSelectField';
 import { StaffAvatar } from './StaffAvatar';
 import {
   checkUsernameAvailability,
@@ -25,11 +26,11 @@ import {
   submitSelfRegistrationApplication,
 } from '../lib/leaveService';
 import {
-  DEPARTMENT_GROUP_LABELS,
-  EMPLOYMENT_TYPE_LABELS,
+  DEFAULT_ORG_OPTIONS_CONFIG,
   getAnnualCarryOverCap,
   SCHEMA_LIMITS,
   type DepartmentGroup,
+  type DepartmentOrgOptionsConfig,
   type EmploymentType,
   type MemberRegistrationAuthMethod,
 } from '../types/anesthesiology';
@@ -38,6 +39,7 @@ interface MemberRegistrationModalProps {
   open: boolean;
   onClose: () => void;
   pendingGoogleUser: User | null;
+  orgOptions?: DepartmentOrgOptionsConfig;
   onConnectGoogleForRegistration: () => Promise<User | null>;
   onCancelGoogleOnboarding: () => Promise<void>;
   onRegistrationSuccess: (result: {
@@ -55,6 +57,7 @@ export function MemberRegistrationModal({
   open,
   onClose,
   pendingGoogleUser,
+  orgOptions = DEFAULT_ORG_OPTIONS_CONFIG,
   onConnectGoogleForRegistration,
   onCancelGoogleOnboarding,
   onRegistrationSuccess,
@@ -569,14 +572,11 @@ export function MemberRegistrationModal({
                     <label className="block text-xs font-semibold text-slate-700 mb-1">
                       ตำแหน่ง <span className="text-red-600">*</span>
                     </label>
-                    <input
-                      type="text"
-                      required
-                      maxLength={SCHEMA_LIMITS.POSITION_MAX}
+                    <PositionSelectField
                       value={position}
-                      onChange={(e) => setPosition(e.target.value)}
-                      placeholder="เช่น พยาบาลวิสัญญีชำนาญการ / วิสัญญีแพทย์"
-                      className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                      onChange={setPosition}
+                      positions={orgOptions.positions}
+                      inputClassName="w-full min-h-[44px] px-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
                     />
                   </div>
 
@@ -589,9 +589,9 @@ export function MemberRegistrationModal({
                       onChange={(e) => setDepartmentGroup(e.target.value as DepartmentGroup)}
                       className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
                     >
-                      {(Object.keys(DEPARTMENT_GROUP_LABELS) as DepartmentGroup[]).map((g) => (
-                        <option key={g} value={g}>
-                          {DEPARTMENT_GROUP_LABELS[g]}
+                      {orgOptions.departmentGroups.map((g) => (
+                        <option key={g.id} value={g.id}>
+                          {g.label}
                         </option>
                       ))}
                     </select>
@@ -606,9 +606,9 @@ export function MemberRegistrationModal({
                       onChange={(e) => setEmploymentType(e.target.value as EmploymentType)}
                       className="w-full min-h-[44px] px-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
                     >
-                      {(Object.keys(EMPLOYMENT_TYPE_LABELS) as EmploymentType[]).map((emp) => (
-                        <option key={emp} value={emp}>
-                          {EMPLOYMENT_TYPE_LABELS[emp]}
+                      {orgOptions.employmentTypes.map((emp) => (
+                        <option key={emp.id} value={emp.id}>
+                          {emp.label}
                         </option>
                       ))}
                     </select>

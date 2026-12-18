@@ -57,6 +57,7 @@ import {
   type DayApprovalStatus,
   type DayPortion,
   type DepartmentGroup,
+  type DepartmentOrgOptionsConfig,
   type EmploymentType,
   type HolidayItem,
   type ItaFeedbackCategory,
@@ -71,6 +72,7 @@ import {
   type MemberRegistrationAuthMethod,
   type MemberRegistrationStatus,
   type NotificationStatus,
+  type OrgOptionItem,
   type ShiftAssignment,
   type ShiftSwapRequest,
   type ShiftType,
@@ -362,6 +364,20 @@ export async function ensureUserProfileAndContact(firebaseUser: User): Promise<{
         },
         { merge: true }
       );
+      if (profile.username) {
+        const cleanUname = normalizeUsername(profile.username);
+        if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
+          await setDoc(doc(db, 'login_roster', cleanUname), {
+            username: cleanUname,
+            uid,
+            displayName: clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+            position: clampString(profile.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
+            departmentGroup: profile.departmentGroup,
+            isActive: true,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
     } catch {
       // Non-fatal sync
     }
@@ -640,12 +656,23 @@ export async function claimOwnUsername(
     auth.currentUser?.email || `${clean}@${STAFF_AUTH_EMAIL_DOMAIN}`;
 
   try {
+    const safeName = clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่';
+    const safePos = clampString(profile.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่';
     const batch = writeBatch(db);
     batch.set(usernameRef, {
       username: clean,
       authEmail,
       uid: profile.uid,
-      displayName: clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      displayName: safeName,
+      updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'login_roster', clean), {
+      username: clean,
+      uid: profile.uid,
+      displayName: safeName,
+      position: safePos,
+      departmentGroup: profile.departmentGroup,
+      isActive: true,
       updatedAt: serverTimestamp(),
     });
     batch.update(doc(db, 'users', profile.uid), {
@@ -654,6 +681,7 @@ export async function claimOwnUsername(
     });
     if (prevClean && prevClean !== clean && SCHEMA_LIMITS.USERNAME_PATTERN.test(prevClean)) {
       batch.delete(doc(db, 'usernames', prevClean));
+      batch.delete(doc(db, 'login_roster', prevClean));
     }
     await batch.commit();
     return clean;
@@ -670,6 +698,7 @@ export async function updateOwnProfileInfo(
     departmentGroup: DepartmentGroup;
     employmentType: EmploymentType;
     serviceTenureYears?: number;
+    username?: string;
   }
 ): Promise<void> {
   const safeName = clampString(updates.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่';
@@ -700,6 +729,18 @@ export async function updateOwnProfileInfo(
       },
       { merge: true }
     );
+    const cleanUname = updates.username ? normalizeUsername(updates.username) : '';
+    if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
+      batch.set(doc(db, 'login_roster', cleanUname), {
+        username: cleanUname,
+        uid,
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: updates.departmentGroup,
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
@@ -1728,6 +1769,20 @@ export async function updateStaffQuotaAndRole(params: {
       },
       { merge: true }
     );
+    if (params.targetUser.username) {
+      const cleanUname = normalizeUsername(params.targetUser.username);
+      if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
+        batch.set(doc(db, 'login_roster', cleanUname), {
+          username: cleanUname,
+          uid: params.targetUser.uid,
+          displayName: clampString(params.updates.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+          position: clampString(params.updates.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
+          departmentGroup: params.updates.departmentGroup,
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
     batch.set(doc(db, 'department_config', 'reviewers'), {
       reviewerUids,
       updatedAt: serverTimestamp(),
@@ -1915,6 +1970,15 @@ export async function adminCreateStaffMember(params: {
         authEmail: authEmailForLogin,
         uid,
         displayName: safeName,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'login_roster', cleanUsername), {
+        username: cleanUsername,
+        uid,
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: params.departmentGroup,
+        isActive: true,
         updatedAt: serverTimestamp(),
       });
     }
@@ -2267,6 +2331,7 @@ export async function adminDeleteStaffMember(
       const cleanUname = normalizeUsername(username);
       if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
         batch.delete(doc(db, 'usernames', cleanUname));
+        batch.delete(doc(db, 'login_roster', cleanUname));
       }
     }
     batch.delete(doc(db, 'users', targetUid));
@@ -2491,6 +2556,18 @@ export async function importLeaveRequestsFromCsv(params: {
     const applicantName = row.matchedUser?.displayName || row.applicantIdentifier || `แถวที่ ${row.rowNumber}`;
     const summaryLabel = `${LEAVE_TYPE_SHORT_CODES[row.leaveType]?.shortLabel || row.leaveType} (${formatRequestDateSummary({ startDate: row.startDate, endDate: row.endDate, selectedDates: row.selectedDates })}, ${row.totalDays} วัน)`;
     params.onProgress?.({ current: i + 1, total, lastLabel: `${applicantName} · ${summaryLabel}` });
+
+    if (row.rowStatus === 'blank_type') {
+      skippedCount += 1;
+      results.push({
+        rowNumber: row.rowNumber,
+        applicantName,
+        leaveSummary: formatRequestDateSummary({ startDate: row.startDate, endDate: row.endDate, selectedDates: row.selectedDates }),
+        outcome: 'skipped',
+        detail: row.messages.join(' | ') || 'ไม่ได้ระบุประเภทการลา (ว่าง) — ข้ามรายการ',
+      });
+      continue;
+    }
 
     if (row.rowStatus === 'error' || !row.matchedUser) {
       failedCount += 1;
@@ -3062,6 +3139,121 @@ export async function saveBookingDeadlines(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'department_config/booking_deadlines');
+  }
+}
+
+export async function saveDepartmentOrgOptions(
+  config: Omit<DepartmentOrgOptionsConfig, 'updatedAt'>,
+  actorName?: string
+): Promise<void> {
+  const sanitizeOptionList = (items: OrgOptionItem[], prefix: string): OrgOptionItem[] => {
+    const seenIds = new Set<string>();
+    const seenLabels = new Set<string>();
+    const cleaned: OrgOptionItem[] = [];
+    for (const item of items) {
+      const label = clampString(item.label || '', 120);
+      if (!label) continue;
+      const normLabel = label.toLowerCase();
+      if (seenLabels.has(normLabel)) continue;
+
+      let id = (item.id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      if (!id) {
+        id = `${prefix}_${Date.now().toString(36)}_${cleaned.length + 1}`;
+      }
+      if (seenIds.has(id)) {
+        id = `${id}_${cleaned.length + 1}`.slice(0, 64);
+      }
+      seenIds.add(id);
+      seenLabels.add(normLabel);
+      cleaned.push({ id, label });
+      if (cleaned.length >= 30) break;
+    }
+    return cleaned;
+  };
+
+  const departmentGroups = sanitizeOptionList(config.departmentGroups, 'dept');
+  if (departmentGroups.length === 0) {
+    throw new BusinessValidationError('ต้องมีรายการสายงานอย่างน้อย 1 รายการ');
+  }
+
+  const employmentTypes = sanitizeOptionList(config.employmentTypes, 'emp');
+  if (employmentTypes.length === 0) {
+    throw new BusinessValidationError('ต้องมีรายการประเภทการจ้างอย่างน้อย 1 รายการ');
+  }
+
+  const seenPos = new Set<string>();
+  const positions: string[] = [];
+  for (const raw of config.positions) {
+    const clean = clampString(raw || '', 120);
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seenPos.has(key)) continue;
+    seenPos.add(key);
+    positions.push(clean);
+    if (positions.length >= 60) break;
+  }
+  if (positions.length === 0) {
+    throw new BusinessValidationError('ต้องมีรายการตำแหน่งอย่างน้อย 1 รายการ');
+  }
+
+  const safeActor = clampString(
+    actorName || auth.currentUser?.displayName || auth.currentUser?.email || 'ผู้ดูแลระบบ',
+    SCHEMA_LIMITS.NAME_MAX
+  );
+
+  try {
+    await setDoc(doc(db, 'department_config', 'org_options'), {
+      departmentGroups,
+      positions,
+      employmentTypes,
+      updatedByName: safeActor,
+      updatedAt: serverTimestamp(),
+    });
+    await writeAuditLog({
+      actorUid: auth.currentUser?.uid || '',
+      actorName: safeActor,
+      action: 'admin_update_org_options',
+      targetType: 'department_config',
+      targetId: 'org_options',
+      summary: `อัปเดตตัวเลือกองค์กร (สายงาน ${departmentGroups.length} · ตำแหน่ง ${positions.length} · ประเภทการจ้าง ${employmentTypes.length})`,
+    }).catch(() => undefined);
+  } catch (error) {
+    if (error instanceof BusinessValidationError) throw error;
+    handleFirestoreError(error, OperationType.WRITE, 'department_config/org_options');
+  }
+}
+
+export async function syncLoginRosterFromUsers(users: UserProfile[]): Promise<number> {
+  const validUsers = users.filter((u) => {
+    const uname = u.username ? normalizeUsername(u.username) : '';
+    return Boolean(uname && SCHEMA_LIMITS.USERNAME_PATTERN.test(uname));
+  });
+  if (validUsers.length === 0) return 0;
+
+  let synced = 0;
+  try {
+    const CHUNK_SIZE = 300;
+    for (let i = 0; i < validUsers.length; i += CHUNK_SIZE) {
+      const slice = validUsers.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      slice.forEach((u) => {
+        const cleanUname = normalizeUsername(u.username!);
+        batch.set(doc(db, 'login_roster', cleanUname), {
+          username: cleanUname,
+          uid: u.uid,
+          displayName: clampString(u.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+          position: clampString(u.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
+          departmentGroup: u.departmentGroup || 'nurse_anesthetist',
+          isActive: true,
+          updatedAt: serverTimestamp(),
+        });
+        synced += 1;
+      });
+      await batch.commit();
+    }
+    return synced;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'login_roster');
   }
 }
 
@@ -4190,6 +4382,15 @@ export async function submitSelfRegistrationApplication(
           authEmail: authEmailForLookup,
           uid,
           displayName: safeName,
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'login_roster', cleanUsername), {
+          username: cleanUsername,
+          uid,
+          displayName: safeName,
+          position: safePos,
+          departmentGroup: params.departmentGroup,
+          isActive: true,
           updatedAt: serverTimestamp(),
         });
       }
