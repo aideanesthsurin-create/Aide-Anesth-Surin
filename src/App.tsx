@@ -402,9 +402,17 @@ export default function App() {
     );
 
     const unsubLoginRoster = onSnapshot(
-      query(collection(db, 'login_roster'), where('isActive', '==', true), limit(300)),
+      query(collection(db, 'login_roster'), where('isActive', '==', true), limit(500)),
       (snap) => {
-        const list = snap.docs.map((d) => d.data() as LoginRosterEntry);
+        const byUid = new Map<string, LoginRosterEntry>();
+        snap.docs.forEach((d) => {
+          const item = d.data() as LoginRosterEntry;
+          const existing = byUid.get(item.uid);
+          if (!existing || (!existing.username && item.username) || d.id === item.uid) {
+            byUid.set(item.uid, item);
+          }
+        });
+        const list = Array.from(byUid.values());
         list.sort((a, b) => a.displayName.localeCompare(b.displayName, 'th'));
         setLoginRoster(list);
       },
@@ -909,7 +917,7 @@ export default function App() {
     };
   }, [authReady, firebaseUser, profile?.uid, profile?.role]);
 
-  // Continuously sync active staff usernames to public login_roster without locking out late updates
+  // Continuously sync ALL active staff profiles (with or without username) to public login_roster
   useEffect(() => {
     if (!authReady || !firebaseUser || !isAuthorizedSession(firebaseUser) || !profile) {
       return;
@@ -923,19 +931,23 @@ export default function App() {
     }
     const toSync = allUsers.filter((u) => {
       const uname = (u.username || '').trim().toLowerCase();
-      if (!uname) return false;
-      const sig = `${uname}|${u.displayName}|${u.position}|${u.departmentGroup}`;
+      const sig = `${u.uid}|${uname}|${u.displayName}|${u.position}|${u.departmentGroup}`;
       return !syncedRosterKeysRef.current.has(sig);
     });
     if (toSync.length === 0) return;
 
     toSync.forEach((u) => {
       const uname = (u.username || '').trim().toLowerCase();
-      const sig = `${uname}|${u.displayName}|${u.position}|${u.departmentGroup}`;
+      const sig = `${u.uid}|${uname}|${u.displayName}|${u.position}|${u.departmentGroup}`;
       syncedRosterKeysRef.current.add(sig);
     });
     syncLoginRosterFromUsers(toSync).catch(() => undefined);
   }, [authReady, firebaseUser, profile, allUsers]);
+
+  const selectedRosterEntry = useMemo(
+    () => loginRoster.find((r) => r.uid === selectedLoginMode) || null,
+    [loginRoster, selectedLoginMode]
+  );
 
   // Combined live + fallback announcements for the News Alert Bell Drawer
   const combinedNewsForBell = useMemo(() => {
@@ -1077,8 +1089,14 @@ export default function App() {
     redirectOverride?: boolean
   ) {
     e.preventDefault();
+    if (selectedRosterEntry && !selectedRosterEntry.username) {
+      setAuthError(
+        `รายชื่อ "${selectedRosterEntry.displayName}" ยังไม่ได้ตั้ง Username/รหัสผ่าน กรุณากด "เข้าสู่ระบบด้วยบัญชี Google" หรือติดต่อแอดมินเพื่อออกรหัสผ่านให้สมาชิกในระบบหลังบ้าน`
+      );
+      return;
+    }
     if (!loginUsername.trim()) {
-      setAuthError('กรุณาเลือกชื่อของท่านจากรายการ หรือกรอก Username / อีเมลก่อนเข้าสู่ระบบ');
+      setAuthError('กรุณาเลือกชื่อของท่านจากดรอปดาวน์ หรือกรอก Username / อีเมลก่อนเข้าสู่ระบบ');
       return;
     }
     setSigningIn(true);
@@ -1657,7 +1675,8 @@ export default function App() {
                       >
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                            เลือกรายชื่อสมาชิก (ดรอปดาวน์)
+                            เลือกรายชื่อสมาชิก (ดรอปดาวน์
+                            {loginRoster.length > 0 ? ` · ${loginRoster.length} รายชื่อ` : ''})
                           </label>
                           <div className="relative">
                             <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -1668,11 +1687,14 @@ export default function App() {
                                 setSelectedLoginMode(val);
                                 setAuthError(null);
                                 if (val === '__manual__') {
-                                  if (loginRoster.some((r) => r.username === loginUsername)) {
+                                  if (loginRoster.some((r) => r.username && r.username === loginUsername)) {
                                     setLoginUsername('');
                                   }
+                                } else if (val === '') {
+                                  setLoginUsername('');
                                 } else {
-                                  setLoginUsername(val);
+                                  const matched = loginRoster.find((r) => r.uid === val);
+                                  setLoginUsername(matched?.username || '');
                                 }
                               }}
                               required={selectedLoginMode !== '__manual__'}
@@ -1680,9 +1702,10 @@ export default function App() {
                             >
                               <option value="">-- เลือกรายชื่อของท่านเพื่อเข้าสู่ระบบ --</option>
                               {loginRoster.map((entry) => (
-                                <option key={entry.username} value={entry.username}>
+                                <option key={entry.uid} value={entry.uid}>
                                   {entry.displayName}
-                                  {entry.position ? ` — ${entry.position}` : ''} (@{entry.username})
+                                  {entry.position ? ` — ${entry.position}` : ''}
+                                  {entry.username ? ` (@${entry.username})` : ' (ใช้ Google / ยังไม่มีรหัสผ่าน)'}
                                 </option>
                               ))}
                               <option value="__manual__">
@@ -1690,13 +1713,28 @@ export default function App() {
                               </option>
                             </select>
                           </div>
-                          {selectedLoginMode && selectedLoginMode !== '__manual__' ? (
-                            <p className="mt-1.5 text-[11px] font-medium text-violet-900 bg-violet-50 border border-violet-200/70 rounded-lg px-2.5 py-1.5">
-                              บัญชีที่เลือก: <strong>@{selectedLoginMode}</strong> · ใส่รหัสผ่านด้านล่างเพื่อเข้าสู่ระบบ
-                            </p>
+                          {selectedRosterEntry ? (
+                            selectedRosterEntry.username ? (
+                              <p className="mt-1.5 text-[11px] font-medium text-violet-900 bg-violet-50 border border-violet-200/70 rounded-lg px-2.5 py-1.5">
+                                บัญชีที่เลือก: <strong>@{selectedRosterEntry.username}</strong> · ใส่รหัสผ่านด้านล่างเพื่อเข้าสู่ระบบ
+                              </p>
+                            ) : (
+                              <div className="mt-1.5 text-[11px] text-amber-950 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 space-y-1.5">
+                                <p>
+                                  รายชื่อ <strong>{selectedRosterEntry.displayName}</strong> ยังไม่มี Username/รหัสผ่านในระบบ (ใช้บัญชี Google หรือให้แอดมินกด &ldquo;ออกรหัสผ่านให้สมาชิก&rdquo; ในหลังบ้าน)
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => handleGoogleSignIn(true)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white border border-amber-300 text-amber-950 font-semibold rounded-lg hover:bg-amber-100/60 cursor-pointer"
+                                >
+                                  เข้าสู่ระบบด้วยบัญชี Google
+                                </button>
+                              </div>
+                            )
                           ) : loginRoster.length === 0 && selectedLoginMode !== '__manual__' ? (
                             <p className="mt-1.5 text-[11px] text-slate-500">
-                              หากยังไม่พบชื่อในดรอปดาวน์ สามารถ{' '}
+                              กำลังซิงค์รายชื่อสมาชิก หรือยังไม่มีรายชื่อในระบบ — สามารถ{' '}
                               <button
                                 type="button"
                                 onClick={() => setSelectedLoginMode('__manual__')}
@@ -2255,7 +2293,8 @@ export default function App() {
                       >
                         <div>
                           <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                            เลือกรายชื่อสมาชิก (ดรอปดาวน์)
+                            เลือกรายชื่อสมาชิก (ดรอปดาวน์
+                            {loginRoster.length > 0 ? ` · ${loginRoster.length} รายชื่อ` : ''})
                           </label>
                           <div className="relative">
                             <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2266,11 +2305,14 @@ export default function App() {
                                 setSelectedLoginMode(val);
                                 setAuthError(null);
                                 if (val === '__manual__') {
-                                  if (loginRoster.some((r) => r.username === loginUsername)) {
+                                  if (loginRoster.some((r) => r.username && r.username === loginUsername)) {
                                     setLoginUsername('');
                                   }
+                                } else if (val === '') {
+                                  setLoginUsername('');
                                 } else {
-                                  setLoginUsername(val);
+                                  const matched = loginRoster.find((r) => r.uid === val);
+                                  setLoginUsername(matched?.username || '');
                                 }
                               }}
                               required={selectedLoginMode !== '__manual__'}
@@ -2278,9 +2320,10 @@ export default function App() {
                             >
                               <option value="">-- เลือกรายชื่อของท่านเพื่อเข้าสู่ระบบ --</option>
                               {loginRoster.map((entry) => (
-                                <option key={entry.username} value={entry.username}>
+                                <option key={entry.uid} value={entry.uid}>
                                   {entry.displayName}
-                                  {entry.position ? ` — ${entry.position}` : ''} (@{entry.username})
+                                  {entry.position ? ` — ${entry.position}` : ''}
+                                  {entry.username ? ` (@${entry.username})` : ' (ใช้ Google / ยังไม่มีรหัสผ่าน)'}
                                 </option>
                               ))}
                               <option value="__manual__">
@@ -2288,13 +2331,28 @@ export default function App() {
                               </option>
                             </select>
                           </div>
-                          {selectedLoginMode && selectedLoginMode !== '__manual__' ? (
-                            <p className="mt-1.5 text-[11px] font-medium text-violet-900 bg-violet-50 border border-violet-200/70 rounded-lg px-2.5 py-1.5">
-                              บัญชีที่เลือก: <strong>@{selectedLoginMode}</strong> · ใส่รหัสผ่านด้านล่างเพื่อเข้าสู่ระบบ
-                            </p>
+                          {selectedRosterEntry ? (
+                            selectedRosterEntry.username ? (
+                              <p className="mt-1.5 text-[11px] font-medium text-violet-900 bg-violet-50 border border-violet-200/70 rounded-lg px-2.5 py-1.5">
+                                บัญชีที่เลือก: <strong>@{selectedRosterEntry.username}</strong> · ใส่รหัสผ่านด้านล่างเพื่อเข้าสู่ระบบ
+                              </p>
+                            ) : (
+                              <div className="mt-1.5 text-[11px] text-amber-950 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 space-y-1.5">
+                                <p>
+                                  รายชื่อ <strong>{selectedRosterEntry.displayName}</strong> ยังไม่มี Username/รหัสผ่านในระบบ (ใช้บัญชี Google หรือให้แอดมินกด &ldquo;ออกรหัสผ่านให้สมาชิก&rdquo; ในหลังบ้าน)
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={() => handleGoogleSignIn()}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white border border-amber-300 text-amber-950 font-semibold rounded-lg hover:bg-amber-100/60 cursor-pointer"
+                                >
+                                  เข้าสู่ระบบด้วยบัญชี Google
+                                </button>
+                              </div>
+                            )
                           ) : loginRoster.length === 0 && selectedLoginMode !== '__manual__' ? (
                             <p className="mt-1.5 text-[11px] text-slate-500">
-                              หากยังไม่พบชื่อในดรอปดาวน์ สามารถ{' '}
+                              กำลังซิงค์รายชื่อสมาชิก หรือยังไม่มีรายชื่อในระบบ — สามารถ{' '}
                               <button
                                 type="button"
                                 onClick={() => setSelectedLoginMode('__manual__')}

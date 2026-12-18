@@ -416,11 +416,12 @@
       "description": "Zero-PII public staff selector directory used on the sign-in screen to pick a name before entering password.",
       "type": "object",
       "properties": {
-        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-z0-9._-]+$" },
+        "username": { "type": "string", "minLength": 0, "maxLength": 40, "pattern": "^(|[a-z0-9._-]+)$" },
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "position": { "type": "string", "minLength": 1, "maxLength": 120 },
         "departmentGroup": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hasPasswordAccount": { "type": "boolean" },
         "isActive": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -444,9 +445,9 @@
       "schema": { "$ref": "#/entities/UsernameLookup" },
       "description": "Username resolution registry mapping staff usernames to synthetic Firebase Auth emails."
     },
-    "/login_roster/{username}": {
+    "/login_roster/{rosterId}": {
       "schema": { "$ref": "#/entities/LoginRosterItem" },
-      "description": "Zero-PII staff name picker directory for password login dropdown."
+      "description": "Zero-PII staff name picker directory for login dropdown (keyed by uid)."
     },
     "/department_config/{docId}": {
       "schema": { "$ref": "#/entities/DepartmentConfig" },

@@ -22,7 +22,9 @@ import {
 } from '../lib/leaveCsv';
 import {
   adminCreateStaffMember,
+  generateUniqueStaffUsername,
   importLeaveRequestsFromCsv,
+  normalizeUsername,
   type CsvLeaveImportRowResult,
 } from '../lib/leaveService';
 import { decodeCsvFileBuffer } from '../lib/staffCsv';
@@ -70,6 +72,8 @@ export function LeaveCsvImportModal({
 
   const [loadingPreset, setLoadingPreset] = useState(false);
   const [creatingMissingStaff, setCreatingMissingStaff] = useState(false);
+  const [autoAssignCredentials, setAutoAssignCredentials] = useState(true);
+  const [defaultStaffPassword, setDefaultStaffPassword] = useState('Surin@1234');
   const [staffProvisionNotice, setStaffProvisionNotice] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
   const [progress, setProgress] = useState<{
@@ -226,19 +230,36 @@ export function LeaveCsvImportModal({
     if (!parsedResult || parsedResult.unmatchedStaffNames.length === 0 || creatingMissingStaff) {
       return;
     }
+    if (autoAssignCredentials && defaultStaffPassword.length < 6) {
+      setParseError('รหัสผ่านเริ่มต้นสำหรับสมาชิกใหม่ต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+      return;
+    }
+
     setCreatingMissingStaff(true);
     setParseError(null);
     setStaffProvisionNotice(null);
 
     let created = 0;
     const accumulatedUsers = [...existingUsers];
+    const takenUsernames = new Set<string>(
+      accumulatedUsers
+        .map((u) => (u.username ? normalizeUsername(u.username) : ''))
+        .filter(Boolean)
+    );
+    const createdCredentials: string[] = [];
     const failures: string[] = [];
 
     try {
       for (const fullName of parsedResult.unmatchedStaffNames) {
         try {
+          const generatedUsername = autoAssignCredentials
+            ? generateUniqueStaffUsername(fullName, takenUsernames, accumulatedUsers.length + 1)
+            : '';
           const newUid = await adminCreateStaffMember({
             allUsers: accumulatedUsers,
+            ...(generatedUsername
+              ? { username: generatedUsername, password: defaultStaffPassword }
+              : {}),
             displayName: fullName,
             position: 'พยาบาลวิสัญญี',
             departmentGroup: 'nurse_anesthetist',
@@ -257,6 +278,7 @@ export function LeaveCsvImportModal({
           });
           accumulatedUsers.push({
             uid: newUid,
+            ...(generatedUsername ? { username: generatedUsername } : {}),
             displayName: fullName,
             position: 'พยาบาลวิสัญญี',
             departmentGroup: 'nurse_anesthetist',
@@ -271,6 +293,9 @@ export function LeaveCsvImportModal({
             personalUsed: 0,
             authorizedReviewerUids: [actorUser.uid],
           });
+          if (generatedUsername) {
+            createdCredentials.push(`${fullName} (@${generatedUsername})`);
+          }
           created += 1;
         } catch (err) {
           failures.push(`${fullName}: ${err instanceof Error ? err.message : 'ไม่สามารถสร้างบัญชีได้'}`);
@@ -280,8 +305,10 @@ export function LeaveCsvImportModal({
       if (created > 0) {
         setStaffProvisionNotice(
           `เพิ่มรายชื่อบุคลากรใหม่เข้าสู่ระบบเรียบร้อยแล้ว ${created} ราย${
-            failures.length > 0 ? ` (ไม่สำเร็จ ${failures.length} ราย)` : ' — สามารถกดยืนยันนำเข้าวันลาได้ทันที'
-          }`
+            createdCredentials.length > 0
+              ? ` (ตั้ง Username พร้อมเข้าสู่ระบบดรอปดาวน์ด้วยรหัสผ่าน "${defaultStaffPassword}": ${createdCredentials.slice(0, 5).join(', ')}${createdCredentials.length > 5 ? ` และอีก ${createdCredentials.length - 5} ราย` : ''})`
+              : ''
+          }${failures.length > 0 ? ` · ไม่สำเร็จ ${failures.length} ราย` : ' — สามารถกดยืนยันนำเข้าวันลาได้ทันที'}`
         );
       }
       if (failures.length > 0 && created === 0) {
@@ -516,17 +543,39 @@ export function LeaveCsvImportModal({
                       </span>
                     </div>
                     {parsedResult.unmatchedStaffNames.length > 0 && (
-                      <button
-                        type="button"
-                        disabled={creatingMissingStaff || importing}
-                        onClick={handleProvisionMissingStaff}
-                        className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-xl hover:bg-amber-700 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        <UserPlus className="w-4 h-4" />
-                        {creatingMissingStaff
-                          ? 'กำลังเพิ่มรายชื่อเข้าสู่ระบบ...'
-                          : `เพิ่มบุคลากรที่ยังไม่มีในระบบให้อัตโนมัติ (${parsedResult.unmatchedStaffNames.length} คน)`}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-700 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            disabled={creatingMissingStaff || importing}
+                            checked={autoAssignCredentials}
+                            onChange={(e) => setAutoAssignCredentials(e.target.checked)}
+                            className="w-3.5 h-3.5 accent-violet-900"
+                          />
+                          <span>ออก Username + รหัสผ่านเริ่มต้น:</span>
+                        </label>
+                        {autoAssignCredentials && (
+                          <input
+                            type="text"
+                            disabled={creatingMissingStaff || importing}
+                            value={defaultStaffPassword}
+                            onChange={(e) => setDefaultStaffPassword(e.target.value)}
+                            placeholder="รหัสผ่าน (6+ ตัว)"
+                            className="w-28 px-2 py-1 text-xs border border-slate-300 rounded-lg font-mono bg-white"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          disabled={creatingMissingStaff || importing}
+                          onClick={handleProvisionMissingStaff}
+                          className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-3.5 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded-xl hover:bg-amber-700 disabled:opacity-50 cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          <UserPlus className="w-4 h-4" />
+                          {creatingMissingStaff
+                            ? 'กำลังเพิ่มรายชื่อเข้าสู่ระบบ...'
+                            : `เพิ่มบุคลากรที่ยังไม่มีในระบบให้อัตโนมัติ (${parsedResult.unmatchedStaffNames.length} คน)`}
+                        </button>
+                      </div>
                     )}
                   </div>
 

@@ -215,6 +215,7 @@ export interface LoginRosterEntry {
   displayName: string;
   position: string;
   departmentGroup: DepartmentGroup;
+  hasPasswordAccount?: boolean;
   isActive: boolean;
   updatedAt?: Timestamp | null;
 }

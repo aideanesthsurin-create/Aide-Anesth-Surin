@@ -13,6 +13,7 @@ import {
   Edit3,
   FileSpreadsheet,
   History,
+  KeyRound,
   Megaphone,
   MessageSquareMore,
   Plus,
@@ -55,6 +56,7 @@ import {
   adminDeleteNotificationLog,
   adminDeleteStaffMember,
   adminGetStaffContact,
+  adminProvisionCredentialsForExistingStaff,
   adminSyncDailyLeaveCounts,
   adminUpdateAnnouncement,
   adminUpdateLeaveRequest,
@@ -240,6 +242,20 @@ export function AdminBackofficeView({
   const [showCreateStaff, setShowCreateStaff] = useState(false);
   const [showOrgOptionsModal, setShowOrgOptionsModal] = useState(false);
   const [syncingLoginRoster, setSyncingLoginRoster] = useState(false);
+  const [showProvisionCredentialsModal, setShowProvisionCredentialsModal] = useState(false);
+  const [bulkDefaultPassword, setBulkDefaultPassword] = useState('Surin@1234');
+  const [provisioningCredentials, setProvisioningCredentials] = useState(false);
+  const [provisionProgress, setProvisionProgress] = useState<{
+    current: number;
+    total: number;
+    displayName: string;
+  } | null>(null);
+  const [provisionResult, setProvisionResult] = useState<{
+    provisionedCount: number;
+    failedCount: number;
+    credentials: Array<{ displayName: string; username: string; uid: string }>;
+    errors: string[];
+  } | null>(null);
   const [showCsvImportModal, setShowCsvImportModal] = useState(false);
   const [showLeaveCsvImportModal, setShowLeaveCsvImportModal] = useState(false);
   const [creatingStaff, setCreatingStaff] = useState(false);
@@ -468,6 +484,11 @@ export function AdminBackofficeView({
     dailyLeaveCounts.forEach((d) => map.set(d.date, d.count));
     return map;
   }, [dailyLeaveCounts]);
+
+  const staffPendingCredentials = useMemo(
+    () => allUsers.filter((u) => u.uid.startsWith('staff_') && !u.username),
+    [allUsers]
+  );
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -1693,6 +1714,20 @@ export function AdminBackofficeView({
                 <SlidersHorizontal className="w-4 h-4 text-amber-800" />
                 เพิ่มประเภทบุคลากร / สายงาน
               </motion.button>
+              {staffPendingCredentials.length > 0 && (
+                <motion.button
+                  whileTap={{ scale: 0.98 }}
+                  type="button"
+                  onClick={() => {
+                    setProvisionResult(null);
+                    setShowProvisionCredentialsModal(true);
+                  }}
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-amber-600 text-white text-xs font-semibold rounded-xl hover:bg-amber-700 cursor-pointer whitespace-nowrap"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  ออกรหัสผ่านให้สมาชิก ({staffPendingCredentials.length} คน)
+                </motion.button>
+              )}
               <motion.button
                 whileTap={{ scale: 0.98 }}
                 type="button"
@@ -1704,7 +1739,7 @@ export function AdminBackofficeView({
                     const count = await syncLoginRosterFromUsers(allUsers);
                     setFeedback({
                       type: 'ok',
-                      text: `อัปเดตรายชื่อบุคลากรเข้าสู่เมนูดรอปดาวน์หน้าเข้าสู่ระบบเรียบร้อยแล้ว (${count} บัญชี)`,
+                      text: `ดึงรายชื่อสมาชิกทั้งหมดเข้าสู่เมนูดรอปดาวน์หน้าเข้าสู่ระบบเรียบร้อยแล้ว (${count} รายชื่อ)`,
                     });
                   } catch (err) {
                     setFeedback({
@@ -1718,7 +1753,7 @@ export function AdminBackofficeView({
                 className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 disabled:opacity-60 cursor-pointer whitespace-nowrap"
               >
                 <RefreshCw className={`w-4 h-4 text-violet-800 ${syncingLoginRoster ? 'animate-spin' : ''}`} />
-                อัปเดตรายชื่อเข้าสู่ระบบ
+                อัปเดตรายชื่อเข้าสู่ระบบ ({allUsers.length})
               </motion.button>
               <motion.button
                 whileTap={{ scale: 0.98 }}
@@ -5301,6 +5336,200 @@ export function AdminBackofficeView({
           setFeedback({ type: 'ok', text: summaryText });
         }}
       />
+
+      {/* MODAL: PROVISION USERNAME & INITIAL PASSWORD FOR EXISTING STAFF WITHOUT AUTH CREDENTIALS */}
+      <AnimatePresence>
+        {showProvisionCredentialsModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              className="bg-white border border-slate-200 rounded-2xl max-w-2xl w-full p-6 sm:p-7 max-h-[90vh] overflow-y-auto space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <div>
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                    ออก Username และรหัสผ่านเริ่มต้นให้สมาชิกในระบบ
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    สร้างบัญชีเข้าสู่ระบบให้สมาชิกที่ยังไม่มีรหัสผ่าน (เช่น รายชื่อที่นำเข้าจากไฟล์ CSV) พร้อมย้ายประวัติการลาให้ครบถ้วน
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={provisioningCredentials}
+                  onClick={() => setShowProvisionCredentialsModal(false)}
+                  className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  aria-label="ปิดหน้าต่าง"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {!provisionResult ? (
+                <div className="space-y-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                      รหัสผ่านเริ่มต้นที่จะกำหนดให้สมาชิกทั้งหมด ({staffPendingCredentials.length} คน)
+                    </label>
+                    <input
+                      type="text"
+                      disabled={provisioningCredentials}
+                      value={bulkDefaultPassword}
+                      onChange={(e) => setBulkDefaultPassword(e.target.value)}
+                      placeholder="อย่างน้อย 6 ตัวอักษร เช่น Surin@1234"
+                      className="w-full min-h-[42px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono"
+                    />
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      สมาชิกสามารถเปลี่ยนรหัสผ่านของตนเองได้ภายหลังที่เมนูข้อมูลส่วนตัวหลังเข้าสู่ระบบ
+                    </p>
+                  </div>
+
+                  <div className="border border-slate-200 rounded-xl p-3 bg-slate-50/70 max-h-52 overflow-y-auto space-y-1.5">
+                    <p className="text-xs font-semibold text-slate-700 mb-1">
+                      รายชื่อสมาชิกที่จะได้รับบัญชี Username อัตโนมัติ:
+                    </p>
+                    {staffPendingCredentials.map((u) => (
+                      <div
+                        key={u.uid}
+                        className="flex items-center justify-between text-xs bg-white border border-slate-200/80 rounded-lg px-3 py-1.5"
+                      >
+                        <span className="font-medium text-slate-900">{u.displayName}</span>
+                        <span className="text-slate-500">{u.position}</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  {provisioningCredentials && provisionProgress && (
+                    <div className="p-3 bg-violet-50 border border-violet-200 rounded-xl text-xs text-violet-900">
+                      กำลังสร้างบัญชี {provisionProgress.current}/{provisionProgress.total}:{' '}
+                      <strong>{provisionProgress.displayName}</strong>
+                    </div>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+                    <button
+                      type="button"
+                      disabled={provisioningCredentials}
+                      onClick={() => setShowProvisionCredentialsModal(false)}
+                      className="min-h-[42px] px-4 py-2 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      ยกเลิก
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        provisioningCredentials ||
+                        staffPendingCredentials.length === 0 ||
+                        bulkDefaultPassword.length < 6
+                      }
+                      onClick={async () => {
+                        setProvisioningCredentials(true);
+                        setProvisionProgress(null);
+                        try {
+                          const res = await adminProvisionCredentialsForExistingStaff({
+                            targets: staffPendingCredentials,
+                            allUsers,
+                            allRequests,
+                            allShifts,
+                            defaultPassword: bulkDefaultPassword,
+                            onProgress: (p) => setProvisionProgress(p),
+                          });
+                          setProvisionResult(res);
+                          if (res.provisionedCount > 0) {
+                            setFeedback({
+                              type: 'ok',
+                              text: `ออก Username และรหัสผ่านเริ่มต้นเรียบร้อยแล้ว ${res.provisionedCount} รายชื่อ — สมาชิกสามารถเลือกรายชื่อจากดรอปดาวน์หน้าเข้าสู่ระบบได้ทันที`,
+                            });
+                          }
+                        } catch (err) {
+                          setFeedback({
+                            type: 'err',
+                            text:
+                              err instanceof Error
+                                ? err.message
+                                : 'ไม่สามารถออกบัญชีเข้าสู่ระบบได้',
+                          });
+                        } finally {
+                          setProvisioningCredentials(false);
+                        }
+                      }}
+                      className="min-h-[42px] px-5 py-2 bg-violet-900 text-white rounded-xl text-xs font-semibold hover:bg-violet-800 disabled:opacity-50 cursor-pointer"
+                    >
+                      {provisioningCredentials
+                        ? 'กำลังดำเนินการ...'
+                        : `ยืนยันออกบัญชี (${staffPendingCredentials.length} คน)`}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 space-y-1">
+                    <p className="font-bold">
+                      สร้างบัญชีเข้าสู่ระบบสำเร็จ {provisionResult.provisionedCount} รายชื่อ
+                      {provisionResult.failedCount > 0
+                        ? ` · ไม่สำเร็จ ${provisionResult.failedCount} รายชื่อ`
+                        : ''}
+                    </p>
+                    <p>
+                      รหัสผ่านเริ่มต้น: <strong className="font-mono">{bulkDefaultPassword}</strong>
+                    </p>
+                  </div>
+
+                  {provisionResult.credentials.length > 0 && (
+                    <div className="border border-slate-200 rounded-xl overflow-hidden max-h-64 overflow-y-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
+                          <tr>
+                            <th className="py-2 px-3">ชื่อ-นามสกุล</th>
+                            <th className="py-2 px-3">Username</th>
+                            <th className="py-2 px-3">รหัสผ่านเริ่มต้น</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {provisionResult.credentials.map((c) => (
+                            <tr key={c.uid}>
+                              <td className="py-2 px-3 font-medium text-slate-900">{c.displayName}</td>
+                              <td className="py-2 px-3 font-mono text-violet-900 font-semibold">
+                                @{c.username}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-slate-700">{bulkDefaultPassword}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {provisionResult.errors.length > 0 && (
+                    <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-xs text-red-800 space-y-1">
+                      {provisionResult.errors.map((e, idx) => (
+                        <p key={idx}>{e}</p>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setShowProvisionCredentialsModal(false)}
+                      className="min-h-[42px] px-5 py-2 bg-violet-900 text-white rounded-xl text-xs font-semibold hover:bg-violet-800 cursor-pointer"
+                    >
+                      เสร็จสิ้น
+                    </button>
+                  </div>
+                </div>
+              )}
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

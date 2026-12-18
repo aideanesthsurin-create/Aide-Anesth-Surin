@@ -1,12 +1,17 @@
 import {
+  collection,
   deleteDoc,
   deleteField,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import {
@@ -338,6 +343,16 @@ export async function ensureUserProfileAndContact(firebaseUser: User): Promise<{
         isActive: true,
         updatedAt: serverTimestamp(),
       });
+      await setDoc(doc(db, 'login_roster', uid), {
+        username: '',
+        uid,
+        displayName,
+        position,
+        departmentGroup: 'nurse_anesthetist',
+        hasPasswordAccount: false,
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
       if (isBootstrap) {
         await setDoc(doc(db, 'department_config', 'reviewers'), {
           reviewerUids: reviewerUids.slice(0, 20),
@@ -364,20 +379,19 @@ export async function ensureUserProfileAndContact(firebaseUser: User): Promise<{
         },
         { merge: true }
       );
-      if (profile.username) {
-        const cleanUname = normalizeUsername(profile.username);
-        if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
-          await setDoc(doc(db, 'login_roster', cleanUname), {
-            username: cleanUname,
-            uid,
-            displayName: clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
-            position: clampString(profile.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
-            departmentGroup: profile.departmentGroup,
-            isActive: true,
-            updatedAt: serverTimestamp(),
-          });
-        }
-      }
+      const rawUname = profile.username ? normalizeUsername(profile.username) : '';
+      const validUname =
+        rawUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(rawUname) ? rawUname : '';
+      await setDoc(doc(db, 'login_roster', uid), {
+        username: validUname,
+        uid,
+        displayName: clampString(profile.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+        position: clampString(profile.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
+        departmentGroup: profile.departmentGroup,
+        hasPasswordAccount: Boolean(validUname),
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
     } catch {
       // Non-fatal sync
     }
@@ -666,12 +680,13 @@ export async function claimOwnUsername(
       displayName: safeName,
       updatedAt: serverTimestamp(),
     });
-    batch.set(doc(db, 'login_roster', clean), {
+    batch.set(doc(db, 'login_roster', profile.uid), {
       username: clean,
       uid: profile.uid,
       displayName: safeName,
       position: safePos,
       departmentGroup: profile.departmentGroup,
+      hasPasswordAccount: true,
       isActive: true,
       updatedAt: serverTimestamp(),
     });
@@ -681,7 +696,9 @@ export async function claimOwnUsername(
     });
     if (prevClean && prevClean !== clean && SCHEMA_LIMITS.USERNAME_PATTERN.test(prevClean)) {
       batch.delete(doc(db, 'usernames', prevClean));
-      batch.delete(doc(db, 'login_roster', prevClean));
+      if (prevClean !== profile.uid) {
+        batch.delete(doc(db, 'login_roster', prevClean));
+      }
     }
     await batch.commit();
     return clean;
@@ -729,18 +746,19 @@ export async function updateOwnProfileInfo(
       },
       { merge: true }
     );
-    const cleanUname = updates.username ? normalizeUsername(updates.username) : '';
-    if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
-      batch.set(doc(db, 'login_roster', cleanUname), {
-        username: cleanUname,
-        uid,
-        displayName: safeName,
-        position: safePos,
-        departmentGroup: updates.departmentGroup,
-        isActive: true,
-        updatedAt: serverTimestamp(),
-      });
-    }
+    const rawUname = updates.username ? normalizeUsername(updates.username) : '';
+    const validUname =
+      rawUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(rawUname) ? rawUname : '';
+    batch.set(doc(db, 'login_roster', uid), {
+      username: validUname,
+      uid,
+      displayName: safeName,
+      position: safePos,
+      departmentGroup: updates.departmentGroup,
+      hasPasswordAccount: Boolean(validUname),
+      isActive: true,
+      updatedAt: serverTimestamp(),
+    });
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
@@ -1769,20 +1787,21 @@ export async function updateStaffQuotaAndRole(params: {
       },
       { merge: true }
     );
-    if (params.targetUser.username) {
-      const cleanUname = normalizeUsername(params.targetUser.username);
-      if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
-        batch.set(doc(db, 'login_roster', cleanUname), {
-          username: cleanUname,
-          uid: params.targetUser.uid,
-          displayName: clampString(params.updates.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
-          position: clampString(params.updates.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
-          departmentGroup: params.updates.departmentGroup,
-          isActive: true,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
+    const rawUname = params.targetUser.username
+      ? normalizeUsername(params.targetUser.username)
+      : '';
+    const validUname =
+      rawUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(rawUname) ? rawUname : '';
+    batch.set(doc(db, 'login_roster', params.targetUser.uid), {
+      username: validUname,
+      uid: params.targetUser.uid,
+      displayName: clampString(params.updates.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
+      position: clampString(params.updates.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
+      departmentGroup: params.updates.departmentGroup,
+      hasPasswordAccount: Boolean(validUname),
+      isActive: true,
+      updatedAt: serverTimestamp(),
+    });
     batch.set(doc(db, 'department_config', 'reviewers'), {
       reviewerUids,
       updatedAt: serverTimestamp(),
@@ -1972,16 +1991,17 @@ export async function adminCreateStaffMember(params: {
         displayName: safeName,
         updatedAt: serverTimestamp(),
       });
-      batch.set(doc(db, 'login_roster', cleanUsername), {
-        username: cleanUsername,
-        uid,
-        displayName: safeName,
-        position: safePos,
-        departmentGroup: params.departmentGroup,
-        isActive: true,
-        updatedAt: serverTimestamp(),
-      });
     }
+    batch.set(doc(db, 'login_roster', uid), {
+      username: cleanUsername,
+      uid,
+      displayName: safeName,
+      position: safePos,
+      departmentGroup: params.departmentGroup,
+      hasPasswordAccount: Boolean(cleanUsername),
+      isActive: true,
+      updatedAt: serverTimestamp(),
+    });
 
     if (params.role !== 'staff') {
       batch.set(doc(db, 'department_config', 'reviewers'), {
@@ -2327,11 +2347,14 @@ export async function adminDeleteStaffMember(
     batch.delete(doc(db, 'users', targetUid, 'private', 'contact'));
     batch.delete(doc(db, 'staff_directory', targetUid));
     batch.delete(doc(db, 'admins', targetUid));
+    batch.delete(doc(db, 'login_roster', targetUid));
     if (username) {
       const cleanUname = normalizeUsername(username);
       if (cleanUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(cleanUname)) {
         batch.delete(doc(db, 'usernames', cleanUname));
-        batch.delete(doc(db, 'login_roster', cleanUname));
+        if (cleanUname !== targetUid) {
+          batch.delete(doc(db, 'login_roster', cleanUname));
+        }
       }
     }
     batch.delete(doc(db, 'users', targetUid));
@@ -3224,26 +3247,42 @@ export async function saveDepartmentOrgOptions(
 }
 
 export async function syncLoginRosterFromUsers(users: UserProfile[]): Promise<number> {
-  const validUsers = users.filter((u) => {
-    const uname = u.username ? normalizeUsername(u.username) : '';
-    return Boolean(uname && SCHEMA_LIMITS.USERNAME_PATTERN.test(uname));
-  });
-  if (validUsers.length === 0) return 0;
+  if (users.length === 0) return 0;
 
   let synced = 0;
   try {
-    const CHUNK_SIZE = 300;
-    for (let i = 0; i < validUsers.length; i += CHUNK_SIZE) {
-      const slice = validUsers.slice(i, i + CHUNK_SIZE);
+    // Identify legacy username-keyed login_roster documents so we don't leave duplicates once keyed by uid
+    const staleDocIds: string[] = [];
+    try {
+      const existingRosterSnap = await getDocs(
+        query(collection(db, 'login_roster'), where('isActive', '==', true), limit(500))
+      );
+      const userIdSet = new Set(users.map((u) => u.uid));
+      existingRosterSnap.docs.forEach((d) => {
+        const data = d.data() as { uid?: string };
+        if (data.uid && userIdSet.has(data.uid) && d.id !== data.uid) {
+          staleDocIds.push(d.id);
+        }
+      });
+    } catch {
+      // Non-fatal if roster query fails before sync
+    }
+
+    const CHUNK_SIZE = 200;
+    for (let i = 0; i < users.length; i += CHUNK_SIZE) {
+      const slice = users.slice(i, i + CHUNK_SIZE);
       const batch = writeBatch(db);
       slice.forEach((u) => {
-        const cleanUname = normalizeUsername(u.username!);
-        batch.set(doc(db, 'login_roster', cleanUname), {
-          username: cleanUname,
+        const rawUname = u.username ? normalizeUsername(u.username) : '';
+        const validUname =
+          rawUname && SCHEMA_LIMITS.USERNAME_PATTERN.test(rawUname) ? rawUname : '';
+        batch.set(doc(db, 'login_roster', u.uid), {
+          username: validUname,
           uid: u.uid,
           displayName: clampString(u.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่',
           position: clampString(u.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่',
           departmentGroup: u.departmentGroup || 'nurse_anesthetist',
+          hasPasswordAccount: Boolean(validUname),
           isActive: true,
           updatedAt: serverTimestamp(),
         });
@@ -3251,10 +3290,290 @@ export async function syncLoginRosterFromUsers(users: UserProfile[]): Promise<nu
       });
       await batch.commit();
     }
+
+    for (let i = 0; i < staleDocIds.length; i += CHUNK_SIZE) {
+      const slice = staleDocIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      slice.forEach((docId) => batch.delete(doc(db, 'login_roster', docId)));
+      await batch.commit().catch(() => undefined);
+    }
+
     return synced;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'login_roster');
   }
+}
+
+export function generateUniqueStaffUsername(
+  displayName: string,
+  takenUsernames: Set<string>,
+  seedIndex = 1
+): string {
+  const asciiPart = displayName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '.')
+    .replace(/^\.+|\.+$/g, '')
+    .slice(0, 20);
+  if (
+    asciiPart.length >= SCHEMA_LIMITS.USERNAME_MIN &&
+    SCHEMA_LIMITS.USERNAME_PATTERN.test(asciiPart) &&
+    !takenUsernames.has(asciiPart)
+  ) {
+    takenUsernames.add(asciiPart);
+    return asciiPart;
+  }
+
+  let n = Math.max(1, seedIndex);
+  while (n < 9999) {
+    const candidate = `anesth${String(n).padStart(2, '0')}`;
+    if (!takenUsernames.has(candidate)) {
+      takenUsernames.add(candidate);
+      return candidate;
+    }
+    n += 1;
+  }
+  const fallback = `staff.${Date.now().toString(36).slice(-6)}`;
+  takenUsernames.add(fallback);
+  return fallback;
+}
+
+export async function adminProvisionCredentialsForExistingStaff(params: {
+  targets: UserProfile[];
+  allUsers: UserProfile[];
+  allRequests: LeaveRequest[];
+  allShifts: ShiftAssignment[];
+  defaultPassword: string;
+  onProgress?: (progress: { current: number; total: number; displayName: string }) => void;
+}): Promise<{
+  provisionedCount: number;
+  failedCount: number;
+  credentials: Array<{ displayName: string; username: string; uid: string }>;
+  errors: string[];
+}> {
+  if (params.defaultPassword.length < 6) {
+    throw new BusinessValidationError('รหัสผ่านเริ่มต้นต้องมีความยาวอย่างน้อย 6 ตัวอักษร');
+  }
+
+  const takenUsernames = new Set<string>(
+    params.allUsers
+      .map((u) => (u.username ? normalizeUsername(u.username) : ''))
+      .filter(Boolean)
+  );
+
+  let workingUsers = [...params.allUsers];
+  const credentials: Array<{ displayName: string; username: string; uid: string }> = [];
+  const errors: string[] = [];
+  let provisionedCount = 0;
+  let failedCount = 0;
+
+  for (let i = 0; i < params.targets.length; i += 1) {
+    const target = params.targets[i];
+    params.onProgress?.({
+      current: i + 1,
+      total: params.targets.length,
+      displayName: target.displayName,
+    });
+
+    if (!target.uid.startsWith('staff_')) {
+      failedCount += 1;
+      errors.push(`${target.displayName}: มีบัญชี Auth อยู่แล้ว`);
+      continue;
+    }
+
+    try {
+      let cleanUsername = '';
+      for (let attempt = 0; attempt < 30; attempt += 1) {
+        const candidate = generateUniqueStaffUsername(
+          target.displayName,
+          takenUsernames,
+          workingUsers.length + i + 1 + attempt
+        );
+        const existingLookup = await getDoc(doc(db, 'usernames', candidate));
+        if (!existingLookup.exists()) {
+          cleanUsername = candidate;
+          break;
+        }
+      }
+      if (!cleanUsername) {
+        throw new Error('ไม่สามารถสุ่ม Username ที่ไม่ซ้ำได้');
+      }
+
+      const authEmailForLogin = `${cleanUsername}@${STAFF_AUTH_EMAIL_DOMAIN}`;
+      const newUid = await provisionAuthUser(authEmailForLogin, params.defaultPassword);
+      const oldUid = target.uid;
+
+      const existingContact = await adminGetStaffContact(oldUid).catch(() => null);
+      const reviewerUids = Array.from(
+        new Set([
+          ...workingUsers
+            .filter((u) => u.role === 'supervisor' || u.role === 'hr' || u.role === 'admin')
+            .map((u) => (u.uid === oldUid ? newUid : u.uid)),
+          ...(target.role !== 'staff' ? [newUid] : []),
+        ])
+      ).slice(0, 20);
+
+      const safeName = clampString(target.displayName, SCHEMA_LIMITS.NAME_MAX) || 'เจ้าหน้าที่';
+      const safePos = clampString(target.position, SCHEMA_LIMITS.POSITION_MAX) || 'เจ้าหน้าที่';
+
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'users', newUid), {
+        uid: newUid,
+        username: cleanUsername,
+        ...(target.photoUrl ? { photoUrl: target.photoUrl } : {}),
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: target.departmentGroup,
+        employmentType: target.employmentType,
+        role: target.role,
+        ...(target.serviceTenureYears !== undefined
+          ? { serviceTenureYears: target.serviceTenureYears }
+          : {}),
+        annualQuota: target.annualQuota,
+        annualCarryOver: target.annualCarryOver,
+        annualUsed: target.annualUsed,
+        sickQuota: target.sickQuota,
+        sickUsed: target.sickUsed,
+        personalQuota: target.personalQuota,
+        personalUsed: target.personalUsed,
+        trainingUsed: target.trainingUsed ?? 0,
+        maternityUsed: target.maternityUsed ?? 0,
+        ordinationUsed: target.ordinationUsed ?? 0,
+        authorizedReviewerUids: reviewerUids,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'users', newUid, 'private', 'contact'), {
+        uid: newUid,
+        email: existingContact?.email || '',
+        phone: existingContact?.phone || '',
+        lineUserId: existingContact?.lineUserId || '',
+        emailNotifyEnabled: existingContact?.emailNotifyEnabled ?? true,
+        lineNotifyEnabled: existingContact?.lineNotifyEnabled ?? true,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'staff_directory', newUid), {
+        uid: newUid,
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: target.departmentGroup,
+        ...(target.photoUrl ? { photoUrl: target.photoUrl } : {}),
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'usernames', cleanUsername), {
+        username: cleanUsername,
+        authEmail: authEmailForLogin,
+        uid: newUid,
+        displayName: safeName,
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'login_roster', newUid), {
+        username: cleanUsername,
+        uid: newUid,
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: target.departmentGroup,
+        hasPasswordAccount: true,
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      // Migrate leave requests referencing oldUid
+      const relatedRequests = params.allRequests.filter(
+        (r) => r.applicantUid === oldUid || r.substituteUid === oldUid
+      );
+      relatedRequests.forEach((req) => {
+        const nextReqId = req.requestId;
+        const nextApplicantUid = req.applicantUid === oldUid ? newUid : req.applicantUid;
+        const nextSubstituteUid = req.substituteUid === oldUid ? newUid : req.substituteUid;
+        // Recreate under a fresh ID when applicantUid changes because applicantUid is immutable on update
+        if (req.applicantUid === oldUid) {
+          const clonedReqId = generateSafeId('lvmig');
+          batch.set(doc(db, 'leave_requests', clonedReqId), {
+            ...req,
+            requestId: clonedReqId,
+            applicantUid: nextApplicantUid,
+            substituteUid: nextSubstituteUid,
+            authorizedReviewerUids: reviewerUids,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.delete(doc(db, 'leave_requests', nextReqId));
+
+          batch.set(doc(db, 'leave_coverage', clonedReqId), {
+            requestId: clonedReqId,
+            createdByUid: newUid,
+            applicantName: req.applicantName,
+            departmentGroup: req.departmentGroup,
+            leaveType: req.leaveType,
+            startDate: req.startDate,
+            endDate: req.endDate,
+            ...(req.selectedDates ? { selectedDates: req.selectedDates } : {}),
+            ...(req.dayDetails
+              ? {
+                  dayLeaveTypes: req.dayDetails.map((d) => ({
+                    date: d.date,
+                    leaveType: d.leaveType,
+                    ...(d.status ? { status: d.status } : {}),
+                  })),
+                }
+              : {}),
+            ...(req.dayPortion ? { dayPortion: req.dayPortion } : {}),
+            status: req.status,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.delete(doc(db, 'leave_coverage', nextReqId));
+        } else {
+          batch.update(doc(db, 'leave_requests', nextReqId), {
+            substituteUid: nextSubstituteUid,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+
+      // Migrate shift assignments referencing oldUid
+      const relatedShifts = params.allShifts.filter((s) => s.staffUid === oldUid);
+      relatedShifts.forEach((shift) => {
+        batch.update(doc(db, 'shift_assignments', shift.shiftId), {
+          staffUid: newUid,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      // Delete old placeholder records
+      batch.delete(doc(db, 'users', oldUid, 'private', 'contact'));
+      batch.delete(doc(db, 'staff_directory', oldUid));
+      batch.delete(doc(db, 'login_roster', oldUid));
+      batch.delete(doc(db, 'users', oldUid));
+
+      await batch.commit();
+
+      workingUsers = workingUsers.map((u) =>
+        u.uid === oldUid ? { ...u, uid: newUid, username: cleanUsername } : u
+      );
+      credentials.push({ displayName: safeName, username: cleanUsername, uid: newUid });
+      provisionedCount += 1;
+    } catch (err) {
+      failedCount += 1;
+      errors.push(
+        `${target.displayName}: ${err instanceof Error ? err.message : 'ไม่สามารถออกรหัสผ่านได้'}`
+      );
+    }
+  }
+
+  if (provisionedCount > 0) {
+    await writeAuditLog({
+      actorUid: auth.currentUser?.uid || '',
+      actorName: auth.currentUser?.displayName || auth.currentUser?.email || 'ผู้ดูแลระบบ',
+      action: 'admin_provision_staff_credentials',
+      targetType: 'login_roster',
+      targetId: 'bulk_credentials',
+      summary: `ออก Username และรหัสผ่านเริ่มต้นให้สมาชิกเดิม ${provisionedCount} รายชื่อ`,
+    }).catch(() => undefined);
+  }
+
+  return { provisionedCount, failedCount, credentials, errors };
 }
 
 export async function uploadPublicMediaImage(file: File): Promise<{ name: string; url: string }> {
@@ -4384,16 +4703,17 @@ export async function submitSelfRegistrationApplication(
           displayName: safeName,
           updatedAt: serverTimestamp(),
         });
-        batch.set(doc(db, 'login_roster', cleanUsername), {
-          username: cleanUsername,
-          uid,
-          displayName: safeName,
-          position: safePos,
-          departmentGroup: params.departmentGroup,
-          isActive: true,
-          updatedAt: serverTimestamp(),
-        });
       }
+      batch.set(doc(db, 'login_roster', uid), {
+        username: cleanUsername,
+        uid,
+        displayName: safeName,
+        position: safePos,
+        departmentGroup: params.departmentGroup,
+        hasPasswordAccount: Boolean(cleanUsername),
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
 
       batch.set(doc(db, 'member_registrations', registrationId), {
         registrationId,

@@ -238,11 +238,13 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
-    function isValidLoginRoster(data, uname) {
+    function isValidLoginRoster(data, rosterId) {
       return data.keys().hasAll(['username', 'uid', 'displayName', 'position', 'departmentGroup', 'isActive', 'updatedAt']) &&
-        data.keys().hasOnly(['username', 'uid', 'displayName', 'position', 'departmentGroup', 'isActive', 'updatedAt']) &&
-        isValidUsernameId(data.username) && data.username == uname &&
+        data.keys().hasOnly(['username', 'uid', 'displayName', 'position', 'departmentGroup', 'hasPasswordAccount', 'isActive', 'updatedAt']) &&
+        data.username is string && (data.username == '' || isValidUsernameId(data.username)) &&
         isValidId(data.uid) &&
+        (rosterId == data.uid || (data.username != '' && rosterId == data.username)) &&
+        (!('hasPasswordAccount' in data) || data.hasPasswordAccount is bool) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.position is string && data.position.size() >= 1 && data.position.size() <= 120 &&
         isValidTaxonomyCode(data.departmentGroup) &&
@@ -655,12 +657,12 @@ service cloud.firestore {
       allow delete: if isValidUsernameId(username) && isAdmin();
     }
 
-    match /login_roster/{username} {
-      allow get: if isValidUsernameId(username) && (existing().isActive == true || isHrOrAdmin());
+    match /login_roster/{rosterId} {
+      allow get: if (isValidUsernameId(rosterId) || isValidId(rosterId)) && (existing().isActive == true || isHrOrAdmin());
       allow list: if resource.data.isActive == true;
       allow create: if (isActiveMember() || isSelfRegisteringPasswordUser(request.auth.uid)) &&
-        isValidUsernameId(username) &&
-        isValidLoginRoster(incoming(), username) &&
+        (isValidUsernameId(rosterId) || isValidId(rosterId)) &&
+        isValidLoginRoster(incoming(), rosterId) &&
         incoming().updatedAt == request.time &&
         (
           (isActiveMember() && isHrOrAdmin()) ||
@@ -672,14 +674,14 @@ service cloud.firestore {
             )
           )
         );
-      allow update: if isActiveMember() && isValidUsernameId(username) &&
-        isValidLoginRoster(incoming(), username) &&
+      allow update: if isActiveMember() && (isValidUsernameId(rosterId) || isValidId(rosterId)) &&
+        isValidLoginRoster(incoming(), rosterId) &&
         incoming().updatedAt == request.time &&
         (
           isHrOrAdmin() ||
           (incoming().uid == request.auth.uid && existing().uid == request.auth.uid)
         );
-      allow delete: if isValidUsernameId(username) && (
+      allow delete: if (isValidUsernameId(rosterId) || isValidId(rosterId)) && (
         isHrOrAdmin() ||
         (isActiveMember() && existing().uid == request.auth.uid)
       );
