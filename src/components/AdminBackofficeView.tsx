@@ -1691,7 +1691,7 @@ export function AdminBackofficeView({
                 className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 py-2.5 bg-amber-50 border border-amber-300/70 text-amber-950 text-xs font-semibold rounded-xl hover:bg-amber-100/80 cursor-pointer whitespace-nowrap"
               >
                 <SlidersHorizontal className="w-4 h-4 text-amber-800" />
-                เพิ่มสายงาน / ตำแหน่ง / ประเภทจ้าง
+                เพิ่มประเภทบุคลากร / สายงาน
               </motion.button>
               <motion.button
                 whileTap={{ scale: 0.98 }}
@@ -5245,7 +5245,7 @@ export function AdminBackofficeView({
             >
               <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200">
                 <h3 className="text-base sm:text-lg font-bold text-slate-900">
-                  ตั้งค่า สายงาน · ตำแหน่ง · ประเภทการจ้าง ของกลุ่มงาน
+                  ตั้งค่า ประเภทบุคลากร · สายงาน · ตำแหน่ง ของกลุ่มงาน
                 </h3>
                 <button
                   type="button"

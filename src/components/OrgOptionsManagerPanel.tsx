@@ -152,7 +152,7 @@ export function OrgOptionsManagerPanel({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h3 className="text-base sm:text-lg font-bold text-slate-900">
-            จัดการตัวเลือก สายงาน · ตำแหน่ง · ประเภทการจ้าง
+            จัดการประเภทบุคลากร · สายงาน · ตำแหน่ง
           </h3>
           <p className="text-xs text-slate-500 mt-0.5">
             เพิ่ม แก้ไข หรือลบรายการ เพื่อนำไปแสดงเป็นตัวเลือกในหน้าสมัครสมาชิก ฟอร์มเพิ่ม/แก้ไขบุคลากร และข้อมูลส่วนตัว
@@ -327,12 +327,12 @@ export function OrgOptionsManagerPanel({
           </div>
         </div>
 
-        {/* Column 3: ประเภทการจ้าง */}
+        {/* Column 3: ประเภทบุคลากร / ประเภทการจ้าง */}
         <div className="bg-slate-50/70 border border-slate-200 rounded-2xl p-4 space-y-3 flex flex-col">
           <div className="flex items-center justify-between gap-2">
             <h4 className="text-sm font-bold text-slate-900 flex items-center gap-1.5">
               <Users className="w-4 h-4 text-violet-800" />
-              3. ประเภทการจ้าง ({employmentTypes.length})
+              3. ประเภทบุคลากร ({employmentTypes.length})
             </h4>
           </div>
 
@@ -348,7 +348,7 @@ export function OrgOptionsManagerPanel({
                   handleAddEmpType();
                 }
               }}
-              placeholder="เพิ่มประเภท เช่น ลูกจ้างชั่วคราว"
+              placeholder="เพิ่มประเภทบุคลากร เช่น ลูกจ้างชั่วคราว"
               className="flex-1 min-w-0 min-h-[40px] px-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs"
             />
             <button

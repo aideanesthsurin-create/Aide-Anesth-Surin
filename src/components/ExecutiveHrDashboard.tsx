@@ -28,6 +28,7 @@ import {
   Upload,
   UserPlus,
   Users,
+  X,
   XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -36,6 +37,7 @@ import { ExecutiveAnalyticsTab } from './ExecutiveAnalyticsTab';
 import { LeaveCsvImportModal } from './LeaveCsvImportModal';
 import { MonthlyMatrixReport } from './MonthlyMatrixReport';
 import { OfficialLeavePrintModal } from './OfficialLeavePrintModal';
+import { OrgOptionsManagerPanel } from './OrgOptionsManagerPanel';
 import { ResilientImage } from './ResilientImage';
 import { StaffAvatar } from './StaffAvatar';
 import { StaffCsvImportModal } from './StaffCsvImportModal';
@@ -249,6 +251,7 @@ export function ExecutiveHrDashboard({
   const [printingRequest, setPrintingRequest] = useState<LeaveRequest | null>(null);
   const [showCsvImportModal, setShowCsvImportModal] = useState<boolean>(false);
   const [showLeaveCsvImportModal, setShowLeaveCsvImportModal] = useState<boolean>(false);
+  const [showOrgOptionsModal, setShowOrgOptionsModal] = useState<boolean>(false);
   const [regNoteById, setRegNoteById] = useState<Record<string, string>>({});
   const [reviewingRegId, setReviewingRegId] = useState<string | null>(null);
 
@@ -1876,6 +1879,15 @@ export function ExecutiveHrDashboard({
               <div className="flex flex-wrap items-center gap-2.5">
                 {canManageRolesAndQuotas && (
                   <>
+                    <motion.button
+                      whileTap={{ scale: 0.98 }}
+                      type="button"
+                      onClick={() => setShowOrgOptionsModal(true)}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-amber-50 border border-amber-300/70 text-amber-950 text-xs font-semibold rounded-xl hover:bg-amber-100/80 cursor-pointer whitespace-nowrap"
+                    >
+                      <SlidersHorizontal className="w-4 h-4 text-amber-800" />
+                      เพิ่มประเภทบุคลากร / สายงาน
+                    </motion.button>
                     <motion.button
                       whileTap={{ scale: 0.98 }}
                       type="button"
@@ -3521,6 +3533,18 @@ export function ExecutiveHrDashboard({
                 </div>
               </div>
             </section>
+
+            {canManageRolesAndQuotas && (
+              <section className="lg:col-span-12 surface-soft rounded-3xl p-6 sm:p-8 border border-amber-200/70">
+                <OrgOptionsManagerPanel
+                  orgOptions={orgOptions}
+                  actorName={currentUser.displayName}
+                  onSaved={() => {
+                    setActionFeedback('บันทึกประเภทบุคลากร สายงาน และตำแหน่งเรียบร้อยแล้ว');
+                  }}
+                />
+              </section>
+            )}
           </motion.div>
         )}
 
@@ -3929,6 +3953,45 @@ export function ExecutiveHrDashboard({
           }}
         />
       )}
+      {/* Modal: Org Options Manager (ประเภทบุคลากร / สายงาน / ตำแหน่ง) */}
+      <AnimatePresence>
+        {canManageRolesAndQuotas && showOrgOptionsModal && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+          >
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 8 }}
+              className="bg-white border border-slate-200 rounded-2xl max-w-5xl w-full p-6 sm:p-8 max-h-[90vh] overflow-y-auto space-y-5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-3 pb-3 border-b border-slate-200">
+                <h3 className="text-base sm:text-lg font-bold text-slate-900">
+                  ตั้งค่า ประเภทบุคลากร · สายงาน · ตำแหน่ง ของกลุ่มงาน
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowOrgOptionsModal(false)}
+                  className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-lg cursor-pointer"
+                  aria-label="ปิดหน้าต่าง"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <OrgOptionsManagerPanel
+                orgOptions={orgOptions}
+                actorName={currentUser.displayName}
+                onSaved={() => {
+                  setActionFeedback('บันทึกประเภทบุคลากร สายงาน และตำแหน่งเรียบร้อยแล้ว');
+                }}
+              />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

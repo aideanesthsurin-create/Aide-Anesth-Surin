@@ -231,7 +231,7 @@ export default function App() {
     DEFAULT_ORG_OPTIONS_CONFIG
   );
   const [loginRoster, setLoginRoster] = useState<LoginRosterEntry[]>([]);
-  const syncedRosterRef = useRef<boolean>(false);
+  const syncedRosterKeysRef = useRef<Set<string>>(new Set());
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [allRequests, setAllRequests] = useState<LeaveRequest[]>([]);
   const [notificationLogs, setNotificationLogs] = useState<NotificationLog[]>([]);
@@ -909,7 +909,7 @@ export default function App() {
     };
   }, [authReady, firebaseUser, profile?.uid, profile?.role]);
 
-  // One-time silent sync of existing active staff usernames to public login_roster
+  // Continuously sync active staff usernames to public login_roster without locking out late updates
   useEffect(() => {
     if (!authReady || !firebaseUser || !isAuthorizedSession(firebaseUser) || !profile) {
       return;
@@ -918,11 +918,23 @@ export default function App() {
       profile.role === 'hr' ||
       profile.role === 'admin' ||
       (firebaseUser.emailVerified && firebaseUser.email === BOOTSTRAP_ADMIN_EMAIL);
-    if (!isHrOrAdmin || allUsers.length === 0 || syncedRosterRef.current) {
+    if (!isHrOrAdmin || allUsers.length === 0) {
       return;
     }
-    syncedRosterRef.current = true;
-    syncLoginRosterFromUsers(allUsers).catch(() => undefined);
+    const toSync = allUsers.filter((u) => {
+      const uname = (u.username || '').trim().toLowerCase();
+      if (!uname) return false;
+      const sig = `${uname}|${u.displayName}|${u.position}|${u.departmentGroup}`;
+      return !syncedRosterKeysRef.current.has(sig);
+    });
+    if (toSync.length === 0) return;
+
+    toSync.forEach((u) => {
+      const uname = (u.username || '').trim().toLowerCase();
+      const sig = `${uname}|${u.displayName}|${u.position}|${u.departmentGroup}`;
+      syncedRosterKeysRef.current.add(sig);
+    });
+    syncLoginRosterFromUsers(toSync).catch(() => undefined);
   }, [authReady, firebaseUser, profile, allUsers]);
 
   // Combined live + fallback announcements for the News Alert Bell Drawer
@@ -1643,46 +1655,60 @@ export default function App() {
                         onSubmit={(e) => handleCredentialsSignIn(e, true)}
                         className="space-y-4"
                       >
-                        {loginRoster.length > 0 && (
-                          <div>
-                            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                              เลือกชื่อผู้ใช้งาน (บุคลากรกลุ่มงานวิสัญญี)
-                            </label>
-                            <div className="relative">
-                              <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                              <select
-                                value={selectedLoginMode}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setSelectedLoginMode(val);
-                                  setAuthError(null);
-                                  if (val === '__manual__') {
-                                    if (loginRoster.some((r) => r.username === loginUsername)) {
-                                      setLoginUsername('');
-                                    }
-                                  } else {
-                                    setLoginUsername(val);
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            เลือกรายชื่อสมาชิก (ดรอปดาวน์)
+                          </label>
+                          <div className="relative">
+                            <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <select
+                              value={selectedLoginMode}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSelectedLoginMode(val);
+                                setAuthError(null);
+                                if (val === '__manual__') {
+                                  if (loginRoster.some((r) => r.username === loginUsername)) {
+                                    setLoginUsername('');
                                   }
-                                }}
-                                required={selectedLoginMode !== '__manual__'}
-                                className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-                              >
-                                <option value="">-- เลือกชื่อของท่านเพื่อเข้าสู่ระบบ --</option>
-                                {loginRoster.map((entry) => (
-                                  <option key={entry.username} value={entry.username}>
-                                    {entry.displayName}
-                                    {entry.position ? ` — ${entry.position}` : ''} (@{entry.username})
-                                  </option>
-                                ))}
-                                <option value="__manual__">
-                                  -- กรอก Username / อีเมลด้วยตนเอง (สำหรับ Admin หรืออีเมล) --
+                                } else {
+                                  setLoginUsername(val);
+                                }
+                              }}
+                              required={selectedLoginMode !== '__manual__'}
+                              className="w-full min-h-[46px] pl-10 pr-3.5 py-2.5 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                            >
+                              <option value="">-- เลือกรายชื่อของท่านเพื่อเข้าสู่ระบบ --</option>
+                              {loginRoster.map((entry) => (
+                                <option key={entry.username} value={entry.username}>
+                                  {entry.displayName}
+                                  {entry.position ? ` — ${entry.position}` : ''} (@{entry.username})
                                 </option>
-                              </select>
-                            </div>
+                              ))}
+                              <option value="__manual__">
+                                -- กรอก Username / อีเมลด้วยตนเอง (สำหรับ Admin หรืออีเมล) --
+                              </option>
+                            </select>
                           </div>
-                        )}
+                          {selectedLoginMode && selectedLoginMode !== '__manual__' ? (
+                            <p className="mt-1.5 text-[11px] font-medium text-violet-900 bg-violet-50 border border-violet-200/70 rounded-lg px-2.5 py-1.5">
+                              บัญชีที่เลือก: <strong>@{selectedLoginMode}</strong> · ใส่รหัสผ่านด้านล่างเพื่อเข้าสู่ระบบ
+                            </p>
+                          ) : loginRoster.length === 0 && selectedLoginMode !== '__manual__' ? (
+                            <p className="mt-1.5 text-[11px] text-slate-500">
+                              หากยังไม่พบชื่อในดรอปดาวน์ สามารถ{' '}
+                              <button
+                                type="button"
+                                onClick={() => setSelectedLoginMode('__manual__')}
+                                className="text-violet-900 font-semibold hover:underline cursor-pointer"
+                              >
+                                คลิกกรอก Username / อีเมลด้วยตนเอง
+                              </button>
+                            </p>
+                          ) : null}
+                        </div>
 
-                        {(selectedLoginMode === '__manual__' || loginRoster.length === 0) && (
+                        {selectedLoginMode === '__manual__' && (
                           <div>
                             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                               ชื่อผู้ใช้งาน (Username) หรืออีเมล
@@ -2227,46 +2253,60 @@ export default function App() {
                         onSubmit={(e) => handleCredentialsSignIn(e)}
                         className="space-y-4"
                       >
-                        {loginRoster.length > 0 && (
-                          <div>
-                            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                              เลือกชื่อผู้ใช้งาน (บุคลากรกลุ่มงานวิสัญญี)
-                            </label>
-                            <div className="relative">
-                              <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                              <select
-                                value={selectedLoginMode}
-                                onChange={(e) => {
-                                  const val = e.target.value;
-                                  setSelectedLoginMode(val);
-                                  setAuthError(null);
-                                  if (val === '__manual__') {
-                                    if (loginRoster.some((r) => r.username === loginUsername)) {
-                                      setLoginUsername('');
-                                    }
-                                  } else {
-                                    setLoginUsername(val);
+                        <div>
+                          <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                            เลือกรายชื่อสมาชิก (ดรอปดาวน์)
+                          </label>
+                          <div className="relative">
+                            <UserIcon className="w-4 h-4 text-violet-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                            <select
+                              value={selectedLoginMode}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setSelectedLoginMode(val);
+                                setAuthError(null);
+                                if (val === '__manual__') {
+                                  if (loginRoster.some((r) => r.username === loginUsername)) {
+                                    setLoginUsername('');
                                   }
-                                }}
-                                required={selectedLoginMode !== '__manual__'}
-                                className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
-                              >
-                                <option value="">-- เลือกชื่อของท่านเพื่อเข้าสู่ระบบ --</option>
-                                {loginRoster.map((entry) => (
-                                  <option key={entry.username} value={entry.username}>
-                                    {entry.displayName}
-                                    {entry.position ? ` — ${entry.position}` : ''} (@{entry.username})
-                                  </option>
-                                ))}
-                                <option value="__manual__">
-                                  -- กรอก Username / อีเมลด้วยตนเอง (สำหรับ Admin หรืออีเมล) --
+                                } else {
+                                  setLoginUsername(val);
+                                }
+                              }}
+                              required={selectedLoginMode !== '__manual__'}
+                              className="w-full min-h-[44px] pl-10 pr-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
+                            >
+                              <option value="">-- เลือกรายชื่อของท่านเพื่อเข้าสู่ระบบ --</option>
+                              {loginRoster.map((entry) => (
+                                <option key={entry.username} value={entry.username}>
+                                  {entry.displayName}
+                                  {entry.position ? ` — ${entry.position}` : ''} (@{entry.username})
                                 </option>
-                              </select>
-                            </div>
+                              ))}
+                              <option value="__manual__">
+                                -- กรอก Username / อีเมลด้วยตนเอง (สำหรับ Admin หรืออีเมล) --
+                              </option>
+                            </select>
                           </div>
-                        )}
+                          {selectedLoginMode && selectedLoginMode !== '__manual__' ? (
+                            <p className="mt-1.5 text-[11px] font-medium text-violet-900 bg-violet-50 border border-violet-200/70 rounded-lg px-2.5 py-1.5">
+                              บัญชีที่เลือก: <strong>@{selectedLoginMode}</strong> · ใส่รหัสผ่านด้านล่างเพื่อเข้าสู่ระบบ
+                            </p>
+                          ) : loginRoster.length === 0 && selectedLoginMode !== '__manual__' ? (
+                            <p className="mt-1.5 text-[11px] text-slate-500">
+                              หากยังไม่พบชื่อในดรอปดาวน์ สามารถ{' '}
+                              <button
+                                type="button"
+                                onClick={() => setSelectedLoginMode('__manual__')}
+                                className="text-violet-900 font-semibold hover:underline cursor-pointer"
+                              >
+                                คลิกกรอก Username / อีเมลด้วยตนเอง
+                              </button>
+                            </p>
+                          ) : null}
+                        </div>
 
-                        {(selectedLoginMode === '__manual__' || loginRoster.length === 0) && (
+                        {selectedLoginMode === '__manual__' && (
                           <div>
                             <label className="block text-xs font-semibold text-slate-700 mb-1.5">
                               ชื่อผู้ใช้งาน (Username) หรืออีเมล

@@ -731,7 +731,7 @@ service cloud.firestore {
           ) ||
           (
             docId == 'org_options' &&
-            isAdmin() &&
+            isHrOrAdmin() &&
             isValidOrgOptionsConfig(incoming())
           )
         );
