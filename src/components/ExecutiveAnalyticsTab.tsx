@@ -138,8 +138,12 @@ export function ExecutiveAnalyticsTab({
       night_shift: 0,
       sick: 0,
       maternity: 0,
+      paternity: 0,
       training: 0,
       ordination: 0,
+      military: 0,
+      spouse_follow: 0,
+      rehab: 0,
     };
     const allHolidays = [...DEFAULT_THAI_HOLIDAYS, ...customHolidays];
     approved.forEach((r) => {
@@ -439,8 +443,14 @@ export function ExecutiveAnalyticsTab({
               สัดส่วนประเภทการลาที่อนุมัติแล้ว
             </h3>
             <div className="space-y-2.5 text-xs">
-              {(Object.keys(metrics.byType) as LeaveType[]).map((lt) => {
-                const days = metrics.byType[lt];
+              {(Object.keys(metrics.byType) as LeaveType[])
+                .filter(
+                  (lt) =>
+                    metrics.byType[lt] > 0 ||
+                    !['paternity', 'military', 'spouse_follow', 'rehab'].includes(lt)
+                )
+                .map((lt) => {
+                  const days = metrics.byType[lt];
                 const ratio = days > 0 ? Math.max(0.04, days / metrics.maxTypeDays) : 0;
                 return (
                   <div key={lt} className="space-y-1">

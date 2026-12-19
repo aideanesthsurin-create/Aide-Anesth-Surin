@@ -31,6 +31,7 @@ import {
   DEFAULT_ANNOUNCEMENTS,
   DEFAULT_WEBSITE_CONTENT_CONFIG,
   DEPARTMENT_IMAGES,
+  GOVERNMENT_LEAVE_POLICIES,
 } from '../data/departmentContent';
 import {
   adminUpdateAnnouncement,
@@ -3526,6 +3527,19 @@ export function WebsiteManagementView({
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
+                  onClick={() =>
+                    updateDraft((p) => ({
+                      ...p,
+                      leavePolicies: GOVERNMENT_LEAVE_POLICIES.map((item) => ({ ...item })),
+                    }))
+                  }
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-xl hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  โหลดเกณฑ์มาตรฐานล่าสุด (พกส. &amp; ข้าราชการ)
+                </button>
+                <button
+                  type="button"
                   disabled={draft.leavePolicies.length >= 20}
                   onClick={() =>
                     updateDraft((p) => ({
@@ -3535,8 +3549,8 @@ export function WebsiteManagementView({
                         {
                           type: 'ประเภทการลาใหม่',
                           civilServant: 'สิทธิข้าราชการ',
-                          govEmployee: 'สิทธิพนักงานราชการ / พกส.',
-                          note: 'แนวทางปฏิบัติของกลุ่มงาน',
+                          govEmployee: 'สิทธิสายสนับสนุน / ธุรการ (พกส.)',
+                          note: 'เงื่อนไขสำคัญ / แนวทางปฏิบัติ',
                         },
                       ],
                     }))

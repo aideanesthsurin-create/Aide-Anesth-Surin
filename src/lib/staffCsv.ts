@@ -1,6 +1,7 @@
 import {
   DEPARTMENT_GROUP_LABELS,
   EMPLOYMENT_TYPE_LABELS,
+  getDefaultLeaveQuotasForEmployment,
   resolveDepartmentGroupLabel,
   resolveEmploymentTypeLabel,
   ROLE_LABELS,
@@ -261,9 +262,9 @@ export function exportStaffCsvTemplate(): void {
       10,
       5,
       0,
-      60,
-      0,
       45,
+      0,
+      15,
       0,
       '',
       '086-111-2233',
@@ -600,13 +601,26 @@ export function parseAndValidateStaffCsv(params: {
       messages.push('เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถกำหนดบทบาท admin ใน CSV ได้');
     }
 
+    const matchedUser =
+      (rawUsername && existingByUsername.get(rawUsername)) ||
+      (displayName && existingByName.get(normalizeTextLookup(displayName))) ||
+      null;
+
+    const resolvedEmpType: EmploymentType = empParsed || matchedUser?.employmentType || 'civil_servant';
     const tenure = parseBoundedNumber(getCell('serviceTenureYears'), 1, 0, 50);
-    const annualQuota = parseBoundedNumber(getCell('annualQuota'), 10, 0, 60);
+    const empQuotaDefaults = getDefaultLeaveQuotasForEmployment(resolvedEmpType, tenure.value);
+
+    const annualQuota = parseBoundedNumber(getCell('annualQuota'), empQuotaDefaults.annualQuota, 0, 60);
     const annualCarryOver = parseBoundedNumber(getCell('annualCarryOver'), 0, 0, 60);
     const annualUsed = parseBoundedNumber(getCell('annualUsed'), 0, 0, 120);
-    const sickQuota = parseBoundedNumber(getCell('sickQuota'), 60, 0, 120);
+    const sickQuota = parseBoundedNumber(getCell('sickQuota'), empQuotaDefaults.sickQuota, 0, 120);
     const sickUsed = parseBoundedNumber(getCell('sickUsed'), 0, 0, 120);
-    const personalQuota = parseBoundedNumber(getCell('personalQuota'), 45, 0, 60);
+    const personalQuota = parseBoundedNumber(
+      getCell('personalQuota'),
+      empQuotaDefaults.personalQuota,
+      0,
+      60
+    );
     const personalUsed = parseBoundedNumber(getCell('personalUsed'), 0, 0, 60);
 
     if (
@@ -633,11 +647,6 @@ export function parseAndValidateStaffCsv(params: {
     if (!displayName) {
       messages.push('กรุณาระบุชื่อ-นามสกุล');
     }
-
-    const matchedUser =
-      (rawUsername && existingByUsername.get(rawUsername)) ||
-      (displayName && existingByName.get(normalizeTextLookup(displayName))) ||
-      null;
 
     if (rawUsername) {
       if (

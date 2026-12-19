@@ -429,11 +429,30 @@ function resolveLeaveTypeValue(raw: string, treatFAsAnnual = false): LeaveType |
   if (token === 'training' || token === 'อ' || v.includes('อบรม') || v.includes('ศึกษา') || v.includes('ดูงาน')) {
     return 'training';
   }
-  if (token === 'maternity' || token === 'ค' || v.includes('คลอด')) {
+  if (token === 'maternity' || token === 'ค' || v.includes('คลอดบุตร') || v.includes('ลาคลอด')) {
     return 'maternity';
+  }
+  if (
+    token === 'paternity' ||
+    token === 'ช' ||
+    v.includes('ช่วยเหลือภริยา') ||
+    v.includes('ช่วยภริยา') ||
+    v.includes('ภริยาคลอด') ||
+    v.includes('ภริยาที่คลอด')
+  ) {
+    return 'paternity';
   }
   if (token === 'ordination' || token === 'บ' || v.includes('อุปสมบท') || v.includes('ฮัจญ์') || v.includes('บวช')) {
     return 'ordination';
+  }
+  if (token === 'military' || token === 'ท' || v.includes('ตรวจเลือก') || v.includes('เตรียมพล') || v.includes('เกณฑ์ทหาร')) {
+    return 'military';
+  }
+  if (token === 'spouse_follow' || token === 'ต' || v.includes('ติดตามคู่สมรส') || v.includes('คู่สมรส')) {
+    return 'spouse_follow';
+  }
+  if (token === 'rehab' || token === 'ฟ' || v.includes('ฟื้นฟูสมรรถภาพ') || v.includes('ฟื้นฟูอาชีพ')) {
+    return 'rehab';
   }
   return null;
 }

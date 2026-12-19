@@ -53,8 +53,12 @@ const MATRIX_TYPE_ORDER: LeaveType[] = [
   'night_shift',
   'sick',
   'maternity',
+  'paternity',
   'training',
   'ordination',
+  'military',
+  'spouse_follow',
+  'rehab',
 ];
 
 export function MonthlyMatrixReport({
@@ -128,8 +132,12 @@ export function MonthlyMatrixReport({
         night_shift: 0,
         sick: 0,
         maternity: 0,
+        paternity: 0,
         training: 0,
         ordination: 0,
+        military: 0,
+        spouse_follow: 0,
+        rehab: 0,
       };
 
       const userLeaveWithDates = userLeaves.map((lv) => ({

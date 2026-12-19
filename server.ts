@@ -174,8 +174,12 @@ const LEAVE_TYPE_TH: Record<string, string> = {
   night_shift: 'ด = เวรเวลา (00.00–08.00 น.)',
   sick: 'ป = ลาป่วย',
   maternity: 'ค = ลาคลอดบุตร',
+  paternity: 'ช = ลาช่วยเหลือภริยาที่คลอดบุตร',
   training: 'อ = ลาไปศึกษา ฝึกอบรม ดูงาน',
   ordination: 'บ = ลาอุปสมบท / ประกอบพิธีฮัจญ์',
+  military: 'ท = ลาตรวจเลือก / เตรียมพล',
+  spouse_follow: 'ต = ลาติดตามคู่สมรส',
+  rehab: 'ฟ = ลาไปฟื้นฟูสมรรถภาพด้านอาชีพ',
 };
 
 const DEPT_GROUP_TH: Record<string, string> = {

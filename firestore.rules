@@ -156,7 +156,7 @@ service cloud.firestore {
     }
 
     function isValidLeaveType(lt) {
-      return lt in ['off_day', 'annual', 'personal', 'single_morning', 'night_shift', 'sick', 'maternity', 'training', 'ordination'];
+      return lt in ['off_day', 'annual', 'personal', 'single_morning', 'night_shift', 'sick', 'maternity', 'paternity', 'training', 'ordination', 'military', 'spouse_follow', 'rehab'];
     }
 
     function isValidBookingOverridesList(listVal) {
@@ -183,7 +183,7 @@ service cloud.firestore {
         data.enabled is bool &&
         data.defaultCutoffDay is number && data.defaultCutoffDay >= 1 && data.defaultCutoffDay <= 28 &&
         data.cutoffBoundary in ['before_day', 'end_of_day'] &&
-        data.exemptLeaveTypes is list && data.exemptLeaveTypes.size() <= 9 &&
+        data.exemptLeaveTypes is list && data.exemptLeaveTypes.size() <= 13 &&
         (data.exemptLeaveTypes.size() == 0 || isValidLeaveType(data.exemptLeaveTypes[0])) &&
         isValidBookingOverridesList(data.monthlyOverrides);
     }

@@ -2539,8 +2539,8 @@ export function PortalPages({
               <tr className="border-b border-slate-200 text-xs text-slate-500">
                 <th className="py-3 pr-4 font-medium">ประเภทการลา</th>
                 <th className="py-3 px-4 font-medium">สิทธิข้าราชการ</th>
-                <th className="py-3 px-4 font-medium">สิทธิพนักงานราชการ / พกส.</th>
-                <th className="py-3 pl-4 font-medium">แนวทางปฏิบัติของกลุ่มงาน</th>
+                <th className="py-3 px-4 font-medium">สิทธิสายสนับสนุน / ธุรการ (พกส.)</th>
+                <th className="py-3 pl-4 font-medium">เงื่อนไขสำคัญ / แนวทางปฏิบัติ</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">

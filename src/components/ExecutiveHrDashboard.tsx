@@ -78,6 +78,7 @@ import {
   formatThaiMonthYear,
   formatThaiShortDate,
   getAnnualCarryOverCap,
+  getDefaultLeaveQuotasForEmployment,
   getMonthDeadlineStatus,
   getRequestDayDecisionSummary,
   getRequestUniqueLeaveTypes,
@@ -262,6 +263,7 @@ export function ExecutiveHrDashboard({
   const [editRole, setEditRole] = useState<UserRole>('staff');
   const [editGroup, setEditGroup] = useState<DepartmentGroup>('nurse_anesthetist');
   const [editEmpType, setEditEmpType] = useState<EmploymentType>('civil_servant');
+  const [editTenureYears, setEditTenureYears] = useState<number>(5);
   const [editAnnualQuota, setEditAnnualQuota] = useState<number>(10);
   const [editAnnualCarry, setEditAnnualCarry] = useState<number>(0);
   const [editAnnualUsed, setEditAnnualUsed] = useState<number>(0);
@@ -300,6 +302,7 @@ export function ExecutiveHrDashboard({
   const [reminderResult, setReminderResult] = useState<string | null>(null);
 
   const [rolloverCap, setRolloverCap] = useState<number>(20);
+  const [useSeniorityCap, setUseSeniorityCap] = useState<boolean>(true);
   const [confirmRollover, setConfirmRollover] = useState<boolean>(false);
   const [runningRollover, setRunningRollover] = useState<boolean>(false);
 
@@ -528,6 +531,7 @@ export function ExecutiveHrDashboard({
     setEditRole(staff.role);
     setEditGroup(staff.departmentGroup);
     setEditEmpType(staff.employmentType);
+    setEditTenureYears(staff.serviceTenureYears ?? 5);
     setEditAnnualQuota(staff.annualQuota);
     setEditAnnualCarry(staff.annualCarryOver);
     setEditAnnualUsed(staff.annualUsed);
@@ -551,6 +555,7 @@ export function ExecutiveHrDashboard({
           departmentGroup: editGroup,
           employmentType: editEmpType,
           role: editRole,
+          serviceTenureYears: editTenureYears,
           annualQuota: editAnnualQuota,
           annualCarryOver: editAnnualCarry,
           annualUsed: editAnnualUsed,
@@ -988,9 +993,15 @@ export function ExecutiveHrDashboard({
     const safeCap = Math.max(0, Math.min(60, Number(rolloverCap) || 20));
     return allUsers.reduce((acc, u) => {
       const rem = Math.max(0, (u.annualQuota || 0) + (u.annualCarryOver || 0) - (u.annualUsed || 0));
-      return acc + Math.min(safeCap, Math.round(rem * 2) / 2);
+      const capForUser = useSeniorityCap
+        ? Math.max(
+            0,
+            getAnnualCarryOverCap(u.serviceTenureYears, u.employmentType) - (u.annualQuota || 10)
+          )
+        : safeCap;
+      return acc + Math.min(capForUser, Math.round(rem * 2) / 2);
     }, 0);
-  }, [allUsers, rolloverCap]);
+  }, [allUsers, rolloverCap, useSeniorityCap]);
 
   const filteredAuditLogs = useMemo(() => {
     const q = auditSearch.trim().toLowerCase();
@@ -1070,6 +1081,7 @@ export function ExecutiveHrDashboard({
       const res = await runFiscalYearEndRollover({
         allUsers,
         maxCarryOverCap: rolloverCap,
+        useSeniorityCap,
         actor: currentUser,
       });
       setConfirmRollover(false);
@@ -1985,7 +1997,7 @@ export function ExecutiveHrDashboard({
                               <span className="font-mono-nums font-semibold">
                                 {app.serviceTenureYears}
                               </span>{' '}
-                              ปี (เพดานสะสม {getAnnualCarryOverCap(app.serviceTenureYears)} วัน)
+                              ปี (เพดานสะสม {getAnnualCarryOverCap(app.serviceTenureYears, app.employmentType)} วัน)
                             </p>
                             {app.note && (
                               <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200/70 rounded-lg px-2.5 py-1 mt-1">
@@ -2181,18 +2193,30 @@ export function ExecutiveHrDashboard({
                         คำนวณวันลาพักผ่อนคงเหลือของบุคลากรทั้ง {allUsers.length} คน ยกไปเป็นสิทธิสะสมตามเพดานที่กำหนด และรีเซ็ตยอดใช้แล้วปีงบประมาณใหม่
                       </p>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <label className="text-xs font-medium text-slate-700 whitespace-nowrap">
-                        เพดานสะสมสูงสุด (วัน):
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={useSeniorityCap}
+                          onChange={(e) => setUseSeniorityCap(e.target.checked)}
+                          className="w-4 h-4 accent-violet-900"
+                        />
+                        <span>คำนวณตามสิทธิรายบุคคล (พกส. 15 / ข้าราชการ 20–30 วัน)</span>
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={60}
-                        value={rolloverCap}
-                        onChange={(e) => setRolloverCap(Number(e.target.value))}
-                        className="w-20 min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-sm bg-white font-mono-nums text-right"
-                      />
+                      <div className="flex items-center gap-2">
+                        <label className="text-xs font-medium text-slate-700 whitespace-nowrap">
+                          กำหนดเอง (วัน):
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={60}
+                          disabled={useSeniorityCap}
+                          value={rolloverCap}
+                          onChange={(e) => setRolloverCap(Number(e.target.value))}
+                          className="w-20 min-h-[40px] px-2.5 py-1.5 border border-slate-200 rounded-xl text-sm bg-white font-mono-nums text-right disabled:bg-slate-100 disabled:text-slate-400"
+                        />
+                      </div>
                     </div>
                   </div>
 
@@ -3767,7 +3791,7 @@ export function ExecutiveHrDashboard({
                     </select>
                   </div>
 
-                  <div className="sm:col-span-2">
+                  <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
                       ประเภทบุคลากร
                     </label>
@@ -3787,6 +3811,45 @@ export function ExecutiveHrDashboard({
                         </option>
                       ))}
                     </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                      อายุราชการ / อายุงาน (ปี)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={editTenureYears}
+                      onChange={(e) => setEditTenureYears(Number(e.target.value))}
+                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
+                    />
+                    <span className="block text-[11px] text-violet-800 mt-0.5 tabular-nums">
+                      เพดานสะสมรวมสูงสุด {getAnnualCarryOverCap(editTenureYears, editEmpType)} วัน
+                    </span>
+                  </div>
+
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 bg-violet-50/70 border border-violet-200/70 rounded-xl px-3 py-2 text-xs">
+                    <span className="text-slate-700">
+                      เกณฑ์มาตรฐาน ({getDefaultLeaveQuotasForEmployment(editEmpType, editTenureYears).trackShortLabel}):{' '}
+                      <strong className="font-mono-nums">
+                        ป่วย {getDefaultLeaveQuotasForEmployment(editEmpType, editTenureYears).sickQuota} วัน · กิจ{' '}
+                        {getDefaultLeaveQuotasForEmployment(editEmpType, editTenureYears).personalQuota} วัน · พักผ่อน 10 วัน
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const d = getDefaultLeaveQuotasForEmployment(editEmpType, editTenureYears);
+                        setEditAnnualQuota(d.annualQuota);
+                        setEditSickQuota(d.sickQuota);
+                        setEditPersonalQuota(d.personalQuota);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-violet-300 text-violet-900 font-semibold hover:bg-violet-100 cursor-pointer shrink-0"
+                    >
+                      ใช้เพดานวันลามาตรฐาน
+                    </button>
                   </div>
 
                   <div>

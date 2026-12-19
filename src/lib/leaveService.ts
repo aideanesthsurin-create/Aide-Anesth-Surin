@@ -40,6 +40,7 @@ import {
   formatRequestLeaveTypeSummary,
   formatThaiShortDate,
   getAnnualCarryOverCap,
+  getDefaultLeaveQuotasForEmployment,
   getRequestDayDecisionSummary,
   LEAVE_TYPE_LABELS,
   LEAVE_TYPE_SHORT_CODES,
@@ -315,19 +316,23 @@ export async function ensureUserProfileAndContact(firebaseUser: User): Promise<{
       ? 'หัวหน้ากลุ่มงาน / ผู้ดูแลระบบ'
       : 'พยาบาลวิสัญญี / เจ้าหน้าที่';
 
+    const defaultEmpType: EmploymentType = 'civil_servant';
+    const defaultTenure = 5;
+    const defaults = getDefaultLeaveQuotasForEmployment(defaultEmpType, defaultTenure);
     const newProfile: Record<string, unknown> = {
       uid,
       displayName,
       position,
       departmentGroup: 'nurse_anesthetist' as DepartmentGroup,
-      employmentType: 'civil_servant' as EmploymentType,
+      employmentType: defaultEmpType,
       role: defaultRole,
-      annualQuota: 10,
+      serviceTenureYears: defaultTenure,
+      annualQuota: defaults.annualQuota,
       annualCarryOver: 5,
       annualUsed: 0,
-      sickQuota: 60,
+      sickQuota: defaults.sickQuota,
       sickUsed: 0,
-      personalQuota: 45,
+      personalQuota: defaults.personalQuota,
       personalUsed: 0,
       authorizedReviewerUids: reviewerUids.slice(0, 20),
       createdAt: serverTimestamp(),
@@ -4256,7 +4261,11 @@ export async function runFiscalYearEndRollover(params: {
         const totalAnnualAvailable = (user.annualQuota || 0) + (user.annualCarryOver || 0);
         const remainingAnnual = Math.max(0, totalAnnualAvailable - (user.annualUsed || 0));
         const userCap = params.useSeniorityCap
-          ? Math.max(0, getAnnualCarryOverCap(user.serviceTenureYears) - (user.annualQuota || 10))
+          ? Math.max(
+              0,
+              getAnnualCarryOverCap(user.serviceTenureYears, user.employmentType) -
+                (user.annualQuota || 10)
+            )
           : safeCap;
         const nextCarryOver = Math.min(userCap, Math.round(remainingAnnual * 2) / 2);
         totalCarriedDays += nextCarryOver;
@@ -4281,7 +4290,9 @@ export async function runFiscalYearEndRollover(params: {
       targetType: 'system_quota',
       targetId: `fy_${new Date().toISOString().slice(0, 10)}`,
       summary: `ประมวลผลยกยอดวันลาสิ้นปีงบประมาณ (${updatedUsersCount} คน, ${
-        params.useSeniorityCap ? 'คำนวณตามอายุราชการอัตโนมัติ 20/30 วัน' : `เพดานสะสม ${safeCap} วัน`
+        params.useSeniorityCap
+          ? 'คำนวณตามประเภทบุคลากรและอายุงานอัตโนมัติ (พกส. 15 / ข้าราชการ 20–30 วัน)'
+          : `เพดานสะสม ${safeCap} วัน`
       }, ยอดยกไปรวม ${totalCarriedDays} วัน)`,
     });
 
@@ -4660,6 +4671,7 @@ export async function submitSelfRegistrationApplication(
         SCHEMA_LIMITS.EMAIL_MAX
       );
 
+      const defaults = getDefaultLeaveQuotasForEmployment(params.employmentType, safeTenure);
       const batch = writeBatch(db);
       batch.set(doc(db, 'users', uid), {
         uid,
@@ -4670,12 +4682,12 @@ export async function submitSelfRegistrationApplication(
         employmentType: params.employmentType,
         role: 'staff' as UserRole,
         serviceTenureYears: safeTenure,
-        annualQuota: 10,
+        annualQuota: defaults.annualQuota,
         annualCarryOver: 0,
         annualUsed: 0,
-        sickQuota: 60,
+        sickQuota: defaults.sickQuota,
         sickUsed: 0,
-        personalQuota: 45,
+        personalQuota: defaults.personalQuota,
         personalUsed: 0,
         trainingUsed: 0,
         maternityUsed: 0,

@@ -95,6 +95,7 @@ import {
   formatThaiMonthYear,
   formatThaiShortDate,
   getAnnualCarryOverCap,
+  getDefaultLeaveQuotasForEmployment,
   getMonthDeadlineStatus,
   getRequestDayDecisionSummary,
   getRequestUniqueLeaveTypes,
@@ -1868,7 +1869,7 @@ export function AdminBackofficeView({
                             <span className="font-mono-nums font-semibold">
                               {app.serviceTenureYears}
                             </span>{' '}
-                            ปี (เพดานสะสม {getAnnualCarryOverCap(app.serviceTenureYears)} วัน)
+                            ปี (เพดานสะสม {getAnnualCarryOverCap(app.serviceTenureYears, app.employmentType)} วัน)
                           </p>
                           {app.note && (
                             <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200/70 rounded-lg px-3 py-1.5">
@@ -3140,7 +3141,7 @@ export function AdminBackofficeView({
                     className="w-4 h-4 accent-violet-900"
                   />
                   <span>
-                    คำนวณเพดานสะสมตามอายุราชการอัตโนมัติ (&lt; 10 ปี รวมไม่เกิน 20 วัน / ≥ 10 ปี รวมไม่เกิน 30 วัน)
+                    คำนวณเพดานสะสมตามประเภทบุคลากรและอายุงานอัตโนมัติ (พกส. รวมไม่เกิน 15 วัน / ข้าราชการ &lt; 10 ปี 20 วัน / ≥ 10 ปี 30 วัน)
                   </span>
                 </label>
 
@@ -3504,9 +3505,20 @@ export function AdminBackofficeView({
                     <label className="block text-xs font-medium text-slate-700 mb-1">ประเภทบุคลากร</label>
                     <select
                       value={newStaffForm.employmentType}
-                      onChange={(e) =>
-                        setNewStaffForm((p) => ({ ...p, employmentType: e.target.value as EmploymentType }))
-                      }
+                      onChange={(e) => {
+                        const nextEmp = e.target.value as EmploymentType;
+                        const defaults = getDefaultLeaveQuotasForEmployment(
+                          nextEmp,
+                          newStaffForm.serviceTenureYears
+                        );
+                        setNewStaffForm((p) => ({
+                          ...p,
+                          employmentType: nextEmp,
+                          annualQuota: defaults.annualQuota,
+                          sickQuota: defaults.sickQuota,
+                          personalQuota: defaults.personalQuota,
+                        }));
+                      }}
                       className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
                     >
                       {!orgOptions.employmentTypes.some((emp) => emp.id === newStaffForm.employmentType) && (
@@ -3623,15 +3635,30 @@ export function AdminBackofficeView({
                         min={0}
                         max={50}
                         value={newStaffForm.serviceTenureYears}
-                        onChange={(e) =>
-                          setNewStaffForm((p) => ({ ...p, serviceTenureYears: Number(e.target.value) }))
-                        }
+                        onChange={(e) => {
+                          const nextTenure = Number(e.target.value);
+                          const defaults = getDefaultLeaveQuotasForEmployment(
+                            newStaffForm.employmentType,
+                            nextTenure
+                          );
+                          setNewStaffForm((p) => ({
+                            ...p,
+                            serviceTenureYears: nextTenure,
+                            sickQuota: defaults.sickQuota,
+                            personalQuota: defaults.personalQuota,
+                          }));
+                        }}
                         className="w-28 min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums"
                       />
-                      <span className="text-xs text-violet-800">
-                        เพดานสะสมรวมตามเกณฑ์ราชการ: สูงสุด{' '}
+                      <span className="text-xs text-violet-800 tabular-nums">
+                        เกณฑ์มาตรฐาน ({getDefaultLeaveQuotasForEmployment(newStaffForm.employmentType, newStaffForm.serviceTenureYears).trackShortLabel}): ป่วย{' '}
+                        <strong>{newStaffForm.sickQuota}</strong> วัน · กิจ{' '}
+                        <strong>{newStaffForm.personalQuota}</strong> วัน · สะสมรวมสูงสุด{' '}
                         <strong className="font-mono-nums">
-                          {getAnnualCarryOverCap(newStaffForm.serviceTenureYears)}
+                          {getAnnualCarryOverCap(
+                            newStaffForm.serviceTenureYears,
+                            newStaffForm.employmentType
+                          )}
                         </strong>{' '}
                         วัน
                       </span>
@@ -3745,24 +3772,45 @@ export function AdminBackofficeView({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">ประเภทบุคลากร</label>
-                    <select
-                      value={editStaffForm.employmentType}
-                      onChange={(e) =>
-                        setEditStaffForm((p) => ({ ...p, employmentType: e.target.value as EmploymentType }))
-                      }
-                      className="w-full min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
-                    >
-                      {!orgOptions.employmentTypes.some((emp) => emp.id === editStaffForm.employmentType) && (
-                        <option value={editStaffForm.employmentType}>
-                          {resolveEmploymentTypeLabel(editStaffForm.employmentType, orgOptions)}
-                        </option>
-                      )}
-                      {orgOptions.employmentTypes.map((emp) => (
-                        <option key={emp.id} value={emp.id}>
-                          {emp.label}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex items-center gap-2">
+                      <select
+                        value={editStaffForm.employmentType}
+                        onChange={(e) =>
+                          setEditStaffForm((p) => ({ ...p, employmentType: e.target.value as EmploymentType }))
+                        }
+                        className="flex-1 min-h-[42px] px-3 py-2 border border-slate-200 rounded-xl text-sm bg-white"
+                      >
+                        {!orgOptions.employmentTypes.some((emp) => emp.id === editStaffForm.employmentType) && (
+                          <option value={editStaffForm.employmentType}>
+                            {resolveEmploymentTypeLabel(editStaffForm.employmentType, orgOptions)}
+                          </option>
+                        )}
+                        {orgOptions.employmentTypes.map((emp) => (
+                          <option key={emp.id} value={emp.id}>
+                            {emp.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = getDefaultLeaveQuotasForEmployment(
+                            editStaffForm.employmentType,
+                            editStaffForm.serviceTenureYears
+                          );
+                          setEditStaffForm((p) => ({
+                            ...p,
+                            annualQuota: d.annualQuota,
+                            sickQuota: d.sickQuota,
+                            personalQuota: d.personalQuota,
+                          }));
+                        }}
+                        title="ตั้งค่าเพดานลาพักผ่อน/ป่วย/กิจ ตามเกณฑ์มาตรฐานของประเภทบุคลากรที่เลือก"
+                        className="min-h-[42px] px-2.5 py-2 border border-violet-200 bg-violet-50 text-violet-900 rounded-xl text-[11px] font-semibold hover:bg-violet-100 cursor-pointer whitespace-nowrap"
+                      >
+                        ใช้เกณฑ์มาตรฐาน
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -3809,7 +3857,7 @@ export function AdminBackofficeView({
                       className="w-full min-h-[40px] px-3 py-1.5 border border-slate-200 rounded-xl text-sm font-mono-nums"
                     />
                     <span className="block text-[10px] text-violet-800 mt-0.5 tabular-nums">
-                      เพดานรวม {getAnnualCarryOverCap(editStaffForm.serviceTenureYears)} วัน
+                      เพดานรวม {getAnnualCarryOverCap(editStaffForm.serviceTenureYears, editStaffForm.employmentType)} วัน
                     </span>
                   </div>
                   <div>

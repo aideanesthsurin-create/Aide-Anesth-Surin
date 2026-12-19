@@ -28,6 +28,7 @@ import {
 import {
   DEFAULT_ORG_OPTIONS_CONFIG,
   getAnnualCarryOverCap,
+  getDefaultLeaveQuotasForEmployment,
   SCHEMA_LIMITS,
   type DepartmentGroup,
   type DepartmentOrgOptionsConfig,
@@ -629,13 +630,24 @@ export function MemberRegistrationModal({
                         }
                         className="w-28 min-h-[44px] px-3.5 py-2 bg-white border border-violet-200 rounded-xl text-sm font-mono-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-violet-500/30"
                       />
-                      <span className="text-xs text-violet-900 bg-violet-50 border border-violet-200/70 rounded-xl px-3 py-2">
-                        เกณฑ์สะสมวันลาพักผ่อนสูงสุด{' '}
-                        <strong className="font-mono-nums">
-                          {getAnnualCarryOverCap(serviceTenureYears)}
-                        </strong>{' '}
-                        วัน (ฝ่ายบุคคลจะตรวจและปรับวันลาสะสมยกมาให้หลังยืนยันสมาชิก)
-                      </span>
+                      {(() => {
+                        const preview = getDefaultLeaveQuotasForEmployment(
+                          employmentType,
+                          serviceTenureYears
+                        );
+                        return (
+                          <div className="flex-1 min-w-[240px] text-xs text-violet-950 bg-violet-50 border border-violet-200/70 rounded-xl px-3.5 py-2 space-y-0.5">
+                            <p className="font-semibold tabular-nums">
+                              เกณฑ์เริ่มต้น ({preview.trackShortLabel}): ป่วย {preview.sickQuota} วัน · กิจ{' '}
+                              {preview.personalQuota} วัน · พักผ่อน 10 วัน (สะสมรวมสูงสุด{' '}
+                              {getAnnualCarryOverCap(serviceTenureYears, employmentType)} วัน)
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              ฝ่ายบุคคลจะตรวจยืนยันและปรับวันลาสะสมยกมาให้อัตโนมัติหลังรับเข้าทะเบียน
+                            </p>
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>

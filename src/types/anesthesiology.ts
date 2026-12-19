@@ -13,8 +13,12 @@ export type LeaveType =
   | 'night_shift'
   | 'sick'
   | 'maternity'
+  | 'paternity'
   | 'training'
-  | 'ordination';
+  | 'ordination'
+  | 'military'
+  | 'spouse_follow'
+  | 'rehab';
 export type LeaveStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 export type SubstituteStatus = 'none' | 'pending_acceptance' | 'accepted' | 'declined';
 export type NotificationStatus = 'pending' | 'sent' | 'partial' | 'skipped' | 'failed';
@@ -70,8 +74,231 @@ export const SCHEMA_LIMITS = {
 export const MAX_ALBUM_GALLERY_PHOTOS = 12;
 export const MAX_MULTI_BOOKING_DATES = 60;
 
-export function getAnnualCarryOverCap(serviceTenureYears?: number): number {
+export function getAnnualCarryOverCap(
+  serviceTenureYears?: number,
+  employmentType?: EmploymentType
+): number {
+  if (employmentType === 'ministry_staff' || employmentType === 'government_employee') {
+    return 15;
+  }
   return (serviceTenureYears ?? 0) >= 10 ? 30 : 20;
+}
+
+export interface EmploymentLeaveQuotaDefaults {
+  annualQuota: number;
+  carryOverCap: number;
+  sickQuota: number;
+  personalQuota: number;
+  trackLabel: string;
+  trackShortLabel: string;
+  annualEligibilityNote: string;
+  sickRuleNote: string;
+  personalRuleNote: string;
+  maternityRuleNote: string;
+  paternityRuleNote: string;
+  ordinationRuleNote: string;
+  trainingRuleNote: string;
+  specialRuleNote: string;
+}
+
+export interface StatutoryLeaveRuleEntry {
+  leaveType?: LeaveType;
+  title: string;
+  allowance: string;
+  detail: string;
+}
+
+export interface StatutoryLeaveTrackSpec {
+  id: 'ministry_staff' | 'civil_servant';
+  label: string;
+  subtitle: string;
+  rules: StatutoryLeaveRuleEntry[];
+}
+
+export const STATUTORY_LEAVE_TRACKS: Record<'ministry_staff' | 'civil_servant', StatutoryLeaveTrackSpec> = {
+  ministry_staff: {
+    id: 'ministry_staff',
+    label: 'สายสนับสนุน / ธุรการ (พกส.)',
+    subtitle: 'เกณฑ์หลักพนักงานกระทรวงสาธารณสุข',
+    rules: [
+      {
+        leaveType: 'sick',
+        title: 'ลาป่วย',
+        allowance: 'เท่าที่ป่วยจริง (รับค่าจ้าง ≤ 45 วันทำการ/ปี)',
+        detail: 'ลาตั้งแต่ 3 วันทำการขึ้นไปอาจต้องมีใบรับรองแพทย์ ส่วนที่เกิน 45 วันพิจารณาเงินทดแทนประกันสังคมตามเกณฑ์',
+      },
+      {
+        leaveType: 'personal',
+        title: 'ลากิจส่วนตัว',
+        allowance: '≤ 15 วันทำการ/ปี (ปีแรก 5 วัน)',
+        detail: 'ปีแรกที่เริ่มจ้างงานมีสิทธิรับค่าจ้างไม่เกิน 5 วันทำการ',
+      },
+      {
+        leaveType: 'annual',
+        title: 'ลาพักผ่อน',
+        allowance: '10 วันทำการ/ปี (สะสมรวม ≤ 15 วัน)',
+        detail: 'ปีแรกที่จ้างยังไม่ครบ 5 เดือนมักยังไม่มีสิทธิเว้นแต่เข้าเงื่อนไข สะสมรวมปีปัจจุบันได้ไม่เกิน 15 วันทำการ (ยกเว้นพื้นที่พิเศษ)',
+      },
+      {
+        leaveType: 'maternity',
+        title: 'ลาคลอดบุตร',
+        allowance: 'รวม 90 วัน',
+        detail: 'เกณฑ์รับค่าจ้างจากหน่วยงานตามประกาศ/แนวปฏิบัติ (เช่น ไม่เกิน 45–50 วัน) ร่วมกับเงินสงเคราะห์จากประกันสังคม',
+      },
+      {
+        leaveType: 'paternity',
+        title: 'ลาช่วยเหลือภริยาที่คลอดบุตร',
+        allowance: '≤ 15 วันทำการ / ครั้ง',
+        detail: 'ลาติดต่อกันได้ไม่เกิน 15 วันทำการ ต่อการคลอด 1 ครั้ง ตามกรอบเวลาหลังคลอดที่ประกาศกำหนด',
+      },
+      {
+        leaveType: 'ordination',
+        title: 'ลาอุปสมบทหรือฮัจญ์',
+        allowance: '≤ 120 วัน (1 ครั้ง)',
+        detail: '1 ครั้งตลอดอายุการเป็นพนักงาน ต้องทำงานต่อเนื่องตามเกณฑ์ (เช่น ไม่น้อยกว่า 4 ปี)',
+      },
+      {
+        leaveType: 'training',
+        title: 'ลาศึกษาต่อในประเทศ',
+        allowance: 'ไม่เกิน 2 ปี',
+        detail: 'ตามเงื่อนไขอายุงานและสัญญาจ้าง',
+      },
+      {
+        leaveType: 'military',
+        title: 'ลาตรวจเลือก / เตรียมพล',
+        allowance: 'ตามหมายเรียกของทางราชการ',
+        detail: 'ยื่นพร้อมสำเนาหมายเรียกหรือคำสั่งทางราชการ',
+      },
+    ],
+  },
+  civil_servant: {
+    id: 'civil_servant',
+    label: 'ข้าราชการ',
+    subtitle: 'ระเบียบสำนักนายกรัฐมนตรีว่าด้วยการลาของข้าราชการ',
+    rules: [
+      {
+        leaveType: 'sick',
+        title: 'ลาป่วย',
+        allowance: '≤ 60 วันทำการ/ปี (ขยายได้รวม 120 วัน)',
+        detail: 'ขยายได้อีก 60 วัน รวมสูงสุด 120 วัน ตั้งแต่ 3 วันทำการขึ้นไปต้องมีใบรับรองแพทย์',
+      },
+      {
+        leaveType: 'personal',
+        title: 'ลากิจส่วนตัว',
+        allowance: 'ปีแรก ≤ 15 วัน · ปีต่อไป ≤ 45 วัน/ปี',
+        detail: 'ลาเลี้ยงดูบุตรต่อเนื่องจากลาคลอดบุตรได้ไม่เกิน 150 วันทำการ (ไม่ได้รับเงินเดือน)',
+      },
+      {
+        leaveType: 'annual',
+        title: 'ลาพักผ่อน',
+        allowance: '10 วันทำการ/ปี (สะสมรวม ≤ 20 / 30 วัน)',
+        detail: 'อายุราชการน้อยกว่า 6 เดือนไม่มีสิทธิ สะสมรวมปีปัจจุบันไม่เกิน 20 วัน หรือ 30 วันหากรับราชการติดต่อกันตั้งแต่ 10 ปีขึ้นไป',
+      },
+      {
+        leaveType: 'maternity',
+        title: 'ลาคลอดบุตร',
+        allowance: '90 วัน / ครั้ง (ได้รับเงินเดือน)',
+        detail: 'สามารถลาเลี้ยงดูบุตรต่อได้ไม่เกิน 150 วันทำการ โดยไม่ได้รับเงินเดือน',
+      },
+      {
+        leaveType: 'paternity',
+        title: 'ลาไปช่วยเหลือภริยาที่คลอดบุตร',
+        allowance: 'ไม่เกิน 15 วันทำการ',
+        detail: 'ตามกรอบเวลาหลังคลอดที่ระเบียบราชการกำหนด',
+      },
+      {
+        leaveType: 'ordination',
+        title: 'ลาอุปสมบท / ประกอบพิธีฮัจญ์',
+        allowance: 'ไม่เกิน 120 วัน',
+        detail: 'ต้องรับราชการมาแล้วไม่น้อยกว่า 12 เดือน',
+      },
+      {
+        leaveType: 'spouse_follow',
+        title: 'ลาติดตามคู่สมรส',
+        allowance: '≤ 2 ปี (ขยายได้รวม ≤ 4 ปี)',
+        detail: 'ตามเงื่อนไขการปฏิบัติงานต่างประเทศของคู่สมรส',
+      },
+      {
+        leaveType: 'rehab',
+        title: 'ลาไปฟื้นฟูสมรรถภาพด้านอาชีพ',
+        allowance: 'ไม่เกิน 12 เดือน',
+        detail: 'กรณีได้รับอันตรายหรือป่วยเจ็บเนื่องจากการปฏิบัติหน้าที่ราชการ',
+      },
+    ],
+  },
+};
+
+export function getDefaultLeaveQuotasForEmployment(
+  employmentType?: EmploymentType,
+  serviceTenureYears?: number
+): EmploymentLeaveQuotaDefaults {
+  const tenure = Math.max(0, Number(serviceTenureYears) || 0);
+  if (employmentType === 'ministry_staff') {
+    return {
+      annualQuota: 10,
+      carryOverCap: 15,
+      sickQuota: 45,
+      personalQuota: tenure < 1 ? 5 : 15,
+      trackLabel: 'พนักงานกระทรวงสาธารณสุข (พกส.) — สายสนับสนุน / ธุรการ',
+      trackShortLabel: 'พกส.',
+      annualEligibilityNote:
+        'ลาพักผ่อน 10 วันทำการ/ปี สะสมรวมปีปัจจุบันไม่เกิน 15 วันทำการ (ปีแรกจ้างไม่ครบ 5 เดือนอาจยังไม่มีสิทธิ)',
+      sickRuleNote:
+        'ลาป่วยเท่าที่ป่วยจริง ได้รับค่าจ้างปีละไม่เกิน 45 วันทำการ (ลา 3 วันขึ้นไปแนบใบรับรองแพทย์ · เกิน 45 วันพิจารณาประกันสังคม)',
+      personalRuleNote:
+        tenure < 1
+          ? 'ลากิจส่วนตัวไม่เกิน 15 วันทำการ/ปี (ปีแรกมีสิทธิรับค่าจ้างไม่เกิน 5 วันทำการ)'
+          : 'ลากิจส่วนตัวไม่เกิน 15 วันทำการ/ปี',
+      maternityRuleNote:
+        'ลาคลอดบุตรรวม 90 วัน (รับค่าจ้างจากหน่วยงานตามประกาศ เช่น 45–50 วัน ร่วมกับเงินสงเคราะห์ประกันสังคม)',
+      paternityRuleNote: 'ลาช่วยเหลือภริยาที่คลอดบุตร ติดต่อกันไม่เกิน 15 วันทำการ/ครั้ง',
+      ordinationRuleNote:
+        'ลาอุปสมบท/ฮัจญ์ไม่เกิน 120 วัน (1 ครั้งตลอดอายุการเป็นพนักงาน · ต้องทำงานต่อเนื่องไม่น้อยกว่า 4 ปี)',
+      trainingRuleNote: 'ลาศึกษาต่อในประเทศไม่เกิน 2 ปี ตามเงื่อนไขอายุงานและสัญญาจ้าง',
+      specialRuleNote: 'ลาตรวจเลือก/เตรียมพลตามหมายเรียกของทางราชการ',
+    };
+  }
+  if (employmentType === 'government_employee') {
+    return {
+      annualQuota: 10,
+      carryOverCap: 15,
+      sickQuota: 60,
+      personalQuota: 10,
+      trackLabel: 'พนักงานราชการ',
+      trackShortLabel: 'พนักงานราชการ',
+      annualEligibilityNote: 'ลาพักผ่อน 10 วันทำการ/ปี สะสมรวมปีปัจจุบันไม่เกิน 15 วันทำการ',
+      sickRuleNote: 'ลาป่วยได้รับค่าตอบแทนปีละไม่เกิน 60 วันทำการ (3 วันขึ้นไปแนบใบรับรองแพทย์)',
+      personalRuleNote: 'ลากิจจำเป็นปีละไม่เกิน 10 วันทำการ',
+      maternityRuleNote: 'ลาคลอดบุตร 90 วัน/ครั้ง (ได้รับค่าตอบแทนตามสิทธิ 45 วัน + ประกันสังคม)',
+      paternityRuleNote: 'ลาช่วยเหลือภริยาที่คลอดบุตรไม่เกิน 15 วันทำการ',
+      ordinationRuleNote: 'ลาอุปสมบท/ฮัจญ์ไม่เกิน 120 วัน (ตามระเบียบพนักงานราชการ)',
+      trainingRuleNote: 'ลาฝึกอบรม/พัฒนาทักษะตามคำสั่งอนุมัติจากหน่วยงาน',
+      specialRuleNote: 'ลาตรวจเลือก/เตรียมพลตามหมายเรียกของทางราชการ',
+    };
+  }
+  return {
+    annualQuota: 10,
+    carryOverCap: tenure >= 10 ? 30 : 20,
+    sickQuota: 60,
+    personalQuota: tenure < 1 ? 15 : 45,
+    trackLabel: 'ข้าราชการ',
+    trackShortLabel: 'ข้าราชการ',
+    annualEligibilityNote:
+      tenure >= 10
+        ? 'ลาพักผ่อน 10 วันทำการ/ปี สะสมรวมปีปัจจุบันสูงสุด 30 วันทำการ (รับราชการ ≥ 10 ปี)'
+        : 'ลาพักผ่อน 10 วันทำการ/ปี สะสมรวมปีปัจจุบันไม่เกิน 20 วันทำการ (อายุราชการ < 6 เดือนไม่มีสิทธิ)',
+    sickRuleNote:
+      'ลาป่วยไม่เกิน 60 วันทำการ/ปี (ขยายได้อีก 60 วัน รวมสูงสุด 120 วัน · ตั้งแต่ 3 วันขึ้นไปต้องมีใบรับรองแพทย์)',
+    personalRuleNote:
+      tenure < 1
+        ? 'ลากิจส่วนตัวปีแรกไม่เกิน 15 วันทำการ (ปีต่อไป 45 วัน/ปี · เลี้ยงดูบุตรต่อจากลาคลอดไม่เกิน 150 วันไม่รับเงินเดือน)'
+        : 'ลากิจส่วนตัวไม่เกิน 45 วันทำการ/ปี (ลาเลี้ยงดูบุตรต่อจากลาคลอดได้ไม่เกิน 150 วันไม่รับเงินเดือน)',
+    maternityRuleNote: 'ลาคลอดบุตร 90 วัน/ครั้ง (ได้รับเงินเดือน)',
+    paternityRuleNote: 'ลาไปช่วยเหลือภริยาที่คลอดบุตรไม่เกิน 15 วันทำการ',
+    ordinationRuleNote: 'ลาอุปสมบท/ประกอบพิธีฮัจญ์ไม่เกิน 120 วัน (ต้องรับราชการมาแล้วไม่น้อยกว่า 12 เดือน)',
+    trainingRuleNote: 'ลาศึกษา ฝึกอบรม ดูงาน หรือวิจัยตามโครงการที่ได้รับอนุมัติ',
+    specialRuleNote: 'ลาติดตามคู่สมรส ≤ 2 ปี (ขยายได้รวม ≤ 4 ปี) · ลาฟื้นฟูสมรรถภาพด้านอาชีพ ≤ 12 เดือน',
+  };
 }
 
 export interface UserProfile {
@@ -616,13 +843,17 @@ export const ROLE_LABELS: Record<UserRole, string> = {
 export const LEAVE_TYPE_LABELS: Record<LeaveType, string> = {
   off_day: 'F = หยุด (ขอหยุดประจำเดือน)',
   annual: 'V = ลาพักผ่อน',
-  personal: 'B = ลากิจ',
+  personal: 'B = ลากิจส่วนตัว',
   single_morning: 'N = เวรเช้า (08.00–16.00 น.)',
   night_shift: 'ด / D = เวรดึก (00.00–08.00 น.)',
   sick: 'ป = ลาป่วย',
-  training: 'อ = ลาไปศึกษา ฝึกอบรม ดูงาน',
   maternity: 'ค = ลาคลอดบุตร',
+  paternity: 'ช = ลาช่วยเหลือภริยาที่คลอดบุตร',
+  training: 'อ = ลาไปศึกษา ฝึกอบรม ดูงาน',
   ordination: 'บ = ลาอุปสมบท / ประกอบพิธีฮัจญ์',
+  military: 'ท = ลาตรวจเลือก / เตรียมพล',
+  spouse_follow: 'ต = ลาติดตามคู่สมรส',
+  rehab: 'ฟ = ลาไปฟื้นฟูสมรรถภาพด้านอาชีพ',
 };
 
 export const LEAVE_TYPE_SHORT_CODES: Record<
@@ -677,13 +908,6 @@ export const LEAVE_TYPE_SHORT_CODES: Record<
     badgeClass: 'bg-rose-100 text-rose-900 border-rose-200',
     isScheduleRequest: false,
   },
-  training: {
-    code: 'อ',
-    shortLabel: 'อบรม/ศึกษา',
-    cellClass: 'bg-cyan-100 text-cyan-950 font-bold',
-    badgeClass: 'bg-cyan-100 text-cyan-900 border-cyan-200',
-    isScheduleRequest: false,
-  },
   maternity: {
     code: 'ค',
     shortLabel: 'ลาคลอด',
@@ -691,11 +915,46 @@ export const LEAVE_TYPE_SHORT_CODES: Record<
     badgeClass: 'bg-purple-100 text-purple-900 border-purple-200',
     isScheduleRequest: false,
   },
+  paternity: {
+    code: 'ช',
+    shortLabel: 'ช่วยภริยาคลอด',
+    cellClass: 'bg-teal-100 text-teal-950 font-bold',
+    badgeClass: 'bg-teal-100 text-teal-900 border-teal-200',
+    isScheduleRequest: false,
+  },
+  training: {
+    code: 'อ',
+    shortLabel: 'อบรม/ศึกษา',
+    cellClass: 'bg-cyan-100 text-cyan-950 font-bold',
+    badgeClass: 'bg-cyan-100 text-cyan-900 border-cyan-200',
+    isScheduleRequest: false,
+  },
   ordination: {
     code: 'บ',
     shortLabel: 'อุปสมบท',
     cellClass: 'bg-orange-100 text-orange-950 font-bold',
     badgeClass: 'bg-orange-100 text-orange-900 border-orange-200',
+    isScheduleRequest: false,
+  },
+  military: {
+    code: 'ท',
+    shortLabel: 'ตรวจเลือก/เตรียมพล',
+    cellClass: 'bg-slate-200 text-slate-950 font-bold',
+    badgeClass: 'bg-slate-100 text-slate-900 border-slate-300',
+    isScheduleRequest: false,
+  },
+  spouse_follow: {
+    code: 'ต',
+    shortLabel: 'ติดตามคู่สมรส',
+    cellClass: 'bg-fuchsia-100 text-fuchsia-950 font-bold',
+    badgeClass: 'bg-fuchsia-100 text-fuchsia-900 border-fuchsia-200',
+    isScheduleRequest: false,
+  },
+  rehab: {
+    code: 'ฟ',
+    shortLabel: 'ฟื้นฟูอาชีพ',
+    cellClass: 'bg-lime-100 text-lime-950 font-bold',
+    badgeClass: 'bg-lime-100 text-lime-900 border-lime-200',
     isScheduleRequest: false,
   },
 };

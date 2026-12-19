@@ -71,6 +71,7 @@ import {
   formatThaiMonthYear,
   formatThaiShortDate,
   getAnnualCarryOverCap,
+  getDefaultLeaveQuotasForEmployment,
   getMonthDeadlineStatus,
   getRequestDayDecisionSummary,
   getRequestUniqueLeaveTypes,
@@ -92,6 +93,7 @@ import {
   resolveRequestDates,
   SCHEMA_LIMITS,
   SHIFT_TYPE_LABELS,
+  STATUTORY_LEAVE_TRACKS,
   SUBSTITUTE_STATUS_LABELS,
   SWAP_SUPERVISOR_STATUS_LABELS,
   SWAP_TARGET_STATUS_LABELS,
@@ -265,6 +267,10 @@ export function LeaveBookingView({
   const [bookingSubTab, setBookingSubTab] = useState<
     'booking' | 'requests' | 'shifts' | 'planner' | 'profile'
   >('booking');
+  const [showStatutoryRules, setShowStatutoryRules] = useState<boolean>(false);
+  const [statutoryRuleTab, setStatutoryRuleTab] = useState<'ministry_staff' | 'civil_servant'>(
+    profile.employmentType === 'ministry_staff' ? 'ministry_staff' : 'civil_servant'
+  );
   const [statusFilter, setStatusFilter] = useState<'all' | LeaveStatus>('all');
   const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [respondingSubId, setRespondingSubId] = useState<string | null>(null);
@@ -464,6 +470,52 @@ export function LeaveBookingView({
   }, [daysBreakdown.byType, remainingAnnual, remainingSick, remainingPersonal]);
 
   const exceedsBalance = exceededQuotaMessages.length > 0;
+  const ownQuotaDefaults = useMemo(
+    () => getDefaultLeaveQuotasForEmployment(profile.employmentType, profile.serviceTenureYears),
+    [profile.employmentType, profile.serviceTenureYears]
+  );
+
+  const selectedStatutoryGuidance = useMemo(() => {
+    const activeTypes = Array.from(
+      new Set(
+        resolvedDayEntries.length > 0 ? resolvedDayEntries.map((d) => d.leaveType) : [leaveType]
+      )
+    );
+    const notes: string[] = [];
+    if (activeTypes.includes('sick')) {
+      const sickDays = daysBreakdown.byType.sick || (leaveType === 'sick' ? computedDays : 0);
+      notes.push(ownQuotaDefaults.sickRuleNote);
+      if (sickDays >= 3) {
+        notes.push('หมายเหตุ: ลาป่วยตั้งแต่ 3 วันทำการขึ้นไป กรุณาแนบใบรับรองแพทย์ประกอบการพิจารณา');
+      }
+    }
+    if (activeTypes.includes('personal')) {
+      notes.push(ownQuotaDefaults.personalRuleNote);
+    }
+    if (activeTypes.includes('annual')) {
+      notes.push(ownQuotaDefaults.annualEligibilityNote);
+    }
+    if (activeTypes.includes('maternity')) {
+      notes.push(ownQuotaDefaults.maternityRuleNote);
+    }
+    if (activeTypes.includes('paternity')) {
+      notes.push(ownQuotaDefaults.paternityRuleNote);
+    }
+    if (activeTypes.includes('ordination')) {
+      notes.push(ownQuotaDefaults.ordinationRuleNote);
+    }
+    if (activeTypes.includes('training')) {
+      notes.push(ownQuotaDefaults.trainingRuleNote);
+    }
+    if (
+      activeTypes.includes('military') ||
+      activeTypes.includes('spouse_follow') ||
+      activeTypes.includes('rehab')
+    ) {
+      notes.push(ownQuotaDefaults.specialRuleNote);
+    }
+    return notes;
+  }, [resolvedDayEntries, leaveType, daysBreakdown.byType, computedDays, ownQuotaDefaults]);
 
   const nextMonthTarget = useMemo(() => {
     const nextDate = new Date(nowObj.getFullYear(), nowObj.getMonth() + 1, 1);
@@ -1390,28 +1442,97 @@ export function LeaveBookingView({
                 </div>
               </div>
 
-              <div className="surface-soft rounded-2xl px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 text-slate-700">
-                  <Award className="w-4 h-4 text-violet-800 shrink-0" />
-                  <span>
-                    <strong>สิทธิพักผ่อนสะสมตามอายุราชการ</strong> ({profile.serviceTenureYears ?? 5} ปี): สะสมสูงสุด{' '}
-                    <strong className="text-violet-900 font-mono-nums">
-                      {getAnnualCarryOverCap(profile.serviceTenureYears)}
-                    </strong>{' '}
-                    วัน
-                  </span>
+              <div className="surface-soft rounded-2xl px-4 py-3 space-y-3 text-xs">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-slate-700">
+                    <Award className="w-4 h-4 text-violet-800 shrink-0" />
+                    <span>
+                      <strong>
+                        สิทธิพักผ่อนสะสม ({ownQuotaDefaults.trackShortLabel}
+                        {profile.employmentType === 'civil_servant'
+                          ? ` · อายุราชการ ${profile.serviceTenureYears ?? 5} ปี`
+                          : ''}
+                        ):
+                      </strong>{' '}
+                      สะสมรวมปีปัจจุบันสูงสุด{' '}
+                      <strong className="text-violet-900 font-mono-nums">
+                        {getAnnualCarryOverCap(profile.serviceTenureYears, profile.employmentType)}
+                      </strong>{' '}
+                      วันทำการ
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-slate-600 tabular-nums">
+                    <span>
+                      อบรม/ศึกษา: <strong className="text-slate-900 font-mono-nums">{profile.trainingUsed || 0}</strong> วัน
+                    </span>
+                    <span>
+                      คลอดบุตร: <strong className="text-slate-900 font-mono-nums">{profile.maternityUsed || 0}</strong>/90 วัน
+                    </span>
+                    <span>
+                      อุปสมบท/ฮัจญ์: <strong className="text-slate-900 font-mono-nums">{profile.ordinationUsed || 0}</strong>/120 วัน
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowStatutoryRules((prev) => !prev)}
+                      className="text-violet-900 font-semibold hover:underline cursor-pointer"
+                    >
+                      {showStatutoryRules
+                        ? 'ซ่อนตารางเกณฑ์วันลา'
+                        : 'ดูเกณฑ์วันลาตามระเบียบ (พกส. / ข้าราชการ)'}
+                    </button>
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-slate-600 tabular-nums">
-                  <span>
-                    อบรม/ศึกษา: <strong className="text-slate-900 font-mono-nums">{profile.trainingUsed || 0}</strong> วัน
-                  </span>
-                  <span>
-                    คลอดบุตร: <strong className="text-slate-900 font-mono-nums">{profile.maternityUsed || 0}</strong>/90 วัน
-                  </span>
-                  <span>
-                    อุปสมบท/ฮัจญ์: <strong className="text-slate-900 font-mono-nums">{profile.ordinationUsed || 0}</strong>/120 วัน
-                  </span>
-                </div>
+
+                {showStatutoryRules && (
+                  <div className="pt-3 border-t border-slate-200/80 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-slate-800">
+                        เกณฑ์สิทธิวันลาประจำปีตามประเภทบุคลากร
+                      </p>
+                      <div className="inline-flex p-0.5 bg-slate-100 rounded-xl border border-slate-200/80">
+                        {(['ministry_staff', 'civil_servant'] as const).map((trackKey) => (
+                          <button
+                            key={trackKey}
+                            type="button"
+                            onClick={() => setStatutoryRuleTab(trackKey)}
+                            className={`px-3 py-1 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer ${
+                              statutoryRuleTab === trackKey
+                                ? 'bg-violet-900 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {STATUTORY_LEAVE_TRACKS[trackKey].label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="border-b border-slate-200 text-slate-500">
+                            <th className="py-2 pr-3 font-medium">ประเภทการลา</th>
+                            <th className="py-2 px-3 font-medium">จำนวนวันสูงสุด / สิทธิหลัก</th>
+                            <th className="py-2 pl-3 font-medium">เงื่อนไขเพิ่มเติม</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {STATUTORY_LEAVE_TRACKS[statutoryRuleTab].rules.map((rule) => (
+                            <tr key={rule.title} className="hover:bg-violet-50/40">
+                              <td className="py-2 pr-3 font-semibold text-slate-900 whitespace-nowrap">
+                                {rule.title}
+                              </td>
+                              <td className="py-2 px-3 font-semibold text-violet-900 tabular-nums whitespace-nowrap">
+                                {rule.allowance}
+                              </td>
+                              <td className="py-2 pl-3 text-slate-600">{rule.detail}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             </section>
 
@@ -1536,6 +1657,26 @@ export function LeaveBookingView({
                         </option>
                       ))}
                     </select>
+
+                    {selectedStatutoryGuidance.length > 0 && (
+                      <div className="mt-2.5 flex items-start gap-2 rounded-xl bg-slate-50 border border-slate-200/80 px-3 py-2 text-[11px] text-slate-700">
+                        <Info className="w-3.5 h-3.5 text-violet-800 shrink-0 mt-0.5" />
+                        <div className="space-y-0.5 leading-relaxed">
+                          {selectedStatutoryGuidance.map((note, idx) => (
+                            <p
+                              key={idx}
+                              className={
+                                note.includes('ใบรับรองแพทย์')
+                                  ? 'font-semibold text-amber-900'
+                                  : undefined
+                              }
+                            >
+                              {note}
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-3">
@@ -3335,8 +3476,13 @@ export function LeaveBookingView({
                     className="w-full min-h-[44px] px-3.5 py-2 border border-slate-200 rounded-xl text-sm font-mono-nums focus:outline-none focus:ring-2 focus:ring-violet-800/20 focus:border-violet-800"
                   />
                   <p className="text-[11px] text-violet-800 mt-1 tabular-nums">
-                    สิทธิสะสมสูงสุด {getAnnualCarryOverCap(editTenureYears)} วัน (
-                    {editTenureYears >= 10 ? 'ตั้งแต่ 10 ปีขึ้นไป' : 'น้อยกว่า 10 ปี'})
+                    สิทธิสะสมสูงสุด {getAnnualCarryOverCap(editTenureYears, editEmpType)} วัน (
+                    {editEmpType === 'ministry_staff' || editEmpType === 'government_employee'
+                      ? 'เกณฑ์ พกส. / พนักงานราชการ รวมไม่เกิน 15 วัน'
+                      : editTenureYears >= 10
+                      ? 'รับราชการตั้งแต่ 10 ปีขึ้นไป'
+                      : 'รับราชการน้อยกว่า 10 ปี'}
+                    )
                   </p>
                 </div>
 

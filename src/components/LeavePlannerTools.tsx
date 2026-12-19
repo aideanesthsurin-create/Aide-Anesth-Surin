@@ -97,8 +97,12 @@ export function LeavePlannerTools({
       night_shift: 0,
       sick: 0,
       maternity: 0,
+      paternity: 0,
       training: 0,
       ordination: 0,
+      military: 0,
+      spouse_follow: 0,
+      rehab: 0,
     };
 
     const allHolidays = [...DEFAULT_THAI_HOLIDAYS, ...customHolidays];
